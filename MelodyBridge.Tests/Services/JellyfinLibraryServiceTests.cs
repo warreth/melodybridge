@@ -480,6 +480,124 @@ public class JellyfinLibraryServiceTests
     }
 
     [Test]
+    public async Task Apply_AppPathWithTrailingSeparator_NormalizesTheRemap()
+    {
+        var profile = Profile("/media/music/jellyfin");
+        profile.JellyfinLibraryPath =
+            Path.Combine(_root, "jellyfin") + Path.DirectorySeparatorChar;
+
+        await _service.ApplyAsync(profile);
+
+        var managed = (await ManagedAsync()).Single();
+        var publish = (await _publishProfiles.GetAllAsync()).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(managed.RootPath, Is.EqualTo(Path.Combine(_root, "jellyfin")));
+            Assert.That(publish.PathRemapRules.Keys.Any(
+                    key => PlaylistRules.PathEquals(key, managed.RootPath)), Is.True,
+                "the remap key matches the managed root");
+            Assert.That(publish.PathRemapRules[managed.RootPath],
+                Is.EqualTo("/media/music/jellyfin"));
+            var mapped = PlaylistPathMapper.Apply(
+                Path.Combine(managed.RootPath, "Artist", "Album", "song.mp3"),
+                new PlaylistOutputOptions("", false, publish.PathRemapRules));
+            Assert.That(mapped, Is.EqualTo("/media/music/jellyfin/Artist/Album/song.mp3"),
+                "the remap keeps the directory boundary");
+        });
+    }
+
+    [Test]
+    public async Task Apply_ServerPathWithTrailingSeparator_NormalizesTheRemap()
+    {
+        var profile = Profile("/media/music/jellyfin/");
+
+        await _service.ApplyAsync(profile);
+
+        var managed = (await ManagedAsync()).Single();
+        var publish = (await _publishProfiles.GetAllAsync()).Single();
+        Assert.That(publish.PathRemapRules[managed.RootPath],
+            Is.EqualTo("/media/music/jellyfin"),
+            "the remap value has no trailing separator");
+    }
+
+    [Test]
+    public async Task Apply_LegacyGenericNames_MigrateWithoutClearingEachOther()
+    {
+        await using (var db = _factory.CreateDbContext())
+        {
+            foreach (var (id, root) in new[]
+                     {
+                         ("jellyfin:jf1", Path.Combine(_root, "jellyfin")),
+                         ("jellyfin:jf2", Path.Combine(_root, "jellyfin-two")),
+                     })
+            {
+                db.ArchiveProfiles.Add(new ArchiveProfileEntity
+                {
+                    Id = id,
+                    Name = "Jellyfin library",
+                    RootPath = root,
+                    Format = "auto",
+                    Layout = ArchiveProfileLayouts.Album,
+                    HardLink = true,
+                    ManagedBy = id,
+                    AlwaysInclude = true,
+                });
+            }
+            db.Tracks.Add(new TrackEntity
+            {
+                Id = 903,
+                MelodyId = "legacy-warning",
+                Title = "Song",
+                DownloadStatus = "downloaded",
+                Warning = "archive copy failed (Jellyfin library): disk full",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var first = Profile();
+        first.Name = "Same";
+        await _service.ApplyAsync(first);
+
+        var afterFirst = await _archiveProfiles.GetAllIncludingManagedAsync();
+        await using (var db = _factory.CreateDbContext())
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(afterFirst.Single(profile => profile.ManagedBy == "jellyfin:jf1").Name,
+                    Is.EqualTo("Jellyfin library (Same)"));
+                Assert.That(afterFirst.Single(profile => profile.ManagedBy == "jellyfin:jf2").Name,
+                    Is.EqualTo("Jellyfin library"),
+                    "the other legacy profile keeps its name");
+                Assert.That(db.Tracks.Single(track => track.Id == 903).Warning,
+                    Is.Not.Null, "the shared generic warning is not cleared yet");
+            });
+        }
+
+        var second = Profile();
+        second.Id = "jf2";
+        second.Name = "Same";
+        second.JellyfinLibraryPath = Path.Combine(_root, "jellyfin-two");
+        await _service.ApplyAsync(second);
+
+        var afterSecond = await _archiveProfiles.GetAllIncludingManagedAsync();
+        await using (var db = _factory.CreateDbContext())
+        {
+            var names = afterSecond
+                .Where(profile => profile.ManagedBy is not null
+                    && profile.ManagedBy != ArchiveProfileStore.RetiredOwner)
+                .Select(profile => profile.Name)
+                .ToList();
+            Assert.Multiple(() =>
+            {
+                Assert.That(names.Distinct().Count(), Is.EqualTo(2),
+                    "the migrated profile gets a suffix when the name collides");
+                Assert.That(db.Tracks.Single(track => track.Id == 903).Warning,
+                    Is.Null, "the last legacy profile clears the shared generic warning");
+            });
+        }
+    }
+
+    [Test]
     public async Task Apply_AdoptsAnExistingAlbumArchiveAtTheSameFolder()
     {
         var root = Path.Combine(_root, "jellyfin");

@@ -2293,6 +2293,11 @@ else if (activeTab == "about")
                 profileError = "This folder is on a different disk. Open Different disk? and allow copies, or choose another folder.";
                 return;
             }
+            // Store the same normalized paths the managed profile and the
+            // remap use, so a trailing separator cannot split them.
+            editingProfile.JellyfinLibraryPath = jellyfinLibraryCheck.AppPath;
+            if (!string.IsNullOrWhiteSpace(editingProfile.JellyfinLibraryPathInServer))
+                editingProfile.JellyfinLibraryPathInServer = jellyfinLibraryCheck.ServerPath;
         }
 
         savingProfile = true;

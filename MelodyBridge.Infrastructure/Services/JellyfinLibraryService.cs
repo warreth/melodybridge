@@ -76,7 +76,7 @@ public sealed class JellyfinLibraryService
         string appPath;
         try
         {
-            appPath = Path.GetFullPath(raw);
+            appPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw));
         }
         catch (Exception ex)
         {
@@ -162,7 +162,9 @@ public sealed class JellyfinLibraryService
             : profile.JellyfinLibraryPathInServer.Trim();
         // The Jellyfin path belongs to the Jellyfin host, which may run
         // another OS than this app. Accept a POSIX root or a Windows drive
-        // or UNC path, whatever this host would call it.
+        // or UNC path, whatever this host would call it. Normalize trailing
+        // separators so the remap and the managed root agree.
+        serverRaw = TrimServerSeparators(serverRaw);
         if (!IsAbsoluteServerPath(serverRaw))
             return new(false, "The Jellyfin path must be absolute.", null,
                 appPath, serverRaw, sameDisk, Directory.Exists(appPath),
@@ -204,14 +206,17 @@ public sealed class JellyfinLibraryService
         }
 
         var owner = "jellyfin:" + profile.Id;
-        var previous = await _archiveProfiles.GetManagedAsync(profile.Id, ct);        var managedName = previous?.Name is { Length: > 0 } existingName
+        var previous = await _archiveProfiles.GetManagedAsync(profile.Id, ct);
+        var managedName = previous?.Name is { Length: > 0 } existingName
             && !string.Equals(existingName, "Jellyfin library", StringComparison.Ordinal)
                 ? existingName
                 : string.IsNullOrWhiteSpace(profile.Name)
                     ? "Jellyfin library"
                     : $"Jellyfin library ({profile.Name})";
+        var nameChanged = previous is null
+            || !string.Equals(previous.Name, managedName, StringComparison.Ordinal);
         var otherManaged = await _archiveProfiles.GetAllIncludingManagedAsync(ct);
-        if (previous is null
+        if (nameChanged
             && otherManaged.Any(other => other.ManagedBy is not null
                 && other.ManagedBy != ArchiveProfileStore.RetiredOwner
                 && other.ManagedBy != owner
@@ -221,6 +226,21 @@ public sealed class JellyfinLibraryService
             // warning keys, or one copy clears the other's warning.
             managedName = $"Jellyfin library ({profile.Name}, {profile.Id[..Math.Min(8, profile.Id.Length)]})";
         }
+
+        if (previous is not null
+            && !string.Equals(previous.Name, managedName, StringComparison.Ordinal)
+            && !otherManaged.Any(other => other.ManagedBy is not null
+                && other.ManagedBy != ArchiveProfileStore.RetiredOwner
+                && other.ManagedBy != owner
+                && string.Equals(other.Name, previous.Name, StringComparison.Ordinal)))
+        {
+            // A profile created before managed names were unique can change
+            // name on this save. Clear the old key only when no other
+            // connection still uses it, and before the new name is saved so
+            // a failed cleanup can be retried.
+            await ClearWarningsAsync(previous.Name, ct);
+        }
+
         var managed = await _archiveProfiles.SaveManagedAsync(new ArchiveProfileEntity
         {
             Id = owner,
@@ -233,14 +253,6 @@ public sealed class JellyfinLibraryService
             AlwaysInclude = true,
             Enabled = true,
         }, ct);
-
-        if (previous is not null
-            && !string.Equals(previous.Name, managed.Name, StringComparison.Ordinal))
-        {
-            // A profile created before managed names were unique can change
-            // name on this save. Its old warning key must not stay orphaned.
-            await ClearWarningsAsync(previous.Name, ct);
-        }
 
         var customSources = 0;
         foreach (var publish in await _publishProfiles.GetAllAsync(ct))
@@ -354,6 +366,20 @@ public sealed class JellyfinLibraryService
             current = Path.GetDirectoryName(current);
         }
         return null;
+    }
+
+    /// <summary>
+    /// Removes trailing path separators for either host, while keeping a
+    /// POSIX root and a Windows drive root intact.
+    /// </summary>
+    private static string TrimServerSeparators(string path)
+    {
+        var trimmed = path.TrimEnd('/', '\\');
+        if (trimmed.Length == 0)
+            return path.Length > 0 ? path[..1] : path;
+        if (trimmed.Length == 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+            return trimmed + "\\";
+        return trimmed;
     }
 
     /// <summary>
