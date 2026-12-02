@@ -143,22 +143,30 @@ Jellyfin's music library makes one album per folder. A playlist folder that
 holds tracks from several albums therefore becomes one album with one cover.
 That is fine for the playlist page, but not for album browsing.
 
-To keep your playlist folders and still give Jellyfin real albums, create an
-archive profile on the Library page with:
+To keep your playlist folders and still give Jellyfin real albums, add a
+**music library folder** to the Jellyfin connection in **Settings, Media
+servers**. MelodyBridge keeps a managed archive there in Artist/Album/Track
+order. The files are hardlinks, so they use no extra disk space and your
+playlist folders stay exactly as they are for the M3U file and your MP3 player.
 
-- **Layout: Artist and album folders**
-- **Format: Auto**, with **Hardlink when possible** if the folder sits on the
-  same disk
+Add that folder as a Music library in Jellyfin: **Dashboard, Libraries, Add
+media library, Music**. If you already have a Music library, point it at this
+folder instead of adding a second one, then scan it. You can skip the folder
+when you create the connection and add it later; until then Jellyfin groups
+tracks by playlist folder.
 
-A hardlink is a second name for the same file, not a copy. Point the Jellyfin
-Music library at that profile's folder, set the Jellyfin publish profile's
-**Source** to that archive profile, tick the profile on the playlists you want,
-and run **Build missing** once. Your playlist folders stay exactly where they
-are for the M3U file and your MP3 player.
+The Jellyfin publish profile uses **Jellyfin library (managed)** automatically.
+The Library page shows the managed library read-only, with its file count,
+hardlink status, warnings and **Build missing**. Change the folder in Settings,
+not on the Library page.
 
 The playlist cover is separate. Every Jellyfin sync uploads the source cover
 from MelodyBridge, so the Jellyfin playlist keeps the image you know from
 Spotify.
+
+If you need an Opus or MP3 copy for Jellyfin, or more than one Jellyfin library,
+use the archive destinations on the Library page as before and choose that
+profile as the publish source.
 
 ## Schedules
 

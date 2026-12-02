@@ -484,6 +484,16 @@ Jellyfin's music library expects. **Hardlink when possible** with the **Auto**
 format makes the copy a second name for the primary file, so it takes no extra
 disk space and the playlist folders stay as they are.
 
+A Jellyfin connection with a **music library folder** gets this setup without
+the manual steps. MelodyBridge owns an album-layout profile for that connection,
+keeps it enabled, and includes it for every downloaded track even when the
+playlist selects other destinations. The profile is hidden from the archive
+list and shown read-only on the Library page, because the connection owns it.
+Clearing the folder or removing the connection retires the profile: the files
+stay on disk and the old folder stays out of library scans, so remove the files
+yourself when you no longer need them. The advanced route above is still there
+for a second library or for transcoded copies.
+
 Archive copies written before the cover handover are repaired by **Re-tag
 library** on the Advanced page. It copies the primary's embedded cover into
 every archive copy that has none.

@@ -30,7 +30,7 @@ to keep the app reachable from this machine only.
 
 | Host path | Container path | What lives there |
 |---|---|---|
-| `./data/music` | `/music` | Downloads. Point Jellyfin, Plex or Navidrome here |
+| `./data/music` | `/music` | Downloads and the managed Jellyfin library. Point Jellyfin, Plex or Navidrome here |
 | `./data/playlists` | `/app/playlists` | Generated M3U files |
 | `./data/app` | `/app/state` | SQLite database and app state |
 
@@ -77,10 +77,14 @@ network, use its service name as the base URL: `http://jellyfin:8096`,
 through `http://host.docker.internal:8096` and friends; the shipped compose file
 adds the host alias for you.
 
-Either way the music folder must be mounted at the same path on both sides. If
-the paths differ, add a path remap rule to the publish profile for that
-destination. Each destination has its own profile, so the M3U player and
-Jellyfin can see different mounts without fighting over one rule. See
+Either way the music folder must be mounted at the same path on both sides. The
+managed Jellyfin library usually sits inside the music volume, for example
+`/music/jellyfin`, so Jellyfin sees it through the mount it already has and
+hardlinks never cross a filesystem. If Jellyfin sees the folder under another
+path, fill in **Jellyfin path** in the connection: MelodyBridge adds the remap
+to that connection's publish profiles. Other destinations have their own
+publish profile with path remaps, so the M3U player and Jellyfin can see
+different mounts without fighting over one rule. See
 [Publishing playlists](/publishing).
 
 ## Beta channel

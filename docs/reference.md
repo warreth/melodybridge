@@ -46,6 +46,20 @@ uses it follows. The connection marked as app default feeds the app-wide
 fallback the sync clients use when a publish profile has no connection of its
 own.
 
+A Jellyfin connection can also own a **music library folder**. MelodyBridge
+keeps a managed archive there in `Artist/Album/Track` order and hardlinks the
+files, so Jellyfin gets one folder and one cover per album. Hardlinks share the
+bytes of the download, so the library adds no disk space, and your playlist
+folders stay as they are. The field is optional when you save: skip it and the
+connection works with a warning until you add one. When Jellyfin mounts the
+folder at a different path, fill in **Jellyfin path**; the app adds the remap to
+that connection's publish profiles. A folder on another disk cannot hold
+hardlinks, so the save is blocked until you tick **Allow copies**, which writes
+real copies and uses space. After saving, add the folder as a Music library in
+Jellyfin: Dashboard, Libraries, Add media library, Music. Clearing the folder
+stops the managed library and leaves its files on disk; the old folder stays
+out of library scans, so remove it yourself when you no longer need it.
+
 ### Publish profiles
 
 One destination and its rules: M3U file, Jellyfin, Plex or Subsonic. An M3U
@@ -61,8 +75,10 @@ path and M3U entry, or the playlist name, source copy and server path.
 **Source** is optional: **Primary library** publishes the normal download,
 **Default archive** or a named archive profile publishes that copy instead.
 Missing archive copies are skipped and reported, never replaced by the primary
-file. **Select jobs** adds or removes a publish profile and sets a schedule for
-several jobs at once.
+file. A Jellyfin profile whose connection has a music library folder uses
+**Jellyfin library (managed)**; the source picker stays read-only until you open
+**Use a custom archive**, for a target that needs another copy. **Select jobs**
+adds or removes a publish profile and sets a schedule for several jobs at once.
 
 ### Default paths
 
@@ -605,6 +621,11 @@ are one thing on one page.
   named profile. **Edit** changes its folder and format; saving a new folder
   moves the existing copies along with it, and clearing the folder turns the
   default copy off.
+- **Jellyfin libraries**: one read-only row per Jellyfin connection with a music
+  library folder. It shows the folder, the path Jellyfin uses when it differs,
+  the file count, how many files are hardlinks and how many are real copies, and
+  any warnings. **Build missing** creates the files that are not there yet;
+  **Settings** opens the connection. Change the folder in Settings, not here.
 - **Other archive folders** appears when a folder holds copies that no
   destination writes to, for example a playlist's own archive folder. A folder
   listed here never counts as a music folder.
