@@ -38,6 +38,24 @@
   -webkit-text-fill-color: var(--vp-c-text-1);
 }
 
+/* Release download counter under the home hero actions */
+.mb-downloads {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+  opacity: 0.85;
+}
+
+.mb-downloads:hover {
+  opacity: 1;
+}
+
+.mb-downloads img {
+  height: 20px;
+}
+
 /* Uniform heading sizes across all pages */
 .vp-doc h1 {
   font-size: 28px;
