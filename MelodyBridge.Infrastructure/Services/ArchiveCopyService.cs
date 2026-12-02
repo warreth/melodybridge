@@ -138,8 +138,9 @@ public sealed class ArchiveCopyService
             // error branches that have no target path.
             using var rowLock = await PathLockTable.Shared.AcquireAsync(
                 RowKey(track.Id, profile.Id), foldCase: false, ct);
-            var folder = PlaylistRules.ResolveArchiveFolder(
-                null, profile.RootPath, playlist?.Name, playlistFolders);
+            var folder = PlaylistRules.ResolveProfileFolder(
+                profile.RootPath, profile.Layout, playlist?.Name, playlistFolders,
+                track.AlbumArtist, track.Artist, track.Album);
             if (folder.Length == 0)
             {
                 var failed = await EnsureRowAsync(db, existingRows, track, profile, ct);
@@ -225,6 +226,18 @@ public sealed class ArchiveCopyService
                         }
                     }
 
+                    // A profile that asks for hardlinks (a Jellyfin library)
+                    // uses the primary's bytes directly when it can; a
+                    // cross-device target falls through to the normal copy.
+                    if (!adopted
+                        && profile.HardLink
+                        && ArchiveCopier.NormalizeFormat(profile.Format) == "auto"
+                        && TryHardLinkArchive(track.CurrentPath, target))
+                    {
+                        Adopt(row, track, profile, target, null);
+                        adopted = true;
+                    }
+
                     if (!adopted)
                     {
                         var result = ArchiveCopier.Copy(
@@ -281,6 +294,30 @@ public sealed class ArchiveCopyService
 
         await db.SaveChangesAsync(ct);
         return true;
+    }
+
+    /// <summary>
+    /// Creates a hardlink for a profile that asks for one. A cross-device
+    /// target or a filesystem without links returns false and the caller
+    /// falls back to the normal copy.
+    /// </summary>
+    private bool TryHardLinkArchive(string primaryPath, string targetPath)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(targetPath);
+            if (string.IsNullOrEmpty(directory)) return false;
+            Directory.CreateDirectory(directory);
+            if (File.Exists(targetPath))
+                return HardLinks.SameFile(primaryPath, targetPath);
+            HardLinks.Create(targetPath, primaryPath);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Hardlink archive copy failed for {Path}", targetPath);
+            return false;
+        }
     }
 
     /// <summary>Removes extra copy rows and, when asked, their files.</summary>
@@ -533,6 +570,9 @@ public sealed class ArchiveCopyService
                 track.Title,
                 track.CurrentPath,
                 track.PlaylistEntityId,
+                track.Artist,
+                track.Album,
+                track.AlbumArtist,
             })
             .OrderBy(track => track.Id)
             .ToListAsync(ct);
@@ -572,8 +612,9 @@ public sealed class ArchiveCopyService
 
             if (!File.Exists(track.CurrentPath)) continue;
 
-            var folder = PlaylistRules.ResolveArchiveFolder(
-                null, profile.RootPath, playlist?.Name, playlistFolders);
+            var folder = PlaylistRules.ResolveProfileFolder(
+                profile.RootPath, profile.Layout, playlist?.Name, playlistFolders,
+                track.AlbumArtist, track.Artist, track.Album);
             var target = ArchiveCopier.TargetPath(track.CurrentPath!, folder, profile.Format);
             if (copies.TryGetValue(track.Id, out var copy)
                 && copy.Path is { Length: > 0 } existing

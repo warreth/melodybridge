@@ -92,6 +92,10 @@ each one sits next to the folder it writes to.
   destination is missing for the playlists that select it; it runs in the
   background, shows its progress and ETA here and on Needs attention. A copy
   that fails lands in the **Archive copies** group on Needs attention.
+  A named destination also chooses a **layout**: one folder per playlist
+  (the default) or artist and album folders for Jellyfin. The album layout
+  writes `Artist/Album/Track` under the folder. With the **Auto** format,
+  **Hardlink when possible** points at the primary file instead of copying it.
   Switching a destination off keeps its files on disk. Deleting a named one
   removes the profile and its copy rows, not the files, and drops the scan
   location it registered unless another destination still uses that folder.

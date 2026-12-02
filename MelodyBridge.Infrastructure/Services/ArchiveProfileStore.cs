@@ -4,6 +4,21 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MelodyBridge.Infrastructure.Services;
 
+/// <summary>The folder layout an extra archive profile writes.</summary>
+public static class ArchiveProfileLayouts
+{
+    /// <summary>One folder per playlist, the original behaviour.</summary>
+    public const string Playlist = "playlist";
+
+    /// <summary>AlbumArtist/Album below the root, for Jellyfin's folder model.</summary>
+    public const string Album = "album";
+
+    public static string Normalize(string? layout)
+        => string.Equals(layout, Album, StringComparison.OrdinalIgnoreCase)
+            ? Album
+            : Playlist;
+}
+
 /// <summary>
 /// Named extra archive destinations. The original single archive stays
 /// the default (archive_path + archive_format); these are additional
@@ -58,6 +73,7 @@ public sealed class ArchiveProfileStore
         if (root.Length == 0)
             throw new InvalidOperationException("Choose a folder for this archive.");
         var format = ArchiveCopier.NormalizeFormat(profile.Format);
+        var layout = ArchiveProfileLayouts.Normalize(profile.Layout);
         var spec = ArchiveCopier.ParseFormat(format);
         if (spec.Container.Length == 0)
             throw new InvalidOperationException("Choose a container for this archive.");
@@ -97,6 +113,10 @@ public sealed class ArchiveProfileStore
         row.Name = name;
         row.RootPath = root;
         row.Format = format;
+        row.Layout = layout;
+        row.HardLink = layout == ArchiveProfileLayouts.Album
+            && format == "auto"
+            && profile.HardLink;
         row.Enabled = profile.Enabled;
         await RegisterScanLocationAsync(db, row.Id, previousRoot, root, ct);
         await db.SaveChangesAsync(ct);

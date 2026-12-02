@@ -87,10 +87,10 @@ internal static class PlaylistRules
     /// case- or character-sensitive filesystem still produces names that
     /// survive a copy to Windows.
     /// </summary>
-    internal static string FolderNameFor(string? playlistName)
+    internal static string FolderNameFor(string? playlistName, string fallback = "playlist")
     {
         var raw = playlistName?.Trim() ?? "";
-        if (raw.Length == 0) return "playlist";
+        if (raw.Length == 0) return fallback;
 
         var name = new StringBuilder(raw.Length);
         foreach (var ch in raw)
@@ -131,6 +131,28 @@ internal static class PlaylistRules
     internal static string ResolveArchiveFolder(string? archiveDirectory, string defaultArchivePath, string? playlistName,
         bool playlistFolders = true)
         => ResolveWithPlaylistFolder(archiveDirectory, defaultArchivePath, playlistName, playlistFolders);
+
+    /// <summary>
+    /// The folder an extra archive profile writes when it targets a Jellyfin
+    /// style album library: root/AlbumArtist/Album. Missing tags get stable
+    /// fallbacks so every track still lands somewhere. A playlist layout
+    /// keeps the old per-playlist folder rule.
+    /// </summary>
+    internal static string ResolveProfileFolder(
+        string root, string? layout, string? playlistName, bool playlistFolders,
+        string? albumArtist, string? artist, string? album)
+    {
+        var trimmed = root?.Trim() ?? "";
+        if (trimmed.Length == 0) return "";
+        if (!string.Equals(layout, ArchiveProfileLayouts.Album, StringComparison.OrdinalIgnoreCase))
+            return ResolveWithPlaylistFolder(null, trimmed, playlistName, playlistFolders);
+
+        var artistName = string.IsNullOrWhiteSpace(albumArtist) ? artist : albumArtist;
+        return Path.Combine(
+            trimmed,
+            FolderNameFor(artistName, "Unknown Artist"),
+            FolderNameFor(album, "Unknown Album"));
+    }
 
     private static string ResolveWithPlaylistFolder(string? explicitFolder, string defaultRoot, string? playlistName,
         bool playlistFolders)

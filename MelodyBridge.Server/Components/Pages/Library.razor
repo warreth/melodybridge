@@ -200,6 +200,8 @@
                         <small>
                             @destination.Format
                             <span aria-hidden="true">·</span>
+                            @destination.Layout
+                            <span aria-hidden="true">·</span>
                             @destination.Copies
                             @if (destination.SizeOnDisk is { Length: > 0 } size && destination.Copies != "no copies yet")
                             {
@@ -425,6 +427,45 @@
                             </small>
                         </label>
                     }
+                    @if (!editingDefaultArchive)
+                    {
+                        <label>
+                            Layout
+                            <select @bind="destinationLayout">
+                                <option value="playlist">One folder per playlist</option>
+                                <option value="album">Artist and album folders</option>
+                            </select>
+                            <small class="text-muted">
+                                @if (destinationLayout == ArchiveProfileLayouts.Album)
+                                {
+                                    <text>Writes Artist/Album/Track below the folder. Jellyfin makes one album per folder, so each album gets its own cover.</text>
+                                }
+                                else
+                                {
+                                    <text>One folder per playlist. This is the layout the default archive uses.</text>
+                                }
+                            </small>
+                        </label>
+                        @if (destinationLayout == ArchiveProfileLayouts.Album)
+                        {
+                            <label class="toggle-switch wide">
+                                <input type="checkbox" @bind="destinationHardLink"
+                                       disabled="@(destinationContainer != "auto")" />
+                                <span class="toggle-slider"></span>
+                                <span>Hardlink when possible</span>
+                            </label>
+                            <small class="text-muted">
+                                @if (destinationContainer == "auto")
+                                {
+                                    <text>No second copy on disk. Falls back to a normal copy when the folder is on another filesystem.</text>
+                                }
+                                else
+                                {
+                                    <text>Switch Format to Auto to use hardlinks; a transcode always writes a new file.</text>
+                                }
+                            </small>
+                        }
+                    }
                 </div>
                 <div class="hint-box">@DestinationDraftSummary</div>
                 @if (destinationError is { Length: > 0 })
@@ -608,6 +649,7 @@
                 Name: "Default archive",
                 Path: string.IsNullOrWhiteSpace(defaultArchivePath) ? "Not set up" : defaultArchivePath,
                 Format: FormatText(defaultArchiveFormat),
+                Layout: "One folder per playlist",
                 Copies: defaultFacts is { } facts && facts.Files > 0
                     ? facts.Files == 1 ? "1 copy" : $"{facts.Files} copies"
                     : "no copies yet",
@@ -624,6 +666,9 @@
             Name: profile.Name,
             Path: profile.RootPath,
             Format: FormatText(profile.Format),
+            Layout: profile.Layout == ArchiveProfileLayouts.Album
+                ? "Artist/Album"
+                : "One folder per playlist",
             Copies: CopyCountText(profile),
             SizeOnDisk: FolderFacts(profile.RootPath)?.Size,
             Missing: FolderIsMissing(profile.RootPath),
@@ -846,6 +891,8 @@
     private string destinationBitrate = "128";
     private string destinationCustomContainer = "ogg";
     private string destinationCodec = "";
+    private string destinationLayout = ArchiveProfileLayouts.Playlist;
+    private bool destinationHardLink;
     private string? destinationError;
     private bool savingDestination;
     private LibraryDestination? pendingDestinationDelete;
@@ -883,6 +930,8 @@
             editingDestination = null;
             destinationName = $"Archive {view.Destinations.Count}";
             destinationFolder = "";
+            destinationLayout = ArchiveProfileLayouts.Playlist;
+            destinationHardLink = false;
             SetDestinationFormat("opus:128");
             return;
         }
@@ -901,10 +950,14 @@
             Name = destination.Name,
             RootPath = destination.Path,
             Format = profile?.Format ?? "opus:128",
+            Layout = profile?.Layout ?? ArchiveProfileLayouts.Playlist,
+            HardLink = profile?.HardLink ?? false,
             Enabled = destination.Enabled,
         };
         destinationName = destination.Name;
         destinationFolder = destination.Path;
+        destinationLayout = profile?.Layout ?? ArchiveProfileLayouts.Playlist;
+        destinationHardLink = profile?.HardLink ?? false;
         SetDestinationFormat(profile?.Format ?? "opus:128");
     }
 
@@ -916,6 +969,8 @@
         editingDefaultArchive = true;
         destinationName = "Default archive";
         destinationFolder = defaultArchivePath;
+        destinationLayout = ArchiveProfileLayouts.Playlist;
+        destinationHardLink = false;
         SetDestinationFormat(defaultArchiveFormat);
     }
 
@@ -983,6 +1038,8 @@
                 entity.Name = destinationName.Trim();
                 entity.RootPath = destinationFolder.Trim();
                 entity.Format = format;
+                entity.Layout = destinationLayout;
+                entity.HardLink = destinationHardLink;
                 await ArchiveProfiles.SaveAsync(entity);
                 await LoadDataAsync();
                 CloseDestinationEditor();

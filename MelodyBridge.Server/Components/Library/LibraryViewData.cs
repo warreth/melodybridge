@@ -22,6 +22,7 @@ public sealed record LibraryDestination(
     string Name,
     string Path,
     string Format,
+    string Layout,
     string Copies,
     string? SizeOnDisk,
     bool Missing,

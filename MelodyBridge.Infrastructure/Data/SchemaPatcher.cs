@@ -101,6 +101,10 @@ public static class SchemaPatcher
         ("Tracks", "SpectrumAccepted", "INTEGER NOT NULL DEFAULT 0"),
         // Pinned playlists stay at the top of every sort order.
         ("Playlists", "IsPinned", "INTEGER NOT NULL DEFAULT 0"),
+        // Optional Jellyfin library layout for an archive profile:
+        // artist/album folders and a hardlink when the format is auto.
+        ("ArchiveProfiles", "Layout", "TEXT NOT NULL DEFAULT 'playlist'"),
+        ("ArchiveProfiles", "HardLink", "INTEGER NOT NULL DEFAULT 0"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -136,6 +140,8 @@ public static class SchemaPatcher
                 Name TEXT NOT NULL DEFAULT '',
                 RootPath TEXT NOT NULL DEFAULT '',
                 Format TEXT NOT NULL DEFAULT 'auto',
+                Layout TEXT NOT NULL DEFAULT 'playlist',
+                HardLink INTEGER NOT NULL DEFAULT 0,
                 Enabled INTEGER NOT NULL DEFAULT 1,
                 Priority INTEGER NOT NULL DEFAULT 0,
                 CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'

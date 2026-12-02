@@ -137,6 +137,28 @@ exact archive file. Add a path rule when the server reports a different root.
 Subsonic often reports paths relative to its music folder, so its archive
 profiles usually need one.
 
+### Jellyfin and playlist folders
+
+Jellyfin's music library makes one album per folder. A playlist folder that
+holds tracks from several albums therefore becomes one album with one cover.
+That is fine for the playlist page, but not for album browsing.
+
+To keep your playlist folders and still give Jellyfin real albums, create an
+archive profile on the Library page with:
+
+- **Layout: Artist and album folders**
+- **Format: Auto**, with **Hardlink when possible** if the folder sits on the
+  same disk
+
+A hardlink is a second name for the same file, not a copy. Point the Jellyfin
+Music library at that profile's folder, tick the profile on the playlists you
+want, and run **Build missing** once. Your playlist folders stay exactly where
+they are for the M3U file and your MP3 player.
+
+The playlist cover is separate. Every Jellyfin sync uploads the source cover
+from MelodyBridge, so the Jellyfin playlist keeps the image you know from
+Spotify.
+
 ## Schedules
 
 Manually created jobs run from the **Run now** button. **Run all now** at the

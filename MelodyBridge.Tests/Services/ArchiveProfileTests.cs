@@ -71,7 +71,8 @@ public class ArchiveProfileTests
 
     private async Task AddTrackAsync(
         string primary, int id = 1, string title = "Song", string? melodyId = null,
-        string playlistId = "p1", string artist = "Artist", string? isrc = null)
+        string playlistId = "p1", string artist = "Artist", string? isrc = null,
+        string? album = null, string? albumArtist = null)
     {
         await using var db = _factory.CreateDbContext();
         db.Tracks.Add(new TrackEntity
@@ -80,6 +81,8 @@ public class ArchiveProfileTests
             MelodyId = melodyId ?? $"mel-{id}",
             Title = title,
             Artist = artist,
+            Album = album,
+            AlbumArtist = albumArtist,
             Isrc = isrc,
             CurrentPath = primary,
             DownloadStatus = "downloaded",
@@ -90,18 +93,39 @@ public class ArchiveProfileTests
     }
 
     private async Task<ArchiveProfileEntity> AddProfileAsync(
-        string name, string folder, string format = "auto")
+        string name, string folder, string format = "auto",
+        string layout = ArchiveProfileLayouts.Playlist, bool hardLink = false)
     {
         var profile = await _profiles.SaveAsync(new ArchiveProfileEntity
         {
             Name = name,
             RootPath = Path.Combine(_root, folder),
             Format = format,
+            Layout = layout,
+            HardLink = hardLink,
             Enabled = true,
             Id = "",
         });
         Directory.CreateDirectory(profile.RootPath);
         return profile;
+    }
+
+    private async Task SetTrackAlbumAsync(int id, string album, string albumArtist)
+    {
+        await using var db = _factory.CreateDbContext();
+        var track = await db.Tracks.SingleAsync(t => t.Id == id);
+        track.Album = album;
+        track.AlbumArtist = albumArtist;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<TrackArchiveCopyEntity> ArchiveTrackAsync(int id)
+    {
+        await using var db = _factory.CreateDbContext();
+        var track = await db.Tracks.SingleAsync(t => t.Id == id);
+        await _copies.ArchiveExtraCopiesAsync(track, db);
+        return await db.TrackArchiveCopies.AsNoTracking()
+            .SingleAsync(copy => copy.TrackId == id);
     }
 
     [Test]
@@ -123,6 +147,69 @@ public class ArchiveProfileTests
 
         await _profiles.DeleteAsync(profile.Id);
         Assert.That(await _profiles.GetAllAsync(), Is.Empty);
+    }
+
+    [Test]
+    public async Task Store_PersistsTheJellyfinLayout()
+    {
+        await AddProfileAsync("Jellyfin", "jellyfin", "auto",
+            layout: ArchiveProfileLayouts.Album, hardLink: true);
+
+        var loaded = (await _profiles.GetAllAsync()).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(loaded.Layout, Is.EqualTo(ArchiveProfileLayouts.Album));
+            Assert.That(loaded.HardLink, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task AlbumLayout_WritesArtistAndAlbumFolders()
+    {
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        var profile = await AddProfileAsync("Jellyfin", "jellyfin", "auto",
+            layout: ArchiveProfileLayouts.Album);
+
+        var copy = await ArchiveTrackAsync(1);
+        var expected = Path.Combine(profile.RootPath, "Daft Punk", "Homework", "song.mp3");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(copy.Path, Is.EqualTo(expected));
+            Assert.That(File.Exists(expected), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task AlbumLayout_HardlinksThePrimaryWhenPossible()
+    {
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        var profile = await AddProfileAsync("Jellyfin", "jellyfin", "auto",
+            layout: ArchiveProfileLayouts.Album, hardLink: true);
+
+        var copy = await ArchiveTrackAsync(1);
+        var links = new HardLinkService();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(copy.Path, Is.EqualTo(
+                Path.Combine(profile.RootPath, "Daft Punk", "Homework", "song.mp3")));
+            Assert.That(links.SameFile(_primary, copy.Path!), Is.True,
+                "the Jellyfin copy is a hardlink to the primary, not a second file");
+        });
+    }
+
+    [Test]
+    public async Task PlaylistLayout_StillUsesThePlaylistFolder()
+    {
+        await _settings.SetAsync("playlist_folders", "true");
+        var profile = await AddProfileAsync("Flat", "archive-flat", "auto");
+
+        var copy = await ArchiveTrackAsync(1);
+
+        Assert.That(copy.Path, Is.EqualTo(
+                Path.Combine(profile.RootPath, "Mix", "song.mp3")),
+            "the legacy playlist layout keeps its old per-playlist folder");
     }
 
     [Test]

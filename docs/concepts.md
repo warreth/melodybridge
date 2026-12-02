@@ -478,6 +478,16 @@ new selection, so an upgrade does not silently move its copies. The main file
 is still fetched once; each archive is a local ffmpeg conversion, so three
 copies do not mean three downloads.
 
+A named profile can use **Artist and album folders** instead of one folder per
+playlist. That writes `Artist/Album/Track` under the profile root, the shape
+Jellyfin's music library expects. **Hardlink when possible** with the **Auto**
+format makes the copy a second name for the primary file, so it takes no extra
+disk space and the playlist folders stay as they are.
+
+Archive copies written before the cover handover are repaired by **Re-tag
+library** on the Advanced page. It copies the primary's embedded cover into
+every archive copy that has none.
+
 Archive folders are never mistaken for a track's main file: a library scan skips
 every configured archive root, and the dedup linker ignores files that live in
 one. Downloading a track again replaces the files the row points at. A format

@@ -474,6 +474,53 @@ public class PlaylistStoreStatsTests
     }
 
     [Test]
+    public async Task SchemaPatcher_OldArchiveProfiles_GainTheJellyfinLayout()
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            await using (var db = factory.CreateDbContext())
+            {
+                db.ArchiveProfiles.Add(new ArchiveProfileEntity
+                {
+                    Id = "old-archive",
+                    Name = "Old archive",
+                    RootPath = "/archive",
+                    Format = "opus:128",
+                });
+                await db.SaveChangesAsync();
+
+                // Simulate the pre-layout schema.
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN Layout");
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN HardLink");
+            }
+
+            await using (var db = factory.CreateDbContext())
+                await SchemaPatcher.PatchAsync(db);
+
+            await using (var check = factory.CreateDbContext())
+            {
+                var row = await check.ArchiveProfiles.AsNoTracking()
+                    .SingleAsync(p => p.Id == "old-archive");
+                Assert.Multiple(() =>
+                {
+                    Assert.That(row.Layout, Is.EqualTo("playlist"),
+                        "an existing profile keeps the playlist layout");
+                    Assert.That(row.HardLink, Is.False,
+                        "an existing profile does not suddenly hardlink");
+                    Assert.That(row.Name, Is.EqualTo("Old archive"),
+                        "data survives the patch");
+                });
+            }
+        }
+        finally
+        {
+            File.Delete(dbPath);
+        }
+    }
+
+    [Test]
     public async Task SchemaPatcher_OldPlaylists_GainTheAutoDownloadColumn()
     {
         var dbPath = NewDbPath();

@@ -511,6 +511,13 @@ public class ArchiveProfileEntity
     public string RootPath { get; set; } = string.Empty;
     /// <summary>Archive format syntax, including an optional bitrate: opus:128, mp3:160, m4a:alac.</summary>
     public string Format { get; set; } = "auto";
+    /// <summary>"playlist" keeps the existing per-playlist folder; "album"
+    /// writes AlbumArtist/Album below the root for Jellyfin's folder-based
+    /// music library.</summary>
+    public string Layout { get; set; } = "playlist";
+    /// <summary>Hardlink the primary instead of copying it when the format
+    /// is auto and both paths sit on the same filesystem.</summary>
+    public bool HardLink { get; set; }
     public bool Enabled { get; set; } = true;
     public int Priority { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
