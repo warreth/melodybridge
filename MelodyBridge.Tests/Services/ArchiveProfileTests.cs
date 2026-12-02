@@ -481,6 +481,27 @@ public class ArchiveProfileTests
     }
 
     [Test]
+    public async Task SaveManaged_TrimsATrailingSeparator()
+    {
+        var root = Path.Combine(_root, "jellyfin") + Path.DirectorySeparatorChar;
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library (Jellyfin)",
+            RootPath = root,
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        Assert.That(managed.RootPath, Is.EqualTo(Path.Combine(_root, "jellyfin")),
+            "a trailing separator must not hide the folder from the path filter");
+    }
+
+    [Test]
     public async Task PlaylistLayout_StillUsesThePlaylistFolder()
     {
         await _settings.SetAsync("playlist_folders", "true");

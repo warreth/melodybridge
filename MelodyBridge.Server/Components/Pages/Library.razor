@@ -684,6 +684,8 @@
         var managedProfiles = profiles
             .Where(p => p.ManagedBy is not null
                 && p.ManagedBy != ArchiveProfileStore.RetiredOwner)
+            .GroupBy(p => p.ManagedBy!, StringComparer.Ordinal)
+            .Select(group => group.First())
             .ToList();
         loadedProfiles = profiles.Where(p => p.ManagedBy == null).ToList();
         archiveRoots.AddRange(profiles
@@ -805,7 +807,8 @@
         }).ToList();
         var managedRoots = managedProfiles
             .Where(profile => profile.ManagedBy is not null)
-            .ToDictionary(profile => profile.ManagedBy!, profile => profile.RootPath,
+            .GroupBy(profile => profile.ManagedBy!, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First().RootPath,
                 StringComparer.Ordinal);
         var needsJellyfinLibrary = mediaServers.Any(server =>
             string.Equals(server.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase)

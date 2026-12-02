@@ -2156,7 +2156,8 @@ else if (activeTab == "about")
         managedRoots = managed
             .Where(profile => profile.ManagedBy is not null
                 && profile.ManagedBy != ArchiveProfileStore.RetiredOwner)
-            .ToDictionary(profile => profile.ManagedBy!, profile => profile.RootPath,
+            .GroupBy(profile => profile.ManagedBy!, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First().RootPath,
                 StringComparer.Ordinal);
     }
 

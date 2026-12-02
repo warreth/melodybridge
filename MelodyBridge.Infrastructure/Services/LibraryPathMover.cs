@@ -262,18 +262,18 @@ public sealed class LibraryPathMover
     private static string? EmptyToNull(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value;
 
-    /// <summary>
-    /// A stored folder rebased onto the new root: the old root itself
-    /// becomes the new root, a folder below it keeps its relative place,
-    /// and anything unrelated is left alone. Clearing the new root sends
-    /// the followers back to their default (null).
-    /// </summary>
     /// <summary>True when the scan location is an archive root or sits
     /// under one. Those follow the archive path, never the music path.</summary>
     private static bool IsArchiveRoot(string? path, IEnumerable<string> archiveRoots)
         => path is { Length: > 0 } && archiveRoots.Any(root =>
             FileRelocator.PathsEqual(path, root) || FileRelocator.IsUnder(path, root));
 
+    /// <summary>
+    /// A stored folder rebased onto the new root: the old root itself
+    /// becomes the new root, a folder below it keeps its relative place,
+    /// and anything unrelated is left alone. Clearing the new root sends
+    /// the followers back to their default (null).
+    /// </summary>
     private static (bool Changed, string? Value) Rebased(string? path, string oldRoot, string? newRoot)
     {
         if (string.IsNullOrWhiteSpace(path)) return (false, null);

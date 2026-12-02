@@ -152,7 +152,7 @@ public sealed class JellyfinLibraryService
             if (blocking is not null)
             {
                 return new(false,
-                    $"That folder contains the music folder {blocking}. Choose a folder that does not hide existing music.",
+                    $"That folder contains the existing folder {blocking}. Choose a folder that does not hide existing music.",
                     null, appPath, "", sameDisk, false, false);
             }
         }
@@ -204,12 +204,15 @@ public sealed class JellyfinLibraryService
         }
 
         var owner = "jellyfin:" + profile.Id;
-        var previous = await _archiveProfiles.GetManagedAsync(profile.Id, ct);
-        var managedName = string.IsNullOrWhiteSpace(profile.Name)
-            ? "Jellyfin library"
-            : $"Jellyfin library ({profile.Name})";
+        var previous = await _archiveProfiles.GetManagedAsync(profile.Id, ct);        var managedName = previous?.Name is { Length: > 0 } existingName
+            && !string.Equals(existingName, "Jellyfin library", StringComparison.Ordinal)
+                ? existingName
+                : string.IsNullOrWhiteSpace(profile.Name)
+                    ? "Jellyfin library"
+                    : $"Jellyfin library ({profile.Name})";
         var otherManaged = await _archiveProfiles.GetAllIncludingManagedAsync(ct);
-        if (otherManaged.Any(other => other.ManagedBy is not null
+        if (previous is null
+            && otherManaged.Any(other => other.ManagedBy is not null
                 && other.ManagedBy != ArchiveProfileStore.RetiredOwner
                 && other.ManagedBy != owner
                 && string.Equals(other.Name, managedName, StringComparison.Ordinal)))
@@ -230,6 +233,14 @@ public sealed class JellyfinLibraryService
             AlwaysInclude = true,
             Enabled = true,
         }, ct);
+
+        if (previous is not null
+            && !string.Equals(previous.Name, managed.Name, StringComparison.Ordinal))
+        {
+            // A profile created before managed names were unique can change
+            // name on this save. Its old warning key must not stay orphaned.
+            await ClearWarningsAsync(previous.Name, ct);
+        }
 
         var customSources = 0;
         foreach (var publish in await _publishProfiles.GetAllAsync(ct))
@@ -313,6 +324,21 @@ public sealed class JellyfinLibraryService
 
         rules[appPath] = serverPath;
         return true;
+    }
+
+    private async Task ClearWarningsAsync(string profileName, CancellationToken ct)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var failed = $"archive copy failed ({profileName}):";
+        var unverified = $"archive copy unverified ({profileName}):";
+        var warned = await db.Tracks
+            .Where(track => track.Warning != null
+                && (track.Warning.Contains(failed) || track.Warning.Contains(unverified)))
+            .ToListAsync(ct);
+        if (warned.Count == 0) return;
+        foreach (var track in warned)
+            ArchiveCopyService.ClearWarning(track, profileName);
+        await db.SaveChangesAsync(ct);
     }
 
     /// <summary>

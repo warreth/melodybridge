@@ -401,6 +401,85 @@ public class JellyfinLibraryServiceTests
     }
 
     [Test]
+    public async Task Apply_RenamingTheConnection_KeepsTheWarningKeyClearable()
+    {
+        var profile = Profile();
+        profile.Name = "Living room";
+        await _service.ApplyAsync(profile);
+        var managed = (await ManagedAsync()).Single();
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.Tracks.Add(new TrackEntity
+            {
+                Id = 901,
+                MelodyId = "warning",
+                Title = "Song",
+                DownloadStatus = "downloaded",
+                Warning = $"archive copy failed ({managed.Name}): disk full",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        profile.Name = "Bedroom";
+        await _service.ApplyAsync(profile);
+
+        var renamed = (await ManagedAsync()).Single();
+        Assert.That(renamed.Name, Is.EqualTo(managed.Name),
+            "renaming the connection must not change the warning key");
+
+        await _service.RemoveAsync(profile.Id);
+        await using (var db = _factory.CreateDbContext())
+        {
+            Assert.That((await db.Tracks.SingleAsync(track => track.Id == 901)).Warning,
+                Is.Null, "the stable key lets a later retry or removal clear the warning");
+        }
+    }
+
+    [Test]
+    public async Task Apply_OldGenericManagedName_ClearsOldWarnings()
+    {
+        var root = Path.Combine(_root, "jellyfin");
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "jellyfin:jf1",
+                Name = "Jellyfin library",
+                RootPath = root,
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Album,
+                HardLink = true,
+                ManagedBy = "jellyfin:jf1",
+                AlwaysInclude = true,
+            });
+            db.Tracks.Add(new TrackEntity
+            {
+                Id = 902,
+                MelodyId = "old-warning",
+                Title = "Song",
+                DownloadStatus = "downloaded",
+                Warning = "archive copy failed (Jellyfin library): disk full",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var profile = Profile();
+        profile.Name = "Living room";
+        await _service.ApplyAsync(profile);
+
+        var managed = (await ManagedAsync()).Single();
+        await using (var db = _factory.CreateDbContext())
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(managed.Name, Is.EqualTo("Jellyfin library (Living room)"));
+                Assert.That((db.Tracks.Single(track => track.Id == 902)).Warning, Is.Null,
+                    "the old generic warning is cleared when the profile gets a unique name");
+            });
+        }
+    }
+
+    [Test]
     public async Task Apply_AdoptsAnExistingAlbumArchiveAtTheSameFolder()
     {
         var root = Path.Combine(_root, "jellyfin");

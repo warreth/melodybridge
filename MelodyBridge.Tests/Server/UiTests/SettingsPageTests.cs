@@ -521,6 +521,52 @@ public class SettingsPageTests
     }
 
     [Test]
+    public void Settings_DuplicateManagedOwnerRows_DoNotBreakThePage()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-duplicate-{Guid.NewGuid():N}");
+        var profiles = _ctx.Services.GetRequiredService<
+            MelodyBridge.Infrastructure.Services.MediaServerProfileStore>();
+        profiles.SaveAsync(new MelodyBridge.Infrastructure.Services.MediaServerProfile
+        {
+            Id = "jf-duplicate",
+            Name = "Living room",
+            Kind = "Jellyfin",
+            BaseUrl = "http://media:8096",
+            ApiKey = "key",
+            JellyfinLibraryPath = folder,
+        }).GetAwaiter().GetResult();
+        var factory = _ctx.Services.GetRequiredService<
+            Microsoft.EntityFrameworkCore.IDbContextFactory<MelodyBridge.Infrastructure.Data.MelodyBridgeDbContext>>();
+        using (var db = factory.CreateDbContext())
+        {
+            foreach (var id in new[] { "dup-a", "dup-b" })
+            {
+                db.ArchiveProfiles.Add(new MelodyBridge.Infrastructure.Data.ArchiveProfileEntity
+                {
+                    Id = id,
+                    Name = "Jellyfin library (Living room)",
+                    RootPath = folder,
+                    Format = "auto",
+                    Layout = MelodyBridge.Infrastructure.Services.ArchiveProfileLayouts.Album,
+                    HardLink = true,
+                    ManagedBy = "jellyfin:jf-duplicate",
+                    AlwaysInclude = true,
+                    Enabled = true,
+                });
+            }
+            db.SaveChanges();
+        }
+
+        var cut = _ctx.Render<Settings>();
+        cut.FindAll("button.tab-link").First(b => b.TextContent == "Media servers").Click();
+
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Living room"),
+                "duplicate owner rows must not throw during load"),
+            TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
     public void Settings_JellyfinProfile_ExplainsTheManagedLibraryAndAllowsSkipping()
     {
         var profiles = _ctx.Services.GetRequiredService<

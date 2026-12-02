@@ -97,7 +97,8 @@ public sealed class SyncRuleProfileStore
                         && profile.ManagedBy != ArchiveProfileStore.RetiredOwner)
                     .Select(profile => new { profile.ManagedBy, profile.Id })
                     .ToListAsync(ct))
-                .ToDictionary(profile => profile.ManagedBy!, profile => profile.Id,
+                .GroupBy(profile => profile.ManagedBy!, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First().Id,
                     StringComparer.Ordinal);
 
             // A Jellyfin profile seeded before the library folder existed

@@ -97,7 +97,7 @@ public sealed class ArchiveProfileStore
         ArgumentNullException.ThrowIfNull(profile);
         var name = profile.Name.Trim();
         if (name.Length == 0) name = "Archive";
-        var root = profile.RootPath.Trim();
+        var root = Path.TrimEndingDirectorySeparator(profile.RootPath.Trim());
         if (root.Length == 0)
             throw new InvalidOperationException("Choose a folder for this archive.");
         var format = ArchiveCopier.NormalizeFormat(profile.Format);
@@ -171,7 +171,7 @@ public sealed class ArchiveProfileStore
         var owner = profile.ManagedBy?.Trim();
         if (string.IsNullOrWhiteSpace(owner))
             throw new InvalidOperationException("A managed profile needs an owner.");
-        var root = profile.RootPath.Trim();
+        var root = Path.TrimEndingDirectorySeparator(profile.RootPath.Trim());
         if (root.Length == 0)
             throw new InvalidOperationException("Choose a folder for this archive.");
         var name = profile.Name.Trim();

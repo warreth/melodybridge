@@ -220,6 +220,34 @@ public class SyncRuleProfileStoreTests
     }
 
     [Test]
+    public async Task EnsureDefaults_DuplicateManagedOwners_DoNotThrow()
+    {
+        await using (var db = _factory.CreateDbContext())
+        {
+            foreach (var id in new[] { "dup-a", "dup-b" })
+            {
+                db.ArchiveProfiles.Add(new ArchiveProfileEntity
+                {
+                    Id = id,
+                    Name = "Jellyfin library (Jellyfin)",
+                    RootPath = "/music/jellyfin",
+                    Format = "auto",
+                    Layout = ArchiveProfileLayouts.Album,
+                    HardLink = true,
+                    ManagedBy = "jellyfin:jf",
+                    AlwaysInclude = true,
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var profiles = await _store.EnsureDefaultsAsync(
+            "/playlists", Array.Empty<MediaServerProfile>());
+
+        Assert.That(profiles, Is.Not.Empty);
+    }
+
+    [Test]
     public async Task EnsureDefaults_SeedsServerProfilesOnlyOnce_WhenSettingsAreAvailable()
     {
         var settings = new SettingsStore(_factory);

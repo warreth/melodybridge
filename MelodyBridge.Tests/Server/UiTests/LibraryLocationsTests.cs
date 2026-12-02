@@ -286,6 +286,56 @@ public class LibraryLocationsTests
     }
 
     [Test]
+    public async Task ManagedJellyfinLibrary_DuplicateOwnerRows_DoNotBreakThePage()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-duplicate-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var servers = _ctx.Services.GetRequiredService<MediaServerProfileStore>();
+            await servers.SaveAsync(new MediaServerProfile
+            {
+                Id = "jf-duplicate",
+                Name = "Living room",
+                Kind = "Jellyfin",
+                BaseUrl = "http://jellyfin:8096",
+                ApiKey = "key",
+                JellyfinLibraryPath = root,
+            });
+            await using (var db = _factory.CreateDbContext())
+            {
+                foreach (var id in new[] { "dup-a", "dup-b" })
+                {
+                    db.ArchiveProfiles.Add(new ArchiveProfileEntity
+                    {
+                        Id = id,
+                        Name = "Jellyfin library (Living room)",
+                        RootPath = root,
+                        Format = "auto",
+                        Layout = ArchiveProfileLayouts.Album,
+                        HardLink = true,
+                        ManagedBy = "jellyfin:jf-duplicate",
+                        AlwaysInclude = true,
+                        Enabled = true,
+                    });
+                }
+                await db.SaveChangesAsync();
+            }
+
+            var cut = _ctx.Render<Library>();
+
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.Markup, Does.Contain("Jellyfin libraries"),
+                    "duplicate owner rows must not throw during load"),
+                TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
     public async Task ArchiveProfiles_SaveAndDeleteOnTheLibraryPage()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"mb-archive-{Guid.NewGuid():N}");
