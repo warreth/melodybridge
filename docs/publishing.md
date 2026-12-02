@@ -151,9 +151,10 @@ archive profile on the Library page with:
   same disk
 
 A hardlink is a second name for the same file, not a copy. Point the Jellyfin
-Music library at that profile's folder, tick the profile on the playlists you
-want, and run **Build missing** once. Your playlist folders stay exactly where
-they are for the M3U file and your MP3 player.
+Music library at that profile's folder, set the Jellyfin publish profile's
+**Source** to that archive profile, tick the profile on the playlists you want,
+and run **Build missing** once. Your playlist folders stay exactly where they
+are for the M3U file and your MP3 player.
 
 The playlist cover is separate. Every Jellyfin sync uploads the source cover
 from MelodyBridge, so the Jellyfin playlist keeps the image you know from
