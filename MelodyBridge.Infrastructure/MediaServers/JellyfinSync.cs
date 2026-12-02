@@ -126,7 +126,14 @@ public class JellyfinSync : IMediaServerSync
             + "({ByPath} by path, {ByMetadata} by metadata, {Searched} needed a search)",
             playlist.Name, itemIds.Count, playlist.Tracks?.Count ?? 0, byPath, byMetadata, searched);
 
-        await UpsertPlaylistAsync(baseUrl, apiKey, playlist.Name, itemIds, unresolved, ct);
+        var playlistId = await UpsertPlaylistAsync(
+            baseUrl, apiKey, playlist.Name, itemIds, unresolved, ct);
+
+        // The source playlist cover is the recognisable one. Jellyfin
+        // otherwise keeps its own generated image, which is why a migrated
+        // Spotify playlist looked different on the server.
+        await UploadPlaylistCoverAsync(
+            baseUrl, apiKey, playlistId, playlist.CoverImageUrl, playlist.Name, ct);
 
         // Liked songs become Jellyfin favorites for the configured user.
         await MarkFavoritesAsync(baseUrl, apiKey, likedItemIds, options.MediaServerConnection?.UserId, ct);
@@ -431,7 +438,7 @@ public class JellyfinSync : IMediaServerSync
     }
 
     /// <summary>Updates the named playlist in place, or creates it.</summary>
-    private async Task UpsertPlaylistAsync(string baseUrl, string apiKey, string name,
+    private async Task<string?> UpsertPlaylistAsync(string baseUrl, string apiKey, string name,
         List<string> itemIds, List<string> unresolved, CancellationToken ct)
     {
         // Jellyfin binds the member item ids from "Ids" in both its
@@ -470,7 +477,7 @@ public class JellyfinSync : IMediaServerSync
                     _lastReport = new MediaServerSyncReport(0, unresolved.ToArray(), null,
                         $"no track resolved ({unresolved.Count} failed); playlist left untouched",
                         Succeeded: false);
-                    return;
+                    return null;
                 }
 
                 // A playlist whose members and order already match stays
@@ -482,7 +489,7 @@ public class JellyfinSync : IMediaServerSync
                     _logger.LogInformation("Playlist '{name}' is unchanged ({Count} items)", name, itemIds.Count);
                     _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         existingId, "Playlist unchanged");
-                    return;
+                    return existingId;
                 }
 
                 _logger.LogInformation("Updating existing playlist {name}", name);
@@ -495,7 +502,7 @@ public class JellyfinSync : IMediaServerSync
                 {
                     _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         existingId, "Updated existing playlist");
-                    return;
+                    return existingId;
                 }
 
                 if (update.StatusCode != System.Net.HttpStatusCode.NotFound)
@@ -504,7 +511,7 @@ public class JellyfinSync : IMediaServerSync
                         update.StatusCode, name);
                     _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         existingId, $"Update failed with {update.StatusCode}", Succeeded: false);
-                    return;
+                    return existingId;
                 }
                 _logger.LogInformation("Playlist {name} vanished before the update; recreating", name);
             }
@@ -521,24 +528,27 @@ public class JellyfinSync : IMediaServerSync
                 _lastReport = new MediaServerSyncReport(0, unresolved.ToArray(), null,
                     $"no track resolved ({unresolved.Count} failed); playlist left untouched",
                     Succeeded: false);
-                return;
+                return null;
             }
 
             using var resp = await SendAsync(baseUrl, apiKey, "/Playlists",
                 HttpMethod.Post, JsonContent.Create(payload), ct);
             if (resp.IsSuccessStatusCode)
             {
+                string? createdId = null;
                 try
                 {
                     var created = await resp.Content.ReadFromJsonAsync<JellyfinPlaylist>(cancellationToken: ct);
+                    createdId = created?.Id;
                     _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
-                        created?.Id, "Created playlist");
+                        createdId, "Created playlist");
                 }
                 catch
                 {
                     _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         null, "Created playlist (no id)");
                 }
+                return createdId;
             }
             else
             {
@@ -546,6 +556,7 @@ public class JellyfinSync : IMediaServerSync
                     resp.StatusCode, name);
                 _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                     null, $"Create failed with {resp.StatusCode}", Succeeded: false);
+                return null;
             }
         }
         catch (Exception ex)
@@ -558,6 +569,69 @@ public class JellyfinSync : IMediaServerSync
         if (_lastReport == null)
             _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                 null, "Completed with warnings");
+        return null;
+    }
+
+    /// <summary>
+    /// Copies the source playlist cover to Jellyfin. Best effort: a remote
+    /// image that moved, a slow host or an upload the server refuses never
+    /// fails the playlist sync.
+    /// </summary>
+    private async Task UploadPlaylistCoverAsync(
+        string baseUrl, string apiKey, string? playlistId, string? coverUrl,
+        string name, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(playlistId)
+            || string.IsNullOrWhiteSpace(coverUrl)
+            || !Uri.TryCreate(coverUrl, UriKind.Absolute, out _))
+            return;
+
+        try
+        {
+            using var image = await _http.GetAsync(coverUrl, ct);
+            if (!image.IsSuccessStatusCode)
+            {
+                _logger.LogDebug("Jellyfin playlist cover {Url} answered {Status}",
+                    coverUrl, image.StatusCode);
+                return;
+            }
+
+            var mediaType = image.Content.Headers.ContentType?.MediaType;
+            if (string.IsNullOrWhiteSpace(mediaType)
+                || !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogDebug("Jellyfin playlist cover {Url} is {Type}, not an image",
+                    coverUrl, mediaType ?? "unknown");
+                return;
+            }
+
+            var bytes = await image.Content.ReadAsByteArrayAsync(ct);
+            if (bytes.Length == 0 || bytes.Length > 8_000_000)
+                return;
+
+            // Jellyfin's image endpoint wraps the request body in a
+            // FromBase64Transform, so it expects base64 text, not the raw
+            // image bytes. The Content-Type still names the image type.
+            using var content = new StringContent(
+                Convert.ToBase64String(bytes), System.Text.Encoding.UTF8, mediaType);
+            using var response = await SendAsync(
+                baseUrl, apiKey,
+                $"/Items/{Uri.EscapeDataString(playlistId)}/Images/Primary",
+                HttpMethod.Post, content, ct);
+            if (response.IsSuccessStatusCode)
+                _logger.LogInformation("Jellyfin playlist '{Name}' cover updated", name);
+            else
+                _logger.LogWarning("Jellyfin refused the cover for '{Name}' with {Status}",
+                    name, response.StatusCode);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Jellyfin playlist cover failed for '{Name}'", name);
+        }
     }
 
     /// <summary>

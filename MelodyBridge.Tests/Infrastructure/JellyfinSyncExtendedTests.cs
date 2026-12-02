@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.MediaServers;
 using Microsoft.Extensions.Logging;
@@ -92,6 +93,99 @@ public class JellyfinSyncExtendedTests
                 "the remapped path must resolve");
             Assert.That(handler.Requests.Any(r => r.Url.Contains("SearchTerm")), Is.False,
                 "a resolved path needs no search");
+        });
+    }
+
+    [Test]
+    public async Task SyncPlaylistAsync_UploadsTheSourcePlaylistCover()
+    {
+        // The source cover is the recognisable image after a Spotify
+        // migration. Jellyfin otherwise keeps its own generated image.
+        var cover = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+        var handler = new ScriptedHandler()
+            .On("IncludeItemTypes=Audio", """{"Items":[]}""")
+            .On("IncludeItemTypes=Playlist", """{"Items":[]}""")
+            .On("/Playlists", """{"Id":"pl-cover","Name":"Cover Mix"}""")
+            .On("/cover.jpg", _ =>
+            {
+                var content = new ByteArrayContent(cover);
+                content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            });
+
+        var sync = NewSync(handler);
+        var playlist = new Playlist
+        {
+            Name = "Cover Mix",
+            CoverImageUrl = "https://cdn.example/cover.jpg",
+            Tracks = new List<Track>(),
+        };
+
+        await sync.SyncPlaylistAsync(playlist,
+            new PlaylistOutputOptions("/tmp/out.m3u", false, null));
+
+        var upload = handler.Recorded.Single(r =>
+            r.Method == "POST"
+            && r.Url.Contains("/Items/pl-cover/Images/Primary"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(handler.Requests.Any(r =>
+                    r.Method == "GET" && r.Url.Contains("/cover.jpg")),
+                Is.True, "the source image is downloaded");
+            Assert.That(Convert.FromBase64String(upload.Body!), Is.EqualTo(cover),
+                "Jellyfin reads the image body as base64 text");
+        });
+    }
+
+    [Test]
+    public async Task SyncPlaylistAsync_NoSourceCover_DoesNotUploadAnImage()
+    {
+        var handler = new ScriptedHandler()
+            .On("IncludeItemTypes=Audio", """{"Items":[]}""")
+            .On("IncludeItemTypes=Playlist", """{"Items":[]}""")
+            .On("/Playlists", """{"Id":"pl-cover","Name":"No Cover"}""");
+
+        var sync = NewSync(handler);
+        var playlist = new Playlist
+        {
+            Name = "No Cover",
+            Tracks = new List<Track>(),
+        };
+
+        await sync.SyncPlaylistAsync(playlist,
+            new PlaylistOutputOptions("/tmp/out.m3u", false, null));
+
+        Assert.That(handler.Recorded.Any(r => r.Url.Contains("/Images/Primary")),
+            Is.False, "nothing to upload, nothing is sent");
+    }
+
+    [Test]
+    public async Task SyncPlaylistAsync_DeadCoverUrl_StillCompletes()
+    {
+        var handler = new ScriptedHandler()
+            .On("IncludeItemTypes=Audio", """{"Items":[]}""")
+            .On("IncludeItemTypes=Playlist", """{"Items":[]}""")
+            .On("/Playlists", """{"Id":"pl-cover","Name":"Dead Cover"}""")
+            .On("/missing.jpg", _ => new HttpResponseMessage(HttpStatusCode.NotFound));
+
+        var sync = NewSync(handler);
+        var playlist = new Playlist
+        {
+            Name = "Dead Cover",
+            CoverImageUrl = "https://cdn.example/missing.jpg",
+            Tracks = new List<Track>(),
+        };
+
+        await sync.SyncPlaylistAsync(playlist,
+            new PlaylistOutputOptions("/tmp/out.m3u", false, null));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sync.LastReport!.Succeeded, Is.True,
+                "a dead source cover never fails the playlist sync");
+            Assert.That(handler.Recorded.Any(r => r.Url.Contains("/Images/Primary")),
+                Is.False, "there was no image to upload");
         });
     }
 
