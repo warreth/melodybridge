@@ -89,7 +89,9 @@ adds or removes a publish profile and sets a schedule for several jobs at once.
   gets its own folder below it named after the playlist, so one playlist's
   files never mix with another's. Turn the toggle off and every download lands
   directly in the music path. Saving a new path moves your existing library
-  along with it.
+  along with it. Archive destinations and the managed Jellyfin library keep
+  their own folders; change those separately on the Library page or in the
+  Jellyfin connection.
 - **Playlist output folder** (`/app/playlists`): where M3U files are written.
   A new install gets a **Default M3U** publish profile with
   `<folder>/<job name>.m3u8`. Edit that profile, or create another one, when a

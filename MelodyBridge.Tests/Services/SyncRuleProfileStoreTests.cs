@@ -1,6 +1,7 @@
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
 
 namespace MelodyBridge.Tests.Services;
 
@@ -107,6 +108,115 @@ public class SyncRuleProfileStoreTests
             "/playlists", await servers.GetAllAsync());
         Assert.That(second.Count, Is.EqualTo(first.Count),
             "a second call adds nothing");
+    }
+
+    [Test]
+    public async Task EnsureDefaults_AttachesTheManagedJellyfinSource()
+    {
+        var settings = new SettingsStore(_factory);
+        var servers = new MediaServerProfileStore(settings);
+        await servers.SaveAsync(new MediaServerProfile
+        {
+            Id = "jf", Name = "Jellyfin", Kind = "Jellyfin",
+            BaseUrl = "http://jf:8096", ApiKey = "key",
+            JellyfinLibraryPath = "/music/jellyfin",
+        });
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "jellyfin:jf",
+                Name = "Jellyfin library (Jellyfin)",
+                RootPath = "/music/jellyfin",
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Album,
+                HardLink = true,
+                ManagedBy = "jellyfin:jf",
+                AlwaysInclude = true,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var profiles = await _store.EnsureDefaultsAsync("/playlists", await servers.GetAllAsync());
+        var jellyfin = profiles.Single(profile =>
+            profile.Kind == OutputTargetType.JellyfinApi
+            && profile.MediaServerProfileId == "jf");
+
+        Assert.That(jellyfin.SourceArchiveProfileId, Is.EqualTo("jellyfin:jf"),
+            "a profile seeded after the connection was saved uses the managed library");
+    }
+
+    [Test]
+    public async Task EnsureDefaults_RepairsAnExistingJellyfinSource()
+    {
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.SyncRuleProfiles.Add(new SyncRuleProfileEntity
+            {
+                Id = "old-jellyfin",
+                Name = "Old Jellyfin",
+                Kind = nameof(OutputTargetType.JellyfinApi),
+                MediaServerProfileId = "jf",
+                SourceArchiveProfileId = null,
+                M3uOutputFolder = "/app/playlists",
+                M3uFileNamePattern = "{job}.m3u8",
+            });
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "jellyfin:jf",
+                Name = "Jellyfin library (Jellyfin)",
+                RootPath = "/music/jellyfin",
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Album,
+                HardLink = true,
+                ManagedBy = "jellyfin:jf",
+                AlwaysInclude = true,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await _store.EnsureDefaultsAsync(
+            "/playlists", Array.Empty<MediaServerProfile>());
+
+        await using (var check = _factory.CreateDbContext())
+        {
+            var row = await check.SyncRuleProfiles.AsNoTracking()
+                .SingleAsync(profile => profile.Id == "old-jellyfin");
+            Assert.That(row.SourceArchiveProfileId, Is.EqualTo("jellyfin:jf"),
+                "a profile seeded before the folder existed is repaired on the next load");
+        }
+    }
+
+    [Test]
+    public async Task Save_JellyfinProfileWithoutSource_UsesTheManagedLibrary()
+    {
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "jellyfin:jf",
+                Name = "Jellyfin library (Jellyfin)",
+                RootPath = "/music/jellyfin",
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Album,
+                HardLink = true,
+                ManagedBy = "jellyfin:jf",
+                AlwaysInclude = true,
+            });
+            await db.SaveChangesAsync();
+        }
+        var profile = new SyncRuleProfile
+        {
+            Name = "Jellyfin",
+            Kind = OutputTargetType.JellyfinApi,
+            MediaServerProfileId = "jf",
+            M3uOutputFolder = "/app/playlists",
+        };
+
+        await _store.SaveAsync(profile);
+
+        var saved = await _store.FindAsync(profile.Id);
+        Assert.That(saved!.SourceArchiveProfileId, Is.EqualTo("jellyfin:jf"));
     }
 
     [Test]

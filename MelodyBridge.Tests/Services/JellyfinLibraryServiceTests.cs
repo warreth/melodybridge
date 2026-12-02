@@ -42,6 +42,7 @@ public class JellyfinLibraryServiceTests
                 Key = "music_path",
                 Value = _musicPath,
             });
+            db.ScanLocations.Add(new ScanLocationEntity { Path = _musicPath });
             db.SyncRuleProfiles.Add(new SyncRuleProfileEntity
             {
                 Id = "pub1",
@@ -63,7 +64,7 @@ public class JellyfinLibraryServiceTests
         _links = new FakeHardLinks();
         _service = new JellyfinLibraryService(
             _archiveProfiles, _publishProfiles, _backfill, _settings,
-            _links, NullLogger<JellyfinLibraryService>.Instance);
+            _links, _factory, NullLogger<JellyfinLibraryService>.Instance);
     }
 
     [TearDown]
@@ -135,6 +136,53 @@ public class JellyfinLibraryServiceTests
     }
 
     [Test]
+    public async Task Check_ParentOfMusicRoot_IsRejected()
+    {
+        var profile = Profile();
+        profile.JellyfinLibraryPath = _root;
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("contains it"));
+        });
+    }
+
+    [Test]
+    public async Task Check_ExistingPlaylistFolder_IsRejected()
+    {
+        var playlistFolder = Path.Combine(_musicPath, "Chill");
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.ScanLocations.Add(new ScanLocationEntity { Path = playlistFolder });
+            await db.SaveChangesAsync();
+        }
+        var profile = Profile();
+        profile.JellyfinLibraryPath = playlistFolder;
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("hide existing music"));
+        });
+    }
+
+    [Test]
+    public async Task Check_OwnManagedFolder_IsAllowedOnResave()
+    {
+        var profile = Profile();
+        await _service.ApplyAsync(profile);
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.That(check.Ok, Is.True, check.Error);
+    }
+
+    [Test]
     public async Task Check_SiblingFolder_ReportsCreateableAndHardlinkable()
     {
         var check = await _service.CheckAsync(Profile());
@@ -198,6 +246,60 @@ public class JellyfinLibraryServiceTests
             Assert.That(publish.PathRemapRules, Does.ContainKey(managed.RootPath));
             Assert.That(publish.PathRemapRules[managed.RootPath],
                 Is.EqualTo("/media/music/jellyfin"));
+            Assert.That(result.BackfillStarted, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task Apply_FolderInsideMusicRoot_CreatesTheManagedProfile()
+    {
+        var profile = Profile();
+        profile.JellyfinLibraryPath = Path.Combine(_musicPath, "jellyfin");
+
+        await _service.ApplyAsync(profile);
+
+        var managed = (await ManagedAsync()).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(managed.RootPath, Is.EqualTo(Path.Combine(_musicPath, "jellyfin")));
+            Assert.That(_service.CheckAsync(profile).GetAwaiter().GetResult().Ok, Is.True,
+                "the folder can be saved again");
+        });
+    }
+
+    [Test]
+    public async Task Apply_ClearingServerPath_RemovesTheRemap()
+    {
+        var profile = Profile("/media/music/jellyfin");
+        await _service.ApplyAsync(profile);
+        var managed = (await ManagedAsync()).Single();
+
+        profile.JellyfinLibraryPathInServer = null;
+        await _service.ApplyAsync(profile);
+
+        var publish = (await _publishProfiles.GetAllAsync()).Single();
+        Assert.That(publish.PathRemapRules.Keys.Any(
+                key => PlaylistRules.PathEquals(key, managed.RootPath)), Is.False,
+            "same path on both sides must not keep the old remap");
+    }
+
+    [Test]
+    public async Task Apply_TwoConnections_GetDistinctManagedNames()
+    {
+        await _service.ApplyAsync(Profile());
+        var second = Profile();
+        second.Id = "jf2";
+        second.Name = "Jellyfin";
+        second.JellyfinLibraryPath = Path.Combine(_root, "jellyfin-bedroom");
+
+        await _service.ApplyAsync(second);
+
+        var managed = await _archiveProfiles.GetAllIncludingManagedAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(managed, Has.Count.EqualTo(2));
+            Assert.That(managed.Select(profile => profile.Name).Distinct().Count(),
+                Is.EqualTo(2), "warning text is keyed by profile name");
         });
     }
 
@@ -264,6 +366,9 @@ public class JellyfinLibraryServiceTests
             Assert.That(publish.SourceArchiveProfileId, Is.Null);
             Assert.That(File.Exists(keep), Is.True, "removing the profile never deletes files");
         });
+
+        var check = await _service.CheckAsync(profile);
+        Assert.That(check.Ok, Is.True, check.Error);
     }
 
     [Test]

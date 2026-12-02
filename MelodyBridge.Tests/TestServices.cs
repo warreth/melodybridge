@@ -60,6 +60,7 @@ public static class TestServices
             sp.GetRequiredService<ArchiveBackfillService>(),
             settingsStore,
             sp.GetRequiredService<MelodyBridge.Core.IHardLinkService>(),
+            dbFactory,
             NullLogger<MelodyBridge.Infrastructure.Services.JellyfinLibraryService>.Instance));
         services.AddSingleton(new AttentionService(dbFactory));
         services.AddScoped<MelodyBridge.Server.Services.AttentionActions>();

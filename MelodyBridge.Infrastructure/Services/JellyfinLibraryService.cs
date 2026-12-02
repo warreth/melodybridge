@@ -1,6 +1,7 @@
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Files;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace MelodyBridge.Infrastructure.Services;
@@ -21,6 +22,7 @@ public sealed record JellyfinLibraryApplyResult(
     ArchiveProfileEntity ManagedProfile,
     bool SameFileSystem,
     int CustomSourceProfiles,
+    bool BackfillStarted,
     string? PreviousPath = null);
 
 /// <summary>
@@ -36,6 +38,7 @@ public sealed class JellyfinLibraryService
     private readonly ArchiveBackfillService _backfill;
     private readonly SettingsStore _settings;
     private readonly IHardLinkService _hardLinks;
+    private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
     private readonly ILogger<JellyfinLibraryService> _logger;
 
     public JellyfinLibraryService(
@@ -44,6 +47,7 @@ public sealed class JellyfinLibraryService
         ArchiveBackfillService backfill,
         SettingsStore settings,
         IHardLinkService hardLinks,
+        IDbContextFactory<MelodyBridgeDbContext> dbFactory,
         ILogger<JellyfinLibraryService> logger)
     {
         _archiveProfiles = archiveProfiles;
@@ -51,6 +55,7 @@ public sealed class JellyfinLibraryService
         _backfill = backfill;
         _settings = settings;
         _hardLinks = hardLinks;
+        _dbFactory = dbFactory;
         _logger = logger;
     }
 
@@ -81,25 +86,75 @@ public sealed class JellyfinLibraryService
 
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var sameDisk = true;
+        string? musicFull = null;
         if (!string.IsNullOrWhiteSpace(musicPath))
         {
-            string musicFull;
             try { musicFull = Path.GetFullPath(musicPath.Trim()); }
             catch { musicFull = musicPath.Trim(); }
 
-            // A folder inside the music root is fine: the scanner skips
-            // archive roots and the managed root gets its own location. The
-            // root itself is not, because that would put the library next to
-            // the playlist folders instead of in its own folder.
             if (PlaylistRules.PathEquals(appPath, musicFull))
             {
                 return new(false,
                     "Choose a folder inside the music root, not the root itself. For example /music/jellyfin.",
                     null, appPath, "", false, false, false);
             }
+            // A folder above the music root would hide every primary file
+            // from the scanner, so it is never a valid library folder.
+            if (PlaylistRules.PathIsUnder(musicFull, new[] { appPath }))
+            {
+                return new(false,
+                    "Choose a folder inside the music root, not a folder that contains it.",
+                    null, appPath, "", false, false, false);
+            }
 
             var ancestor = NearestExistingDirectory(appPath);
             sameDisk = ancestor is not null && _hardLinks.SameFileSystem(musicFull, ancestor);
+        }
+
+        // An existing scan location under the new managed root would be
+        // hidden by the archive-root exclusion, which can clear the
+        // CurrentPath of real tracks. Own managed and retired roots are the
+        // exception: saving the same folder again must work.
+        var existing = await _archiveProfiles.GetManagedAsync(profile.Id, ct);
+        var exemptRoots = new List<string>();
+        if (existing is not null) exemptRoots.Add(existing.RootPath);
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            exemptRoots.AddRange(await db.ArchiveProfiles.AsNoTracking()
+                .Where(other => other.ManagedBy == ArchiveProfileStore.RetiredOwner)
+                .Select(other => other.RootPath)
+                .ToListAsync(ct));
+            var locations = await db.ScanLocations.AsNoTracking()
+                .Select(location => location.Path)
+                .ToListAsync(ct);
+            var archiveRoots = await db.ArchiveProfiles.AsNoTracking()
+                .Where(other => other.RootPath != "")
+                .Select(other => other.RootPath)
+                .ToListAsync(ct);
+            var playlistRoots = await db.Playlists.AsNoTracking()
+                .Select(playlist => new { playlist.TargetDirectory, playlist.ArchiveDirectory })
+                .ToListAsync(ct);
+            var protectedLocations = locations
+                .Concat(playlistRoots.SelectMany(playlist => new[]
+                {
+                    playlist.TargetDirectory,
+                    playlist.ArchiveDirectory,
+                }).Where(path => !string.IsNullOrWhiteSpace(path))
+                    .Select(path => path!))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var blocking = protectedLocations.FirstOrDefault(location =>
+                (PlaylistRules.PathEquals(location, appPath)
+                    || PlaylistRules.PathIsUnder(location, new[] { appPath }))
+                && !exemptRoots.Any(root => PlaylistRules.PathEquals(root, location))
+                && !archiveRoots.Any(root => PlaylistRules.PathEquals(root, location)
+                    || PlaylistRules.PathIsUnder(location, new[] { root })));
+            if (blocking is not null)
+            {
+                return new(false,
+                    $"That folder contains the music folder {blocking}. Choose a folder that does not hide existing music.",
+                    null, appPath, "", sameDisk, false, false);
+            }
         }
 
         var serverRaw = string.IsNullOrWhiteSpace(profile.JellyfinLibraryPathInServer)
@@ -150,10 +205,23 @@ public sealed class JellyfinLibraryService
 
         var owner = "jellyfin:" + profile.Id;
         var previous = await _archiveProfiles.GetManagedAsync(profile.Id, ct);
+        var managedName = string.IsNullOrWhiteSpace(profile.Name)
+            ? "Jellyfin library"
+            : $"Jellyfin library ({profile.Name})";
+        var otherManaged = await _archiveProfiles.GetAllIncludingManagedAsync(ct);
+        if (otherManaged.Any(other => other.ManagedBy is not null
+                && other.ManagedBy != ArchiveProfileStore.RetiredOwner
+                && other.ManagedBy != owner
+                && string.Equals(other.Name, managedName, StringComparison.Ordinal)))
+        {
+            // Two connections with the same display name need distinct
+            // warning keys, or one copy clears the other's warning.
+            managedName = $"Jellyfin library ({profile.Name}, {profile.Id[..Math.Min(8, profile.Id.Length)]})";
+        }
         var managed = await _archiveProfiles.SaveManagedAsync(new ArchiveProfileEntity
         {
             Id = owner,
-            Name = "Jellyfin library",
+            Name = managedName,
             RootPath = check.AppPath,
             Format = "auto",
             Layout = ArchiveProfileLayouts.Album,
@@ -185,21 +253,14 @@ public sealed class JellyfinLibraryService
                 customSources++;
             }
 
-            if (!PlaylistRules.PathEquals(check.AppPath, check.ServerPath))
-            {
-                if (!publish.PathRemapRules.TryGetValue(check.AppPath, out var mapped)
-                    || !PlaylistRules.PathEquals(mapped, check.ServerPath))
-                {
-                    publish.PathRemapRules[check.AppPath] = check.ServerPath;
-                    changed = true;
-                }
-            }
+            if (SetRemap(publish.PathRemapRules, check.AppPath, check.ServerPath))
+                changed = true;
 
             if (changed)
                 await _publishProfiles.SaveAsync(publish, ct);
         }
 
-        _backfill.Start(managed.Id, "Jellyfin library");
+        var backfillStarted = _backfill.Start(managed.Id, managed.Name);
         var previousPath = previous is not null
             && !PlaylistRules.PathEquals(previous.RootPath, check.AppPath)
                 ? previous.RootPath
@@ -210,7 +271,7 @@ public sealed class JellyfinLibraryService
             check.SameFileSystem ? "hardlinks" : "copies, different filesystem");
 
         return new JellyfinLibraryApplyResult(
-            managed, check.SameFileSystem, customSources, previousPath);
+            managed, check.SameFileSystem, customSources, backfillStarted, previousPath);
     }
 
     /// <summary>Stops maintaining the managed profile but keeps its folder
@@ -223,6 +284,35 @@ public sealed class JellyfinLibraryService
         _logger.LogInformation(
             "Managed Jellyfin library retired for {Id}; files and scan exclusion kept",
             mediaServerProfileId);
+    }
+
+    /// <summary>
+    /// Keeps one remap for the managed folder. Clearing the Jellyfin path
+    /// removes the mapping instead of leaving a stale rewrite behind.
+    /// </summary>
+    private static bool SetRemap(
+        Dictionary<string, string> rules, string appPath, string serverPath)
+    {
+        var existing = rules.Keys.FirstOrDefault(key => PlaylistRules.PathEquals(key, appPath));
+        if (PlaylistRules.PathEquals(appPath, serverPath))
+        {
+            if (existing is null) return false;
+            rules.Remove(existing);
+            return true;
+        }
+
+        if (existing is not null)
+        {
+            if (PlaylistRules.PathEquals(rules[existing], serverPath)
+                && string.Equals(existing, appPath, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            rules.Remove(existing);
+        }
+
+        rules[appPath] = serverPath;
+        return true;
     }
 
     /// <summary>

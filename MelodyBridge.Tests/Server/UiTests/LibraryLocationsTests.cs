@@ -190,6 +190,22 @@ public class LibraryLocationsTests
                     IsHardLink = true,
                     SizeBytes = 1024,
                 });
+                db.Tracks.Add(new TrackEntity
+                {
+                    Id = 9002,
+                    MelodyId = "managed-ui-old",
+                    Title = "Old song",
+                    CurrentPath = Path.Combine(Path.GetTempPath(), "mb-jellyfin-old", "old.mp3"),
+                    DownloadStatus = "downloaded",
+                });
+                db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+                {
+                    TrackId = 9002,
+                    ProfileId = managed.Id,
+                    Path = Path.Combine(Path.GetTempPath(), "mb-jellyfin-old", "old.mp3"),
+                    IsHardLink = true,
+                    SizeBytes = 1024,
+                });
                 await db.SaveChangesAsync();
             }
 
@@ -205,6 +221,9 @@ public class LibraryLocationsTests
                     Assert.That(row.TextContent, Does.Contain("managed"));
                     Assert.That(row.TextContent, Does.Contain("Artist/Album"));
                     Assert.That(row.TextContent, Does.Contain("hardlinked"));
+                    Assert.That(row.TextContent, Does.Contain("1 file"));
+                    Assert.That(row.TextContent, Does.Not.Contain("2 files"),
+                        "a row from the old folder does not count as a file in this one");
                     Assert.That(row.QuerySelectorAll("button")
                         .Any(button => button.TextContent.Contains("Edit")), Is.False,
                         "a managed Jellyfin library is not editable here");
@@ -212,6 +231,52 @@ public class LibraryLocationsTests
                         .Any(button => button.TextContent.Contains("Delete")), Is.False,
                         "a managed Jellyfin library has no delete action here");
                 });
+            }, TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
+    public async Task ManagedJellyfinLibrary_FolderMismatch_ShowsRepairWarning()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-mismatch-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var servers = _ctx.Services.GetRequiredService<MediaServerProfileStore>();
+            await servers.SaveAsync(new MediaServerProfile
+            {
+                Id = "jf-mismatch",
+                Name = "Living room",
+                Kind = "Jellyfin",
+                BaseUrl = "http://jellyfin:8096",
+                ApiKey = "key",
+                JellyfinLibraryPath = Path.Combine(root, "new-folder"),
+            });
+            var archives = _ctx.Services.GetRequiredService<ArchiveProfileStore>();
+            await archives.SaveManagedAsync(new ArchiveProfileEntity
+            {
+                Id = "jellyfin:jf-mismatch",
+                Name = "Jellyfin library (Living room)",
+                RootPath = root,
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Album,
+                HardLink = true,
+                ManagedBy = "jellyfin:jf-mismatch",
+                AlwaysInclude = true,
+                Enabled = true,
+            });
+
+            var cut = _ctx.Render<Library>();
+
+            cut.WaitForAssertion(() =>
+            {
+                Assert.That(cut.Markup, Does.Contain("folder mismatch"));
+                Assert.That(cut.Markup, Does.Contain("points at another folder"),
+                    "a saved connection folder that differs from the managed root is surfaced");
             }, TimeSpan.FromSeconds(3));
         }
         finally

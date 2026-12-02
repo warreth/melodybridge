@@ -92,6 +92,43 @@ public class LibraryPathMoverTests
     }
 
     [Test]
+    public async Task MoveAsync_MusicPath_KeepsArchiveRootScanLocation()
+    {
+        var oldRoot = Path.Combine(_root, "music-old");
+        var newRoot = Path.Combine(_root, "music-new");
+        var managed = Path.Combine(oldRoot, "jellyfin");
+        WriteFile("music-old/jellyfin/Artist/Album/song.mp3", "managed bytes");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "jellyfin:jf",
+                Name = "Jellyfin library (Jellyfin)",
+                RootPath = managed,
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Album,
+                HardLink = true,
+                ManagedBy = "jellyfin:jf",
+                AlwaysInclude = true,
+            });
+            db.ScanLocations.Add(new ScanLocationEntity { Path = managed });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await NewMover().MoveAsync(oldRoot, newRoot, null, null);
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var location = (await check.ScanLocations.AsNoTracking().SingleAsync()).Path;
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.ScanLocations, Is.Zero);
+            Assert.That(location, Is.EqualTo(managed),
+                "an archive root follows the archive, not the music path");
+        });
+    }
+
+    [Test]
     public async Task MoveAsync_ArchivePath_MovesArchiveCopies()
     {
         var oldArchive = Path.Combine(_root, "archive-old");

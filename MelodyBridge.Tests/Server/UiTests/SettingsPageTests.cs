@@ -425,6 +425,102 @@ public class SettingsPageTests
     }
 
     [Test]
+    public void Settings_JellyfinLibraryStatus_ReflectsTheManagedRoot()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-status-{Guid.NewGuid():N}");
+        var profiles = _ctx.Services.GetRequiredService<
+            MelodyBridge.Infrastructure.Services.MediaServerProfileStore>();
+        profiles.SaveAsync(new MelodyBridge.Infrastructure.Services.MediaServerProfile
+        {
+            Id = "jf-status",
+            Name = "Living room",
+            Kind = "Jellyfin",
+            BaseUrl = "http://media:8096",
+            ApiKey = "key",
+            JellyfinLibraryPath = folder,
+        }).GetAwaiter().GetResult();
+
+        var cut = _ctx.Render<Settings>();
+        cut.FindAll("button.tab-link").First(b => b.TextContent == "Media servers").Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("library needs repair"),
+                "a folder without a managed row is not shown as healthy");
+        }, TimeSpan.FromSeconds(3));
+
+        var archives = _ctx.Services.GetRequiredService<
+            MelodyBridge.Infrastructure.Services.ArchiveProfileStore>();
+        archives.SaveManagedAsync(new MelodyBridge.Infrastructure.Data.ArchiveProfileEntity
+        {
+            Id = "jellyfin:jf-status",
+            Name = "Jellyfin library (Living room)",
+            RootPath = folder,
+            Format = "auto",
+            Layout = MelodyBridge.Infrastructure.Services.ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:jf-status",
+            AlwaysInclude = true,
+            Enabled = true,
+        }).GetAwaiter().GetResult();
+
+        cut = _ctx.Render<Settings>();
+        cut.FindAll("button.tab-link").First(b => b.TextContent == "Media servers").Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Not.Contain("library needs repair"));
+            Assert.That(cut.Markup, Does.Contain("Jellyfin library"),
+                "the matching managed root turns the row green");
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public void Settings_SavingAJellyfinFolder_AppliesTheManagedLibrary()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"mb-settings-library-{Guid.NewGuid():N}");
+        try
+        {
+            var profiles = _ctx.Services.GetRequiredService<
+                MelodyBridge.Infrastructure.Services.MediaServerProfileStore>();
+            _ctx.Services.GetRequiredService<MelodyBridge.Infrastructure.Services.SettingsStore>()
+                .SetAsync("music_path", Path.GetTempPath()).GetAwaiter().GetResult();
+            profiles.SaveAsync(new MelodyBridge.Infrastructure.Services.MediaServerProfile
+            {
+                Id = "jf-save",
+                Name = "Living room",
+                Kind = "Jellyfin",
+                BaseUrl = "http://media:8096",
+                ApiKey = "key",
+                JellyfinLibraryPath = folder,
+            }).GetAwaiter().GetResult();
+
+            var cut = _ctx.Render<Settings>();
+            cut.FindAll("button.tab-link").First(b => b.TextContent == "Media servers").Click();
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.Markup, Does.Contain("library needs repair")),
+                TimeSpan.FromSeconds(3));
+            cut.FindAll("button").First(b => b.TextContent.Trim() == "Edit").Click();
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.Markup, Does.Contain("Music library folder")),
+                TimeSpan.FromSeconds(3));
+            cut.FindAll("button").First(b => b.TextContent.Trim() == "Save profile").Click();
+
+            var archives = _ctx.Services.GetRequiredService<
+                MelodyBridge.Infrastructure.Services.ArchiveProfileStore>();
+            cut.WaitForAssertion(() =>
+            {
+                var managed = archives.GetAllIncludingManagedAsync().GetAwaiter().GetResult();
+                Assert.That(managed, Has.Count.EqualTo(1),
+                    "saving the connection applies the managed library");
+                Assert.That(managed[0].ManagedBy, Is.EqualTo("jellyfin:jf-save"));
+            }, TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            try { Directory.Delete(folder, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
     public void Settings_JellyfinProfile_ExplainsTheManagedLibraryAndAllowsSkipping()
     {
         var profiles = _ctx.Services.GetRequiredService<

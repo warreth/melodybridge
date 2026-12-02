@@ -14,6 +14,7 @@
 @inject YouTubeAccountProvider YouTubeAccount
 @inject AppleMusicAccountProvider AppleMusic
 @inject MediaServerProfileStore ServerProfiles
+@inject ArchiveProfileStore ArchiveProfiles
 @inject JellyfinLibraryService JellyfinLibrary
 @inject LibraryPathMover PathMover
 @inject SettingsStore TourReset
@@ -475,6 +476,18 @@ else if (activeTab == "media-servers")
                     </button>
                 </div>
             }
+            @if (JellyfinProfilesNeedingRepair.Count > 0)
+            {
+                <div class="hint-box">
+                    <strong>Jellyfin library needs repair.</strong>
+                    The managed library does not match the folder in the connection.
+                    Open the connection and save it again to rebuild it.
+                    <button class="btn-modern secondary small"
+                            @onclick="() => EditProfile(JellyfinProfilesNeedingRepair[0])">
+                        Repair Jellyfin library
+                    </button>
+                </div>
+            }
             @if (profiles.Count == 0)
             {
                 <div class="empty-state">No profiles yet. Add one to reuse a server across sync jobs.</div>
@@ -501,6 +514,10 @@ else if (activeTab == "media-servers")
                                     @if (string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath))
                                     {
                                         <StatusPill Variant="warn">library folder needed</StatusPill>
+                                    }
+                                    else if (!JellyfinLibraryMatches(profile))
+                                    {
+                                        <StatusPill Variant="warn">library needs repair</StatusPill>
                                     }
                                     else
                                     {
@@ -1333,6 +1350,7 @@ else if (activeTab == "about")
 
     // Connections tab
     private List<MediaServerProfile> profiles = [];
+    private Dictionary<string, string> managedRoots = new(StringComparer.Ordinal);
     private MediaServerProfile? editingProfile;
     private bool editingIsNew;
     private bool migratedFromOldSettings;
@@ -1377,7 +1395,7 @@ else if (activeTab == "about")
             _mode.Changed += OnModeChanged;
         }
 
-        profiles = (await ServerProfiles.GetAllAsync()).ToList();
+        await ReloadProfilesAsync();
 
         // An import that was staged but not applied yet: the next start
         // swaps it in. Say so, so the user knows a restart is pending.
@@ -1413,7 +1431,7 @@ else if (activeTab == "about")
                     BaseUrl = oldUrl,
                     ApiKey = oldKey,
                 });
-                profiles = (await ServerProfiles.GetAllAsync()).ToList();
+                await ReloadProfilesAsync();
                 migratedFromOldSettings = true;
             }
         }
@@ -2131,10 +2149,32 @@ else if (activeTab == "about")
         return url is not null && url.TrimEnd('/') == profile.BaseUrl.TrimEnd('/');
     }
 
+    private async Task ReloadProfilesAsync()
+    {
+        profiles = (await ServerProfiles.GetAllAsync()).ToList();
+        var managed = await ArchiveProfiles.GetAllIncludingManagedAsync();
+        managedRoots = managed
+            .Where(profile => profile.ManagedBy is not null
+                && profile.ManagedBy != ArchiveProfileStore.RetiredOwner)
+            .ToDictionary(profile => profile.ManagedBy!, profile => profile.RootPath,
+                StringComparer.Ordinal);
+    }
+
+    private bool JellyfinLibraryMatches(MediaServerProfile profile)
+        => !string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath)
+           && managedRoots.TryGetValue("jellyfin:" + profile.Id, out var root)
+           && PlaylistStore.PathsEqual(root, profile.JellyfinLibraryPath);
+
     private List<MediaServerProfile> JellyfinProfilesNeedingSetup
         => profiles.Where(profile =>
             string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase)
             && string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath)).ToList();
+
+    private List<MediaServerProfile> JellyfinProfilesNeedingRepair
+        => profiles.Where(profile =>
+            string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath)
+            && !JellyfinLibraryMatches(profile)).ToList();
 
     private string? FindLiveSetting(string key)
     {
@@ -2255,6 +2295,7 @@ else if (activeTab == "about")
         }
 
         savingProfile = true;
+        JellyfinLibraryApplyResult? applied = null;
         try
         {
             var saved = await ServerProfiles.SaveAsync(editingProfile);
@@ -2264,13 +2305,13 @@ else if (activeTab == "about")
                 {
                     try
                     {
-                        var result = await JellyfinLibrary.ApplyAsync(saved);
-                        if (result.CustomSourceProfiles > 0)
+                        applied = await JellyfinLibrary.ApplyAsync(saved);
+                        if (applied.CustomSourceProfiles > 0)
                         {
                             Notifications.Warn(
-                                $"{result.CustomSourceProfiles} Jellyfin publish profile(s) use a custom archive and were not switched to the managed library.");
+                                $"{applied.CustomSourceProfiles} Jellyfin publish profile(s) use a custom archive and were not switched to the managed library.");
                         }
-                        if (result.PreviousPath is { Length: > 0 } previousPath)
+                        if (applied.PreviousPath is { Length: > 0 } previousPath)
                         {
                             Notifications.Warn(
                                 $"The old library folder {previousPath} stays on disk and is still kept out of library scans. Remove it yourself when you no longer need it.");
@@ -2279,7 +2320,7 @@ else if (activeTab == "about")
                     catch (Exception ex)
                     {
                         jellyfinLibraryError = ex.Message;
-                        profiles = (await ServerProfiles.GetAllAsync()).ToList();
+                        await ReloadProfilesAsync();
                         return;
                     }
                 }
@@ -2297,11 +2338,13 @@ else if (activeTab == "about")
                 await JellyfinLibrary.RemoveAsync(saved.Id);
             }
 
-            profiles = (await ServerProfiles.GetAllAsync()).ToList();
+            await ReloadProfilesAsync();
             editingProfile = null;
-            Notifications.Success(hasLibrary
-                ? "Profile saved. The managed Jellyfin library is building in the background."
-                : "Profile saved.");
+            Notifications.Success(!hasLibrary
+                ? "Profile saved."
+                : applied is { BackfillStarted: false }
+                    ? "Profile saved. Another archive pass is running; use Build missing on the Library page when it finishes."
+                    : "Profile saved. The managed Jellyfin library is building in the background.");
         }
         catch (Exception ex)
         {
@@ -2380,7 +2423,7 @@ else if (activeTab == "about")
             {
                 Notifications.Info($"Deleted profile '{deleteProfileName}'.");
             }
-            profiles = (await ServerProfiles.GetAllAsync()).ToList();
+            await ReloadProfilesAsync();
         }
         deleteProfileId = null;
     }

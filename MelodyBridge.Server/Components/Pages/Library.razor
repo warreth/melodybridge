@@ -244,6 +244,13 @@
                                     Jellyfin path: <code>@managed.JellyfinPath</code>
                                 </small>
                             }
+                            @if (!managed.MatchesConnection)
+                            {
+                                <small class="text-warn">
+                                    The Jellyfin connection points at another folder. Save the
+                                    connection in Settings to repair this library.
+                                </small>
+                            }
                         </div>
                         <div class="lib-row-side">
                             <span class="lib-row-state">
@@ -254,6 +261,10 @@
                                 @if (managed.Warnings > 0)
                                 {
                                     <StatusPill Variant="warn">@managed.Warnings warnings</StatusPill>
+                                }
+                                @if (!managed.MatchesConnection)
+                                {
+                                    <StatusPill Variant="warn">folder mismatch</StatusPill>
                                 }
                             </span>
                             <div class="lib-row-actions">
@@ -762,7 +773,11 @@
                 ? owner["jellyfin:".Length..]
                 : "";
             var server = mediaServers.FirstOrDefault(server => server.Id == jellyfinId);
-            var copies = extraCopies.Where(copy => copy.ProfileId == profile.Id).ToList();
+            var copies = extraCopies
+                .Where(copy => copy.ProfileId == profile.Id
+                    && copy.Path is { Length: > 0 } path
+                    && LocationContains(profile.RootPath, path))
+                .ToList();
             var hardLinks = copies.Count(copy => copy.IsHardLink);
             var warnings = copies.Count(copy => !string.IsNullOrWhiteSpace(copy.Warning));
             var missing = !Directory.Exists(profile.RootPath);
@@ -773,6 +788,8 @@
             var serverPath = string.IsNullOrWhiteSpace(server?.JellyfinLibraryPathInServer)
                 ? profile.RootPath
                 : server!.JellyfinLibraryPathInServer!;
+            var matchesConnection = server is not null
+                && PlaylistStore.PathsEqual(profile.RootPath, server.JellyfinLibraryPath);
             return new ManagedJellyfinLibrary(
                 profile.Id,
                 server?.Name ?? "Jellyfin",
@@ -783,15 +800,18 @@
                 hardLinks,
                 Math.Max(0, copies.Count - hardLinks),
                 warnings,
-                missing);
+                missing,
+                matchesConnection);
         }).ToList();
-        var managedOwners = managedProfiles
-            .Select(profile => profile.ManagedBy)
-            .ToHashSet(StringComparer.Ordinal);
+        var managedRoots = managedProfiles
+            .Where(profile => profile.ManagedBy is not null)
+            .ToDictionary(profile => profile.ManagedBy!, profile => profile.RootPath,
+                StringComparer.Ordinal);
         var needsJellyfinLibrary = mediaServers.Any(server =>
             string.Equals(server.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase)
             && (string.IsNullOrWhiteSpace(server.JellyfinLibraryPath)
-                || !managedOwners.Contains("jellyfin:" + server.Id)));
+                || !managedRoots.TryGetValue("jellyfin:" + server.Id, out var root)
+                || !PlaylistStore.PathsEqual(root, server.JellyfinLibraryPath)));
 
         view = BuildView(loadedProfiles, existence, managedLibraries, needsJellyfinLibrary);
 

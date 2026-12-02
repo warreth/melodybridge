@@ -122,9 +122,46 @@ public sealed class LibraryPathMover
 
         if (moveMusic || moveArchive)
         {
+            // An archive root has its own move semantics. When the music
+            // root moves, its scan location must not be rebased to a folder
+            // the archive does not actually use.
+            var archiveRoots = await db.ArchiveProfiles.AsNoTracking()
+                .Where(profile => profile.RootPath != "")
+                .Select(profile => profile.RootPath)
+                .ToListAsync(ct);
+            archiveRoots.AddRange(await db.Playlists.AsNoTracking()
+                .Where(playlist => playlist.ArchiveDirectory != null
+                    && playlist.ArchiveDirectory != "")
+                .Select(playlist => playlist.ArchiveDirectory!)
+                .ToListAsync(ct));
+            var defaultArchive = await db.DownloaderSettings.AsNoTracking()
+                .Where(setting => setting.Key == "archive_path" && setting.Value != "")
+                .Select(setting => setting.Value)
+                .FirstOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(defaultArchive))
+                archiveRoots.Add(defaultArchive);
+
             var locations = await db.ScanLocations.ToListAsync(ct);
             foreach (var location in locations)
             {
+                if (IsArchiveRoot(location.Path, archiveRoots))
+                {
+                    if (moveArchive
+                        && Rebased(location.Path, oldArchivePath!, newArchivePath) is { Changed: true } archiveRoot)
+                    {
+                        if (archiveRoot.Value is { Length: > 0 } value)
+                        {
+                            location.Path = value;
+                            scanLocations++;
+                        }
+                        else
+                        {
+                            db.ScanLocations.Remove(location);
+                        }
+                    }
+                    continue;
+                }
+
                 if (moveMusic
                     && Rebased(location.Path, oldMusicPath!, newMusicPath) is { Changed: true } music)
                 {
@@ -231,6 +268,12 @@ public sealed class LibraryPathMover
     /// and anything unrelated is left alone. Clearing the new root sends
     /// the followers back to their default (null).
     /// </summary>
+    /// <summary>True when the scan location is an archive root or sits
+    /// under one. Those follow the archive path, never the music path.</summary>
+    private static bool IsArchiveRoot(string? path, IEnumerable<string> archiveRoots)
+        => path is { Length: > 0 } && archiveRoots.Any(root =>
+            FileRelocator.PathsEqual(path, root) || FileRelocator.IsUnder(path, root));
+
     private static (bool Changed, string? Value) Rebased(string? path, string oldRoot, string? newRoot)
     {
         if (string.IsNullOrWhiteSpace(path)) return (false, null);

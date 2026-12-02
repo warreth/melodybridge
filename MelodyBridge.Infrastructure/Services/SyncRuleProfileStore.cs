@@ -92,6 +92,30 @@ public sealed class SyncRuleProfileStore
             // user deletes stays deleted; creating a new connection does
             // not silently add a destination either. The editor offers the
             // profile button when one is needed.
+            var managed = (await db.ArchiveProfiles.AsNoTracking()
+                    .Where(profile => profile.ManagedBy != null
+                        && profile.ManagedBy != ArchiveProfileStore.RetiredOwner)
+                    .Select(profile => new { profile.ManagedBy, profile.Id })
+                    .ToListAsync(ct))
+                .ToDictionary(profile => profile.ManagedBy!, profile => profile.Id,
+                    StringComparer.Ordinal);
+
+            // A Jellyfin profile seeded before the library folder existed
+            // still points at the primary. Attach the managed source now.
+            foreach (var row in rows.Where(row =>
+                         string.Equals(row.Kind,
+                             nameof(OutputTargetType.JellyfinApi),
+                             StringComparison.OrdinalIgnoreCase)
+                         && string.IsNullOrWhiteSpace(row.SourceArchiveProfileId)
+                         && !string.IsNullOrWhiteSpace(row.MediaServerProfileId)))
+            {
+                if (managed.TryGetValue("jellyfin:" + row.MediaServerProfileId, out var managedId))
+                {
+                    row.SourceArchiveProfileId = managedId;
+                    changed = true;
+                }
+            }
+
             var seedServers = _settings is null
                 || !await _settings.GetBoolAsync("publish_profiles_seeded", false, ct);
             if (seedServers)
@@ -113,6 +137,10 @@ public sealed class SyncRuleProfileStore
                         PlaylistNamePattern = "{job}",
                         M3uOutputFolder = "/app/playlists",
                         M3uFileNamePattern = "{job}.m3u8",
+                        SourceArchiveProfileId = kind == nameof(OutputTargetType.JellyfinApi)
+                            && managed.TryGetValue("jellyfin:" + server.Id, out var managedId)
+                                ? managedId
+                                : null,
                     });
                     changed = true;
                 }
@@ -151,8 +179,21 @@ public sealed class SyncRuleProfileStore
             ? null : profile.MediaServerProfileId.Trim();
         row.PlaylistNamePattern = string.IsNullOrWhiteSpace(profile.PlaylistNamePattern)
             ? "{job}" : profile.PlaylistNamePattern.Trim();
-        row.SourceArchiveProfileId = string.IsNullOrWhiteSpace(profile.SourceArchiveProfileId)
-            ? null : profile.SourceArchiveProfileId.Trim();
+        var sourceArchiveProfileId = profile.SourceArchiveProfileId;
+        if (string.IsNullOrWhiteSpace(sourceArchiveProfileId)
+            && profile.Kind == OutputTargetType.JellyfinApi
+            && !string.IsNullOrWhiteSpace(profile.MediaServerProfileId))
+        {
+            // A Jellyfin profile created after the connection was saved
+            // must still publish the managed library, not the primary.
+            var owner = "jellyfin:" + profile.MediaServerProfileId.Trim();
+            sourceArchiveProfileId = await db.ArchiveProfiles.AsNoTracking()
+                .Where(archive => archive.ManagedBy == owner)
+                .Select(archive => archive.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+        row.SourceArchiveProfileId = string.IsNullOrWhiteSpace(sourceArchiveProfileId)
+            ? null : sourceArchiveProfileId.Trim();
         row.M3uOutputFolder = profile.M3uOutputFolder.Trim();
         row.M3uFileNamePattern = string.IsNullOrWhiteSpace(profile.M3uFileNamePattern)
             ? "{job}.m3u8" : profile.M3uFileNamePattern.Trim();
