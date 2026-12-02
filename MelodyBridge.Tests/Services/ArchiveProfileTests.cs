@@ -200,6 +200,287 @@ public class ArchiveProfileTests
     }
 
     [Test]
+    public async Task ManagedJellyfinProfile_IsIncludedEvenWhenThePlaylistSelectsAnotherProfile()
+    {
+        var normal = await AddProfileAsync("Flat", "archive-flat");
+        await using (var db = _factory.CreateDbContext())
+        {
+            var playlist = await db.Playlists.SingleAsync(p => p.Id == "p1");
+            playlist.ArchiveProfileIds = normal.Id;
+            await db.SaveChangesAsync();
+        }
+
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            var copies = await db.TrackArchiveCopies
+                .Where(copy => copy.TrackId == 1)
+                .ToListAsync();
+            Assert.Multiple(() =>
+            {
+                Assert.That(copies.Select(copy => copy.ProfileId),
+                    Is.EquivalentTo(new[] { normal.Id, managed.Id }),
+                    "the managed profile is always included, despite the playlist selection");
+                var managedCopy = copies.Single(copy => copy.ProfileId == managed.Id);
+                Assert.That(managedCopy.IsHardLink, Is.True,
+                    "the managed copy shares the primary inode");
+                Assert.That(managedCopy.Path, Is.EqualTo(
+                    Path.Combine(_root, "jellyfin", "Daft Punk", "Homework", "song.mp3")));
+                Assert.That(File.Exists(managedCopy.Path), Is.True);
+            });
+        }
+    }
+
+    [Test]
+    public async Task NormalSaveAndDelete_RefuseAManagedProfile()
+    {
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        var saveError = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await _profiles.SaveAsync(new ArchiveProfileEntity
+            {
+                Id = managed.Id,
+                Name = "Renamed by hand",
+                RootPath = managed.RootPath,
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Playlist,
+            }));
+        var deleteError = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await _profiles.DeleteAsync(managed.Id));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(saveError!.Message, Does.Contain("managed"));
+            Assert.That(deleteError!.Message, Does.Contain("managed"));
+            Assert.That(_profiles.GetAllIncludingManagedAsync().GetAwaiter().GetResult(),
+                Has.Count.EqualTo(1), "the managed profile survives both attempts");
+        });
+
+        await _profiles.RetireManagedAsync(managed.Id);
+        var retired = _profiles.GetAllIncludingManagedAsync().GetAwaiter().GetResult().Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(retired.ManagedBy, Is.EqualTo(ArchiveProfileStore.RetiredOwner));
+            Assert.That(retired.Enabled, Is.False);
+            Assert.That(retired.AlwaysInclude, Is.False);
+            Assert.That(_profiles.GetAllAsync().GetAwaiter().GetResult(), Is.Empty,
+                "a retired library stays out of the editable list");
+        });
+
+        var again = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+        Assert.That(again.Id, Is.EqualTo(managed.Id),
+            "the same folder reuses the retired row and its links");
+    }
+
+    [Test]
+    public async Task SaveManaged_MovingTheFolder_LeavesARetiredRoot()
+    {
+        var oldRoot = Path.Combine(_root, "jellyfin-old");
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library",
+            RootPath = oldRoot,
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        var newRoot = Path.Combine(_root, "jellyfin-new");
+        var moved = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = managed.Id,
+            Name = "Jellyfin library",
+            RootPath = newRoot,
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        var rows = await _profiles.GetAllIncludingManagedAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(moved.Id, Is.EqualTo(managed.Id),
+                "the managed profile keeps its id, so publish sources stay valid");
+            Assert.That(moved.RootPath, Is.EqualTo(newRoot));
+            Assert.That(rows.Any(row => row.ManagedBy == ArchiveProfileStore.RetiredOwner
+                    && row.RootPath == oldRoot), Is.True,
+                "the old folder stays an archive root, so scans keep skipping its files");
+        });
+    }
+
+    [Test]
+    public async Task NormalSave_RejectsTheManagedFolder()
+    {
+        await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await _profiles.SaveAsync(new ArchiveProfileEntity
+            {
+                Name = "My Opus copy",
+                RootPath = Path.Combine(_root, "jellyfin"),
+                Format = "opus:128",
+            }));
+
+        Assert.That(error!.Message, Does.Contain("managed Jellyfin library"));
+    }
+
+    [Test]
+    public async Task ManagedJellyfinProfile_IsIncludedWhenPlaylistArchiveCopiesAreOff()
+    {
+        var normal = await AddProfileAsync("Opus", "archive-opus", "opus:128");
+        await using (var db = _factory.CreateDbContext())
+        {
+            var playlist = await db.Playlists.SingleAsync(p => p.Id == "p1");
+            playlist.ArchiveEnabled = false;
+            db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+            {
+                TrackId = 1,
+                ProfileId = normal.Id,
+                Path = Path.Combine(_root, "archive-opus", "song.opus"),
+                SizeBytes = 1,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            var copies = await db.TrackArchiveCopies
+                .Where(copy => copy.TrackId == 1)
+                .ToListAsync();
+            Assert.Multiple(() =>
+            {
+                Assert.That(copies.Select(copy => copy.ProfileId),
+                    Is.EquivalentTo(new[] { managed.Id }),
+                    "the managed library stays; the playlist's other archive row goes");
+                Assert.That(copies.Single().IsHardLink, Is.True);
+            });
+        }
+    }
+
+    [Test]
+    public async Task ManagedJellyfinProfile_BackfillIncludesArchivesOffPlaylists()
+    {
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        await using (var db = _factory.CreateDbContext())
+        {
+            var playlist = await db.Playlists.SingleAsync(p => p.Id == "p1");
+            playlist.ArchiveEnabled = false;
+            await db.SaveChangesAsync();
+        }
+
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        ArchiveCopyService.BackfillProgress? last = null;
+        await _copies.BuildMissingAsync(
+            managed.Id, new InlineProgress<ArchiveCopyService.BackfillProgress>(value => last = value));
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            var copy = await db.TrackArchiveCopies
+                .SingleOrDefaultAsync(row => row.ProfileId == managed.Id && row.TrackId == 1);
+            Assert.Multiple(() =>
+            {
+                Assert.That(last, Is.Not.Null);
+                Assert.That(last!.Total, Is.EqualTo(1),
+                    "the managed profile is backfilled even when the playlist turned archives off");
+                Assert.That(last.Done, Is.EqualTo(1));
+                Assert.That(copy, Is.Not.Null);
+                Assert.That(File.Exists(copy!.Path), Is.True);
+            });
+        }
+    }
+
+    [Test]
     public async Task PlaylistLayout_StillUsesThePlaylistFolder()
     {
         await _settings.SetAsync("playlist_folders", "true");

@@ -105,6 +105,13 @@ public static class SchemaPatcher
         // artist/album folders and a hardlink when the format is auto.
         ("ArchiveProfiles", "Layout", "TEXT NOT NULL DEFAULT 'playlist'"),
         ("ArchiveProfiles", "HardLink", "INTEGER NOT NULL DEFAULT 0"),
+        // The managed Jellyfin library is an archive profile owned by a
+        // media-server connection and is always included.
+        ("ArchiveProfiles", "ManagedBy", "TEXT NULL"),
+        ("ArchiveProfiles", "AlwaysInclude", "INTEGER NOT NULL DEFAULT 0"),
+        // Remember whether a copy shares the primary's inode, so the managed
+        // Jellyfin row can say "no extra space" honestly.
+        ("TrackArchiveCopies", "IsHardLink", "INTEGER NOT NULL DEFAULT 0"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -142,6 +149,8 @@ public static class SchemaPatcher
                 Format TEXT NOT NULL DEFAULT 'auto',
                 Layout TEXT NOT NULL DEFAULT 'playlist',
                 HardLink INTEGER NOT NULL DEFAULT 0,
+                ManagedBy TEXT NULL,
+                AlwaysInclude INTEGER NOT NULL DEFAULT 0,
                 Enabled INTEGER NOT NULL DEFAULT 1,
                 Priority INTEGER NOT NULL DEFAULT 0,
                 CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
@@ -151,6 +160,7 @@ public static class SchemaPatcher
                 TrackId INTEGER NOT NULL,
                 ProfileId TEXT NOT NULL,
                 Path TEXT NULL,
+                IsHardLink INTEGER NOT NULL DEFAULT 0,
                 SizeBytes INTEGER NOT NULL DEFAULT 0,
                 Warning TEXT NULL,
                 UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'

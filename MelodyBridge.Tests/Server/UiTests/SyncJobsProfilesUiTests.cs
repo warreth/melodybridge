@@ -231,6 +231,57 @@ public class SyncJobsProfilesUiTests
     }
 
     [Test]
+    public async Task ProfileEditor_ManagedJellyfinSource_IsReadOnlyAndSaved()
+    {
+        await new MediaServerProfileStore(new SettingsStore(_factory)).SaveAsync(
+            new MediaServerProfile
+            {
+                Id = "px1",
+                Name = "Home Jellyfin",
+                Kind = "Jellyfin",
+                BaseUrl = "http://jf:8096",
+                ApiKey = "key",
+                JellyfinLibraryPath = "/music/jellyfin",
+            });
+        var archives = new ArchiveProfileStore(_factory);
+        var managed = await archives.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:px1",
+            Name = "Jellyfin library",
+            RootPath = "/music/jellyfin",
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:px1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+
+        var cut = RenderPage();
+        cut.FindAll("button").First(b => b.TextContent.Contains("Publish profiles")).Click();
+        cut.FindAll("button").First(b => b.TextContent.Contains("New publish profile")).Click();
+        cut.Find("input[placeholder='Living room Jellyfin']").Change("Managed Jellyfin");
+        cut.FindAll("select").First(s => s.TextContent.Contains("M3U file")).Change("JellyfinApi");
+        cut.FindAll("select").First(s => s.TextContent.Contains("Home Jellyfin")).Change("px1");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Jellyfin library (managed)"),
+                "the source is named and read-only");
+            Assert.That(cut.FindAll("select")
+                .Any(select => select.TextContent.Contains("Primary library")), Is.False,
+                "a managed Jellyfin connection does not offer the primary source");
+        });
+
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Save profile").Click();
+        await WaitForProfileAsync("Managed Jellyfin");
+
+        using var db = _factory.CreateDbContext();
+        var profile = db.SyncRuleProfiles.Single(p => p.Name == "Managed Jellyfin");
+        Assert.That(profile.SourceArchiveProfileId, Is.EqualTo(managed.Id));
+    }
+
+    [Test]
     public async Task ProfileEditor_WrongKindConnection_BlocksSave()
     {
         var servers = new MediaServerProfileStore(new SettingsStore(_factory));

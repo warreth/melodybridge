@@ -48,6 +48,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<MelodyBridge.Infrastructure.Scanning.LibraryReconciler>();
         // OS hard links for the dedup feature; stateless, one for all.
         services.AddSingleton<MelodyBridge.Infrastructure.Files.HardLinkService>();
+        services.AddSingleton<IHardLinkService>(sp =>
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Files.HardLinkService>());
         // Links shared tracks (archive copies included) into a playlist's
         // own folder: one module for the download claim, the playlist
         // add/refresh pass and library reconciliation.
@@ -477,6 +479,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ArchiveProfileStore>();
         services.AddSingleton<ArchiveCopyService>();
         services.AddSingleton<ArchiveBackfillService>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.JellyfinLibraryService>();
         services.AddSingleton<AttentionService>();
 
         // Background services

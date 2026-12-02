@@ -1,0 +1,370 @@
+using MelodyBridge.Core;
+using MelodyBridge.Infrastructure.Data;
+using MelodyBridge.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace MelodyBridge.Tests.Services;
+
+/// <summary>
+/// The managed Jellyfin library against a real SQLite file and real folders:
+/// the folder check, the managed profile, the source switch, the path remap,
+/// adoption of an older album archive, and removal that keeps the files.
+/// </summary>
+[TestFixture]
+public class JellyfinLibraryServiceTests
+{
+    private string _root = null!;
+    private string _musicPath = null!;
+    private string _dbPath = null!;
+    private TestSqliteFactory _factory = null!;
+    private SettingsStore _settings = null!;
+    private ArchiveProfileStore _archiveProfiles = null!;
+    private SyncRuleProfileStore _publishProfiles = null!;
+    private ArchiveBackfillService _backfill = null!;
+    private FakeHardLinks _links = null!;
+    private JellyfinLibraryService _service = null!;
+
+    [SetUp]
+    public async Task Setup()
+    {
+        _root = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-library-{Guid.NewGuid():N}");
+        _musicPath = Path.Combine(_root, "music");
+        Directory.CreateDirectory(_musicPath);
+        _dbPath = Path.Combine(_root, "state", "melodybridge.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(_dbPath)!);
+        _factory = new TestSqliteFactory(_dbPath);
+        await using (var db = _factory.CreateDbContext())
+        {
+            await db.Database.EnsureCreatedAsync();
+            db.DownloaderSettings.Add(new DownloaderSettingEntity
+            {
+                Key = "music_path",
+                Value = _musicPath,
+            });
+            db.SyncRuleProfiles.Add(new SyncRuleProfileEntity
+            {
+                Id = "pub1",
+                Name = "Jellyfin",
+                Kind = "JellyfinApi",
+                MediaServerProfileId = "jf1",
+                SourceArchiveProfileId = null,
+                M3uOutputFolder = "/app/playlists",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        _settings = new SettingsStore(_factory);
+        _archiveProfiles = new ArchiveProfileStore(_factory);
+        _publishProfiles = new SyncRuleProfileStore(_factory);
+        _backfill = new ArchiveBackfillService(
+            new ArchiveCopyService(_factory, _settings, NullLogger<ArchiveCopyService>.Instance),
+            NullLogger<ArchiveBackfillService>.Instance);
+        _links = new FakeHardLinks();
+        _service = new JellyfinLibraryService(
+            _archiveProfiles, _publishProfiles, _backfill, _settings,
+            _links, NullLogger<JellyfinLibraryService>.Instance);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        _backfill.Dispose();
+        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+    }
+
+    private MediaServerProfile Profile(string? serverPath = null) => new()
+    {
+        Id = "jf1",
+        Name = "Jellyfin",
+        Kind = "Jellyfin",
+        BaseUrl = "http://jellyfin:8096",
+        JellyfinLibraryPath = Path.Combine(_root, "jellyfin"),
+        JellyfinLibraryPathInServer = serverPath,
+    };
+
+    private async Task<List<ArchiveProfileEntity>> ManagedAsync()
+    {
+        await using var db = _factory.CreateDbContext();
+        return await db.ArchiveProfiles.AsNoTracking()
+            .Where(profile => profile.ManagedBy == "jellyfin:jf1")
+            .ToListAsync();
+    }
+
+    [Test]
+    public async Task Check_EmptyFolder_IsRejected()
+    {
+        var check = await _service.CheckAsync(new MediaServerProfile { Id = "x", Kind = "Jellyfin" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("folder"));
+        });
+    }
+
+    [Test]
+    public async Task Check_MusicRootItself_IsRejected()
+    {
+        var profile = Profile();
+        profile.JellyfinLibraryPath = _musicPath;
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("not the root itself"));
+        });
+    }
+
+    [Test]
+    public async Task Check_FolderInsideMusicRoot_IsAllowed()
+    {
+        var profile = Profile();
+        profile.JellyfinLibraryPath = Path.Combine(_musicPath, "jellyfin");
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.True, check.Error);
+            Assert.That(check.SameFileSystem, Is.True);
+            Assert.That(check.CanCreate, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task Check_SiblingFolder_ReportsCreateableAndHardlinkable()
+    {
+        var check = await _service.CheckAsync(Profile());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.True, check.Error);
+            Assert.That(check.FolderExists, Is.False);
+            Assert.That(check.CanCreate, Is.True);
+            Assert.That(check.SameFileSystem, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task Check_ServerPathOfAnotherOs_IsAllowed()
+    {
+        var profile = Profile(@"D:\Music\Jellyfin");
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.That(check.Ok, Is.True, check.Error);
+        Assert.That(check.ServerPath, Is.EqualTo(@"D:\Music\Jellyfin"));
+    }
+
+    [Test]
+    public async Task Check_RelativeServerPath_IsRejected()
+    {
+        var profile = Profile("media/music/jellyfin");
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("must be absolute"));
+        });
+    }
+
+    [Test]
+    public async Task Apply_CreatesManagedProfileAndUpdatesTheJellyfinSource()
+    {
+        var profile = Profile("/media/music/jellyfin");
+
+        var result = await _service.ApplyAsync(profile);
+
+        var managed = (await ManagedAsync()).Single();
+        var publish = (await _publishProfiles.GetAllAsync()).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(managed.Id, Is.EqualTo(result.ManagedProfile.Id));
+            Assert.That(managed.ManagedBy, Is.EqualTo("jellyfin:jf1"));
+            Assert.That(managed.AlwaysInclude, Is.True);
+            Assert.That(managed.Layout, Is.EqualTo(ArchiveProfileLayouts.Album));
+            Assert.That(managed.Format, Is.EqualTo("auto"));
+            Assert.That(managed.HardLink, Is.True);
+            Assert.That(managed.RootPath, Is.EqualTo(Path.Combine(_root, "jellyfin")));
+            Assert.That(Directory.Exists(managed.RootPath), Is.True,
+                "Apply creates the folder it was given");
+
+            Assert.That(publish.SourceArchiveProfileId, Is.EqualTo(managed.Id));
+            Assert.That(publish.PathRemapRules, Does.ContainKey(managed.RootPath));
+            Assert.That(publish.PathRemapRules[managed.RootPath],
+                Is.EqualTo("/media/music/jellyfin"));
+        });
+    }
+
+    [Test]
+    public async Task Apply_HidesManagedProfileFromTheNormalArchiveList()
+    {
+        await _service.ApplyAsync(Profile());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_archiveProfiles.GetAllAsync().GetAwaiter().GetResult(), Is.Empty);
+            Assert.That(_archiveProfiles.GetAllIncludingManagedAsync().GetAwaiter().GetResult(),
+                Has.Count.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task Apply_DifferentDiskWithoutCopies_IsBlocked()
+    {
+        _links.SameFileSystemValue = false;
+
+        var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await _service.ApplyAsync(Profile()));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(error!.Message, Does.Contain("different disk"));
+            Assert.That(ManagedAsync().GetAwaiter().GetResult(), Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task Apply_DifferentDiskWithCopiesAllowed_CreatesTheManagedProfile()
+    {
+        _links.SameFileSystemValue = false;
+        var profile = Profile();
+        profile.JellyfinLibraryAllowCopies = true;
+
+        await _service.ApplyAsync(profile);
+
+        Assert.That(await ManagedAsync(), Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Remove_KeepsFilesAndClearsThePublishSource()
+    {
+        var profile = Profile();
+        await _service.ApplyAsync(profile);
+        var keep = Path.Combine(_root, "jellyfin", "keep.txt");
+        await File.WriteAllTextAsync(keep, "keep");
+
+        await _service.RemoveAsync(profile.Id);
+
+        var publish = (await _publishProfiles.GetAllAsync()).Single();
+        var managed = await ManagedAsync();
+        var retired = (await _archiveProfiles.GetAllIncludingManagedAsync())
+            .Single(profile => profile.ManagedBy == ArchiveProfileStore.RetiredOwner);
+        Assert.Multiple(() =>
+        {
+            Assert.That(managed, Is.Empty);
+            Assert.That(retired.RootPath, Is.EqualTo(Path.Combine(_root, "jellyfin")),
+                "the old folder stays an archive root so scans keep skipping it");
+            Assert.That(retired.Enabled, Is.False);
+            Assert.That(publish.SourceArchiveProfileId, Is.Null);
+            Assert.That(File.Exists(keep), Is.True, "removing the profile never deletes files");
+        });
+    }
+
+    [Test]
+    public async Task Apply_MovingTheFolder_KeepsTheOldRootExcludedAndTheSource()
+    {
+        var profile = Profile();
+        await _service.ApplyAsync(profile);
+        var managed = (await ManagedAsync()).Single();
+        var oldRoot = managed.RootPath;
+        var newRoot = Path.Combine(_root, "jellyfin-new");
+        profile.JellyfinLibraryPath = newRoot;
+
+        var result = await _service.ApplyAsync(profile);
+
+        var rows = await _archiveProfiles.GetAllIncludingManagedAsync();
+        var moved = rows.Single(row => row.ManagedBy == "jellyfin:jf1");
+        var publish = (await _publishProfiles.GetAllAsync()).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(moved.Id, Is.EqualTo(managed.Id),
+                "the id stays the same, so the publish source does not become custom");
+            Assert.That(moved.RootPath, Is.EqualTo(newRoot));
+            Assert.That(rows.Any(row => row.ManagedBy == ArchiveProfileStore.RetiredOwner
+                    && row.RootPath == oldRoot), Is.True,
+                "the old folder stays out of the scan");
+            Assert.That(publish.SourceArchiveProfileId, Is.EqualTo(managed.Id));
+            Assert.That(result.PreviousPath, Is.EqualTo(oldRoot),
+                "the editor can tell the user which folder stays on disk");
+        });
+    }
+
+    [Test]
+    public async Task Apply_AdoptsAnExistingAlbumArchiveAtTheSameFolder()
+    {
+        var root = Path.Combine(_root, "jellyfin");
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "old-album",
+                Name = "Old album archive",
+                RootPath = root,
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Album,
+                HardLink = true,
+                Enabled = true,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await _service.ApplyAsync(Profile());
+
+        var managed = (await ManagedAsync()).Single();
+        var publish = (await _publishProfiles.GetAllAsync()).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(managed.Id, Is.EqualTo("old-album"),
+                "the old hardlink tree is adopted, not duplicated");
+            Assert.That(managed.ManagedBy, Is.EqualTo("jellyfin:jf1"));
+            Assert.That(managed.AlwaysInclude, Is.True);
+            Assert.That(publish.SourceArchiveProfileId, Is.EqualTo("old-album"));
+        });
+    }
+
+    [Test]
+    public async Task Apply_RejectsAnotherArchiveAtTheSameFolder()
+    {
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "other",
+                Name = "Other archive",
+                RootPath = Path.Combine(_root, "jellyfin"),
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Playlist,
+                HardLink = false,
+                Enabled = true,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await _service.ApplyAsync(Profile()));
+        Assert.That(error!.Message, Does.Contain("already uses this folder"));
+    }
+
+    private sealed class FakeHardLinks : IHardLinkService
+    {
+        public bool SameFileSystemValue { get; set; } = true;
+        public bool SameFileValue { get; set; }
+
+        public bool IsSupported => true;
+
+        public bool SameFileSystem(string pathA, string pathB) => SameFileSystemValue;
+
+        public void Create(string linkPath, string targetPath)
+            => throw new InvalidOperationException("the test does not create real links");
+
+        public bool SameFile(string pathA, string pathB) => SameFileValue;
+
+        public int? LinkCount(string path) => null;
+    }
+}

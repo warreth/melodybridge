@@ -489,19 +489,88 @@ else
                 }
                 <label class="wide">
                     Source
-                    <select @bind="profileSourceArchiveProfileId">
-                        <option value="">Primary library</option>
-                        <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
-                        @foreach (var archive in archiveProfiles)
+                    @if (ProfileUsesManagedJellyfin)
+                    {
+                        <div class="hint-box">
+                            <strong>Jellyfin library (managed)</strong>
+                            <br />
+                            MelodyBridge keeps this copy in Artist/Album/Track order.
+                            Change the folder in Settings &gt; Media servers.
+                        </div>
+                        @if (archiveProfiles.Any(archive => archive.ManagedBy == null))
                         {
-                            <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
+                            <details class="hint-box">
+                                <summary>Use a custom archive</summary>
+                                <select @bind="profileSourceArchiveProfileId">
+                                    <option value="@ProfileManagedJellyfin!.Id">Jellyfin library (managed)</option>
+                                    <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
+                                    @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
+                                    {
+                                        <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
+                                    }
+                                </select>
+                                <small class="text-muted">
+                                    Use this only when this Jellyfin target should publish
+                                    a different archive. The managed library stays in place.
+                                </small>
+                            </details>
                         }
-                    </select>
-                    <small class="text-muted">
-                        Optional. Leave it on Primary library unless this profile
-                        should publish an archive copy. Missing archive copies are
-                        skipped, never replaced by the primary.
-                    </small>
+                    }
+                    else if (ProfileHasCustomSource)
+                    {
+                        <select @bind="profileSourceArchiveProfileId">
+                            <option value="@ProfileManagedJellyfin!.Id">Jellyfin library (managed)</option>
+                            <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
+                            @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
+                            {
+                                <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
+                            }
+                        </select>
+                        <small class="text-warn">
+                            This profile uses a custom archive, so it does not use the
+                            managed Jellyfin library. Choose Jellyfin library (managed)
+                            to switch.
+                        </small>
+                    }
+                    else
+                    {
+                        <select @bind="profileSourceArchiveProfileId">
+                            <option value="">Primary library</option>
+                            <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
+                            @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
+                            {
+                                <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
+                            }
+                        </select>
+                        @if (ProfileIsJellyfin)
+                        {
+                            <small class="text-warn">
+                                @if (ProfileMediaServer is { } server && string.IsNullOrWhiteSpace(server.JellyfinLibraryPath))
+                                {
+                                    <text>
+                                        This Jellyfin connection has no managed library
+                                        folder. Add one in Settings &gt; Media servers for
+                                        per-album folders and covers.
+                                    </text>
+                                }
+                                else
+                                {
+                                    <text>
+                                        The managed Jellyfin library is not available yet.
+                                        Save the Jellyfin connection in Settings to repair it.
+                                    </text>
+                                }
+                            </small>
+                        }
+                        else
+                        {
+                            <small class="text-muted">
+                                Optional. Leave it on Primary library unless this profile
+                                should publish an archive copy. Missing archive copies are
+                                skipped, never replaced by the primary.
+                            </small>
+                        }
+                    }
                 </label>
                 <div class="hint-box">
                     @if (ProfileIsM3u)
@@ -1391,7 +1460,7 @@ else
         mediaServerProfiles = (await ServerProfiles.GetAllAsync()).ToList();
         ruleProfiles = await RuleProfiles.EnsureDefaultsAsync(
             defaultM3uFolder, mediaServerProfiles);
-        archiveProfiles = (await ArchiveProfiles.GetAllAsync()).ToList();
+        archiveProfiles = (await ArchiveProfiles.GetAllIncludingManagedAsync()).ToList();
         PruneMissingProfiles();
     }
 
@@ -1453,7 +1522,7 @@ else
         sourceById = sources.ToDictionary(s => s.Id);
         scanFolders = await db.ScanLocations.Select(l => l.Path).ToListAsync();
         ruleProfiles = await RuleProfiles.GetAllAsync();
-        archiveProfiles = (await ArchiveProfiles.GetAllAsync()).ToList();
+        archiveProfiles = (await ArchiveProfiles.GetAllIncludingManagedAsync()).ToList();
     }
 
     private SyncRuleProfile? RuleProfileOf(SyncJobEntity job)
@@ -1536,6 +1605,34 @@ else
     private bool ProfileIsM3u
         => string.Equals(profileKind, nameof(OutputTargetType.M3uFile), StringComparison.OrdinalIgnoreCase);
 
+    private bool ProfileIsJellyfin
+        => string.Equals(profileKind, nameof(OutputTargetType.JellyfinApi), StringComparison.OrdinalIgnoreCase);
+
+    private MediaServerProfile? ProfileMediaServer
+        => mediaServerProfiles.FirstOrDefault(server => server.Id == profileMediaServerProfileId);
+
+    private ArchiveProfileEntity? ProfileManagedJellyfin
+        => ProfileIsJellyfin && ProfileMediaServer is { } server
+            && !string.IsNullOrWhiteSpace(server.JellyfinLibraryPath)
+            ? archiveProfiles.FirstOrDefault(profile =>
+                string.Equals(profile.ManagedBy, "jellyfin:" + server.Id, StringComparison.Ordinal))
+            : null;
+
+    private bool ProfileUsesManagedJellyfin
+        => ProfileManagedJellyfin is { } managed
+            && (string.IsNullOrWhiteSpace(profileSourceArchiveProfileId)
+                || string.Equals(profileSourceArchiveProfileId, managed.Id, StringComparison.Ordinal));
+
+    private bool ProfileHasCustomSource
+        => ProfileManagedJellyfin is { } managed
+            && !string.IsNullOrWhiteSpace(profileSourceArchiveProfileId)
+            && !string.Equals(profileSourceArchiveProfileId, managed.Id, StringComparison.Ordinal);
+
+    private string EffectiveSourceArchiveProfileId
+        => ProfileUsesManagedJellyfin
+            ? ProfileManagedJellyfin!.Id
+            : profileSourceArchiveProfileId;
+
     private string ProfilePresetHint => profilePreset switch
     {
         M3uPresetWidest => "UTF-8 BOM, Windows line endings, forward slashes.",
@@ -1569,12 +1666,12 @@ else
     }
 
     private string ProfilePreviewSourceVariant
-        => string.IsNullOrWhiteSpace(profileSourceArchiveProfileId)
+        => string.IsNullOrWhiteSpace(EffectiveSourceArchiveProfileId)
             ? "Primary library"
-            : string.Equals(profileSourceArchiveProfileId, SyncSourceVariants.DefaultArchive,
+            : string.Equals(EffectiveSourceArchiveProfileId, SyncSourceVariants.DefaultArchive,
                 StringComparison.Ordinal)
                 ? "Default archive"
-                : archiveProfiles.FirstOrDefault(p => p.Id == profileSourceArchiveProfileId)?.Name
+                : archiveProfiles.FirstOrDefault(p => p.Id == EffectiveSourceArchiveProfileId)?.Name
                     ?? "Archive";
 
     private static string PreviewMappedPath(
@@ -1656,7 +1753,12 @@ else
                 SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
             return "Default archive";
         var archive = archiveProfiles.FirstOrDefault(p => p.Id == profile.SourceArchiveProfileId);
-        return archive is null ? "Archive" : $"Archive: {archive.Name}";
+        if (archive is null) return "Archive";
+        return archive.ManagedBy is { Length: > 0 } owner
+            && string.Equals(owner, "jellyfin:" + profile.MediaServerProfileId,
+                StringComparison.Ordinal)
+                ? "Jellyfin library"
+                : $"Archive: {archive.Name}";
     }
 
     private static string ProfilePlaylistNameFor(SyncRuleProfile profile, string jobName)
@@ -1819,10 +1921,11 @@ else
                 return;
             }
         }
-        if (!string.IsNullOrWhiteSpace(profileSourceArchiveProfileId)
-            && !string.Equals(profileSourceArchiveProfileId, SyncSourceVariants.DefaultArchive,
+        var sourceArchiveProfileId = EffectiveSourceArchiveProfileId;
+        if (!string.IsNullOrWhiteSpace(sourceArchiveProfileId)
+            && !string.Equals(sourceArchiveProfileId, SyncSourceVariants.DefaultArchive,
                 StringComparison.Ordinal)
-            && archiveProfiles.All(p => p.Id != profileSourceArchiveProfileId))
+            && archiveProfiles.All(p => p.Id != sourceArchiveProfileId))
         {
             profileError = "The selected archive profile no longer exists.";
             return;
@@ -1837,8 +1940,8 @@ else
                 ? null : profileMediaServerProfileId;
             profileDraft.PlaylistNamePattern = string.IsNullOrWhiteSpace(profilePlaylistNamePattern)
                 ? "{job}" : profilePlaylistNamePattern.Trim();
-            profileDraft.SourceArchiveProfileId = string.IsNullOrWhiteSpace(profileSourceArchiveProfileId)
-                ? null : profileSourceArchiveProfileId;
+            profileDraft.SourceArchiveProfileId = string.IsNullOrWhiteSpace(sourceArchiveProfileId)
+                ? null : sourceArchiveProfileId;
             profileDraft.M3uOutputFolder = profileDraft.M3uOutputFolder.Trim();
             profileDraft.M3uFileNamePattern = string.IsNullOrWhiteSpace(profileDraft.M3uFileNamePattern)
                 ? "{job}.m3u8" : profileDraft.M3uFileNamePattern.Trim();

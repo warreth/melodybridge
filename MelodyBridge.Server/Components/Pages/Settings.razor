@@ -14,6 +14,7 @@
 @inject YouTubeAccountProvider YouTubeAccount
 @inject AppleMusicAccountProvider AppleMusic
 @inject MediaServerProfileStore ServerProfiles
+@inject JellyfinLibraryService JellyfinLibrary
 @inject LibraryPathMover PathMover
 @inject SettingsStore TourReset
 @inject DatabaseBackupService DbBackup
@@ -460,6 +461,20 @@ else if (activeTab == "media-servers")
                     named "Default". Edit it here from now on.
                 </div>
             }
+            @if (JellyfinProfilesNeedingSetup.Count > 0)
+            {
+                <div class="hint-box">
+                    <strong>Jellyfin needs a music library folder.</strong>
+                    MelodyBridge can keep the files in Artist/Album/Track order, so
+                    Jellyfin gives every album its own folder and cover. It uses
+                    hardlinks, so no extra disk space is used. Your playlist folders
+                    stay as they are.
+                    <button class="btn-modern secondary small"
+                            @onclick="() => EditProfile(JellyfinProfilesNeedingSetup[0])">
+                        Set up Jellyfin library
+                    </button>
+                </div>
+            }
             @if (profiles.Count == 0)
             {
                 <div class="empty-state">No profiles yet. Add one to reuse a server across sync jobs.</div>
@@ -480,6 +495,17 @@ else if (activeTab == "media-servers")
                                 @if (profileTestStatus.TryGetValue(profile.Id, out var st) && st is not null)
                                 {
                                     <StatusPill Variant="@(st == "ok" ? "ok" : "err")">@(st == "ok" ? "connected" : "not connected")</StatusPill>
+                                }
+                                @if (string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    @if (string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath))
+                                    {
+                                        <StatusPill Variant="warn">library folder needed</StatusPill>
+                                    }
+                                    else
+                                    {
+                                        <StatusPill Variant="ok">Jellyfin library</StatusPill>
+                                    }
                                 }
                                 <span class="profile-url">@profile.BaseUrl</span>
                             </div>
@@ -503,7 +529,7 @@ else if (activeTab == "media-servers")
         <ConfirmDialog Show="true"
                        Eyebrow="Delete profile"
                        Title=@($"Delete '{deleteProfileName}'?")
-                       Message="Sync jobs that use this profile need a new server picked in their settings. If it is the app default, the default is cleared too."
+                       Message="@deleteProfileMessage"
                        ConfirmLabel="Delete profile"
                        OnConfirm=@(() => DeleteProfile(doomedProfileId))
                        OnCancel="CancelDeleteProfile" />
@@ -546,6 +572,80 @@ else if (activeTab == "media-servers")
                             Jellyfin playlists belong to a user, so connect: the app keeps the
                             session token and the sync uses it.
                         </label>
+                        <div class="hint-box">
+                            <strong>Jellyfin music library</strong>
+                            <p>
+                                MelodyBridge keeps a managed archive for Jellyfin in
+                                Artist/Album/Track order. It uses hardlinks, so your
+                                playlist folders stay as they are and no extra disk
+                                space is used. This is what gives Jellyfin one folder
+                                and one cover per album.
+                            </p>
+                        </div>
+                        <label>
+                            Music library folder
+                            <span class="path-field">
+                                <input @bind="editingProfile.JellyfinLibraryPath"
+                                       placeholder="/music/jellyfin" />
+                                <FolderBrowseButton Value="@(editingProfile.JellyfinLibraryPath ?? "")"
+                                                    ValueChanged="@(v => editingProfile.JellyfinLibraryPath = v)"
+                                                    Label="the Jellyfin music library folder" />
+                            </span>
+                            <small class="text-muted">
+                                You can leave this empty and save now. Add it later in
+                                Settings &gt; Media servers; until then Jellyfin groups
+                                by playlist folder.
+                            </small>
+                        </label>
+                        <details class="hint-box">
+                            <summary>Jellyfin sees this folder under another path?</summary>
+                            <label>
+                                Jellyfin path
+                                <input @bind="editingProfile.JellyfinLibraryPathInServer"
+                                       placeholder="/media/music/jellyfin" />
+                            </label>
+                            <small class="text-muted">
+                                Only needed when MelodyBridge and Jellyfin mount the
+                                folder at different paths inside their containers.
+                            </small>
+                        </details>
+                        <details class="hint-box">
+                            <summary>Different disk?</summary>
+                            <label class="toggle-switch wide">
+                                <input type="checkbox" @bind="editingProfile.JellyfinLibraryAllowCopies" />
+                                <span class="toggle-slider"></span>
+                                <span>Allow copies on a different disk</span>
+                            </label>
+                            <small class="text-muted">
+                                Hardlinks need the same disk. Leave this off to keep
+                                the no-extra-space promise. Turn it on only when you
+                                accept real copies and extra disk usage.
+                            </small>
+                        </details>
+                        @if (jellyfinLibraryCheck is { Ok: true } check)
+                        {
+                            @if (check.SameFileSystem)
+                            {
+                                <div class="result-box ok">Hardlinks on the same disk, no extra space.</div>
+                            }
+                            else
+                            {
+                                <div class="result-box error">@check.Warning</div>
+                            }
+                        }
+                        @if (!string.IsNullOrWhiteSpace(jellyfinLibraryError))
+                        {
+                            <div class="result-box error">@jellyfinLibraryError</div>
+                        }
+                        <div class="hint-box">
+                            <strong>After saving</strong>
+                            <p>
+                                Add this folder as a Music library in Jellyfin:
+                                Dashboard &gt; Libraries &gt; Add media library &gt; Music.
+                                If you already have a Music library, point it at this folder
+                                instead of adding a second one.
+                            </p>
+                        </div>
                     }
                     else
                     {
@@ -556,7 +656,9 @@ else if (activeTab == "media-servers")
                 </div>
                 <div class="flex-actions">
                     <button class="btn-modern ghost" @onclick="CancelProfileEdit">Cancel</button>
-                    <button class="btn-modern primary" @onclick="SaveProfile">Save profile</button>
+                    <button class="btn-modern primary" @onclick="SaveProfile" disabled="@savingProfile">
+                        @(savingProfile ? "Saving..." : "Save profile")
+                    </button>
                     @if (profileError is { Length: > 0 })
                     {
                         <span class="validation-message">@profileError</span>
@@ -1373,6 +1475,9 @@ else if (activeTab == "about")
 
     /// <summary>Inline error for the profile form, next to the fields it belongs to.</summary>
     private string? profileError;
+    private JellyfinLibraryCheck? jellyfinLibraryCheck;
+    private string? jellyfinLibraryError;
+    private bool savingProfile;
 
     /// <summary>The redirect URI for one provider, as registered in its
     /// app settings. The provider marker tells the callback page which
@@ -2026,6 +2131,11 @@ else if (activeTab == "about")
         return url is not null && url.TrimEnd('/') == profile.BaseUrl.TrimEnd('/');
     }
 
+    private List<MediaServerProfile> JellyfinProfilesNeedingSetup
+        => profiles.Where(profile =>
+            string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath)).ToList();
+
     private string? FindLiveSetting(string key)
     {
         // Cached at init: good enough for the pill, avoids a DB hit per row.
@@ -2085,6 +2195,8 @@ else if (activeTab == "about")
         editingProfile = new MediaServerProfile { Name = "", BaseUrl = "", Kind = "Jellyfin" };
         editingIsNew = true;
         profileError = null;
+        jellyfinLibraryCheck = null;
+        jellyfinLibraryError = null;
     }
 
     private void EditProfile(MediaServerProfile profile)
@@ -2092,6 +2204,8 @@ else if (activeTab == "about")
         editingProfile = profile.Clone();
         editingIsNew = false;
         profileError = null;
+        jellyfinLibraryCheck = null;
+        jellyfinLibraryError = null;
     }
 
     /// <summary>The connect component hands over the Jellyfin session token.</summary>
@@ -2110,27 +2224,116 @@ else if (activeTab == "about")
             profileError = "A profile needs a name and a base URL.";
             return;
         }
+
         profileError = null;
-        await ServerProfiles.SaveAsync(editingProfile);
-        profiles = (await ServerProfiles.GetAllAsync()).ToList();
-        editingProfile = null;
-        Notifications.Success("Profile saved.");
+        jellyfinLibraryError = null;
+        jellyfinLibraryCheck = null;
+
+        var isJellyfin = string.Equals(editingProfile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase);
+        var hasLibrary = isJellyfin && !string.IsNullOrWhiteSpace(editingProfile.JellyfinLibraryPath);
+        if (!isJellyfin)
+        {
+            // A known folder on a connection that is no longer Jellyfin
+            // would point at a managed archive nobody maintains.
+            editingProfile.JellyfinLibraryPath = null;
+            editingProfile.JellyfinLibraryPathInServer = null;
+            editingProfile.JellyfinLibraryAllowCopies = false;
+        }
+        if (hasLibrary)
+        {
+            jellyfinLibraryCheck = await JellyfinLibrary.CheckAsync(editingProfile);
+            if (!jellyfinLibraryCheck.Ok)
+            {
+                profileError = jellyfinLibraryCheck.Error;
+                return;
+            }
+            if (!jellyfinLibraryCheck.SameFileSystem && !editingProfile.JellyfinLibraryAllowCopies)
+            {
+                profileError = "This folder is on a different disk. Open Different disk? and allow copies, or choose another folder.";
+                return;
+            }
+        }
+
+        savingProfile = true;
+        try
+        {
+            var saved = await ServerProfiles.SaveAsync(editingProfile);
+            if (isJellyfin)
+            {
+                if (hasLibrary)
+                {
+                    try
+                    {
+                        var result = await JellyfinLibrary.ApplyAsync(saved);
+                        if (result.CustomSourceProfiles > 0)
+                        {
+                            Notifications.Warn(
+                                $"{result.CustomSourceProfiles} Jellyfin publish profile(s) use a custom archive and were not switched to the managed library.");
+                        }
+                        if (result.PreviousPath is { Length: > 0 } previousPath)
+                        {
+                            Notifications.Warn(
+                                $"The old library folder {previousPath} stays on disk and is still kept out of library scans. Remove it yourself when you no longer need it.");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        jellyfinLibraryError = ex.Message;
+                        profiles = (await ServerProfiles.GetAllAsync()).ToList();
+                        return;
+                    }
+                }
+                else
+                {
+                    await JellyfinLibrary.RemoveAsync(saved.Id);
+                    Notifications.Warn(
+                        "Profile saved without a Jellyfin music library folder. The managed files stay on disk. You can add the folder later; until then Jellyfin groups by playlist folder.");
+                }
+            }
+            else
+            {
+                // The connection is no longer Jellyfin: drop the managed
+                // archive it used to own. Files stay on disk.
+                await JellyfinLibrary.RemoveAsync(saved.Id);
+            }
+
+            profiles = (await ServerProfiles.GetAllAsync()).ToList();
+            editingProfile = null;
+            Notifications.Success(hasLibrary
+                ? "Profile saved. The managed Jellyfin library is building in the background."
+                : "Profile saved.");
+        }
+        catch (Exception ex)
+        {
+            profileError = ex.Message;
+        }
+        finally
+        {
+            savingProfile = false;
+        }
     }
 
     private void CancelProfileEdit()
     {
         editingProfile = null;
         profileError = null;
+        jellyfinLibraryCheck = null;
+        jellyfinLibraryError = null;
     }
 
     // Delete flow: the row asks, the dialog confirms.
     private string? deleteProfileId;
     private string deleteProfileName = "";
+    private string deleteProfileMessage = "";
 
     private void AskDeleteProfile(MediaServerProfile profile)
     {
         deleteProfileId = profile.Id;
         deleteProfileName = profile.Name;
+        deleteProfileMessage = string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath)
+            ? "The managed Jellyfin library files stay on disk. Remove the folder or point the Jellyfin Music library yourself. Sync jobs that use this profile need a new server."
+            : "Sync jobs that use this profile need a new server picked in their settings. If it is the app default, the default is cleared too.";
     }
 
     /// <summary>Switching tabs rewrites the fragment, so refresh and
@@ -2151,6 +2354,14 @@ else if (activeTab == "about")
     {
         var profile = profiles.FirstOrDefault(p => p.Id == profileId);
         var wasAppDefault = profile is not null && IsAppDefault(profile);
+        try
+        {
+            await JellyfinLibrary.RemoveAsync(profileId);
+        }
+        catch (Exception ex)
+        {
+            Notifications.Warn("The managed Jellyfin library could not be removed: " + ex.Message);
+        }
         if (await ServerProfiles.DeleteAsync(profileId))
         {
             // A deleted profile must not stay the app default: the stale

@@ -61,15 +61,16 @@ public sealed class ArchiveCopyService
             ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == playlistId, ct)
             : null;
         var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
-        if (selection is null && playlist is { ArchiveEnabled: false })
+        var archivesOff = selection is null && playlist is { ArchiveEnabled: false };
+        if (archivesOff && onlyProfileId is not null)
         {
             // A one-profile backfill only owns that profile's row, and this
-            // playlist writes no archive copies at all.
-            if (onlyProfileId is not null)
-                return false;
-            await ClearRowsAsync(track.Id, db, ct);
-            await db.SaveChangesAsync(ct);
-            return true;
+            // playlist writes no archive copies. The managed Jellyfin
+            // library is the exception: it is not a playlist choice.
+            var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
+                .AnyAsync(profile => profile.Id == onlyProfileId
+                    && profile.AlwaysInclude, ct);
+            if (!alwaysInclude) return false;
         }
 
         // A one-profile backfill for a profile this playlist does not use
@@ -78,7 +79,11 @@ public sealed class ArchiveCopyService
         if (onlyProfileId is not null
             && selection is not null
             && !selection.Contains(onlyProfileId, StringComparer.Ordinal))
-            return false;
+        {
+            var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
+                .AnyAsync(profile => profile.Id == onlyProfileId && profile.AlwaysInclude, ct);
+            if (!alwaysInclude) return false;
+        }
 
         var profiles = await db.ArchiveProfiles.AsNoTracking()
             .Where(profile => profile.Enabled
@@ -88,16 +93,21 @@ public sealed class ArchiveCopyService
             .ToListAsync(ct);
         if (selection is not null)
             profiles = profiles
-                .Where(profile => selection.Contains(profile.Id, StringComparer.Ordinal))
+                .Where(profile => profile.AlwaysInclude
+                    || selection.Contains(profile.Id, StringComparer.Ordinal))
                 .ToList();
+        else if (archivesOff)
+            profiles = profiles.Where(profile => profile.AlwaysInclude).ToList();
         var existingRows = await db.TrackArchiveCopies
             .Where(copy => copy.TrackId == track.Id)
             .ToListAsync(ct);
 
         // An explicit playlist selection owns the profile rows. Drop rows
         // for profiles that are no longer selected, but keep their files:
-        // changing the configuration must not delete a library.
-        if (selection is not null && onlyProfileId is null)
+        // changing the configuration must not delete a library. The same
+        // applies when the playlist turned archive copies off, except for
+        // the always-included managed Jellyfin library.
+        if ((selection is not null || archivesOff) && onlyProfileId is null)
         {
             var allowed = profiles.Select(profile => profile.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -175,6 +185,7 @@ public sealed class ArchiveCopyService
                 && new FileInfo(current).Length > 0)
             {
                 row.SizeBytes = new FileInfo(current).Length;
+                row.IsHardLink = HardLinks.SameFile(track.CurrentPath, current);
                 row.Warning = null;
                 row.UpdatedAt = DateTime.UtcNow;
                 ClearWarning(track, profile.Name);
@@ -213,13 +224,15 @@ public sealed class ArchiveCopyService
                             var integrity = VerifyCopy(track, target);
                             if (integrity.Ok)
                             {
-                                Adopt(row, track, profile, target, null);
+                                Adopt(row, track, profile, target, null,
+                                    HardLinks.SameFile(track.CurrentPath, target));
                                 adopted = true;
                             }
                             else if (integrity.ToolMissing || integrity.ToolFailed)
                             {
                                 Adopt(row, track, profile, target,
-                                    $"could not verify the archive copy: {integrity.Reason}");
+                                    $"could not verify the archive copy: {integrity.Reason}",
+                                    HardLinks.SameFile(track.CurrentPath, target));
                                 adopted = true;
                             }
                             // A real defect falls through to a rebuild.
@@ -234,7 +247,7 @@ public sealed class ArchiveCopyService
                         && ArchiveCopier.NormalizeFormat(profile.Format) == "auto"
                         && TryHardLinkArchive(track.CurrentPath, target))
                     {
-                        Adopt(row, track, profile, target, null);
+                        Adopt(row, track, profile, target, null, true);
                         adopted = true;
                     }
 
@@ -253,6 +266,7 @@ public sealed class ArchiveCopyService
                         if (result.Ok)
                         {
                             row.Path = result.ArchivePath;
+                            row.IsHardLink = false;
                             row.SizeBytes = new FileInfo(result.ArchivePath).Length;
                             row.UpdatedAt = DateTime.UtcNow;
                             if (result.Unverified)
@@ -280,6 +294,8 @@ public sealed class ArchiveCopyService
                                     && File.Exists(path)
                                     && !PlaylistRules.PathEquals(path, track.CurrentPath));
                             row.Path = previous;
+                            row.IsHardLink = previous is not null
+                                && HardLinks.SameFile(track.CurrentPath, previous);
                             row.SizeBytes = previous is null ? 0 : new FileInfo(previous).Length;
                             Fail(row, track, profile, result.Reason ?? "unknown error");
                         }
@@ -603,9 +619,11 @@ public sealed class ArchiveCopyService
             var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
             if (selection is null)
             {
-                if (playlist is { ArchiveEnabled: false }) continue;
+                if (playlist is { ArchiveEnabled: false } && !profile.AlwaysInclude)
+                    continue;
             }
-            else if (!selection.Contains(profile.Id, StringComparer.Ordinal))
+            else if (!profile.AlwaysInclude
+                && !selection.Contains(profile.Id, StringComparer.Ordinal))
             {
                 continue;
             }
@@ -709,9 +727,10 @@ public sealed class ArchiveCopyService
 
     private static void Adopt(
         TrackArchiveCopyEntity row, TrackEntity track, ArchiveProfileEntity profile,
-        string target, string? warning)
+        string target, string? warning, bool isHardLink)
     {
         row.Path = target;
+        row.IsHardLink = isHardLink;
         row.SizeBytes = new FileInfo(target).Length;
         row.Warning = warning;
         row.UpdatedAt = DateTime.UtcNow;

@@ -491,9 +491,11 @@ public class PlaylistStoreStatsTests
                 });
                 await db.SaveChangesAsync();
 
-                // Simulate the pre-layout schema.
+                // Simulate the pre-layout and pre-managed schema.
                 await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN Layout");
                 await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN HardLink");
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN ManagedBy");
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN AlwaysInclude");
             }
 
             await using (var db = factory.CreateDbContext())
@@ -509,9 +511,64 @@ public class PlaylistStoreStatsTests
                         "an existing profile keeps the playlist layout");
                     Assert.That(row.HardLink, Is.False,
                         "an existing profile does not suddenly hardlink");
+                    Assert.That(row.ManagedBy, Is.Null,
+                        "an existing profile is not owned by Jellyfin");
+                    Assert.That(row.AlwaysInclude, Is.False,
+                        "an existing profile keeps its old selection behavior");
                     Assert.That(row.Name, Is.EqualTo("Old archive"),
                         "data survives the patch");
                 });
+            }
+        }
+        finally
+        {
+            File.Delete(dbPath);
+        }
+    }
+
+    [Test]
+    public async Task SchemaPatcher_OldArchiveCopies_GainTheHardlinkFlag()
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            await using (var db = factory.CreateDbContext())
+            {
+                db.Tracks.Add(new TrackEntity
+                {
+                    Id = 1,
+                    MelodyId = "old",
+                    Title = "Old",
+                    CurrentPath = "/music/old.mp3",
+                    DownloadStatus = "downloaded",
+                });
+                db.ArchiveProfiles.Add(new ArchiveProfileEntity
+                {
+                    Id = "profile",
+                    Name = "Old archive",
+                    RootPath = "/archive",
+                });
+                db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+                {
+                    TrackId = 1,
+                    ProfileId = "profile",
+                    Path = "/archive/old.mp3",
+                    IsHardLink = true,
+                });
+                await db.SaveChangesAsync();
+                await db.Database.ExecuteSqlRawAsync(
+                    "ALTER TABLE TrackArchiveCopies DROP COLUMN IsHardLink");
+            }
+
+            await using (var db = factory.CreateDbContext())
+                await SchemaPatcher.PatchAsync(db);
+
+            await using (var check = factory.CreateDbContext())
+            {
+                var row = await check.TrackArchiveCopies.AsNoTracking().SingleAsync();
+                Assert.That(row.IsHardLink, Is.False,
+                    "a pre-column copy is treated as a real copy until it is checked again");
             }
         }
         finally

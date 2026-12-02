@@ -21,6 +21,18 @@ public sealed class MediaServerProfile
     /// profiles deserialize without it; no migration needed.</summary>
     public string? Username { get; set; }
 
+    /// <summary>Optional folder MelodyBridge keeps in Artist/Album/Track
+    /// order for Jellyfin. The path is the app container's view.</summary>
+    public string? JellyfinLibraryPath { get; set; }
+
+    /// <summary>The same folder as the Jellyfin container sees it. Empty
+    /// means the two containers see the same path.</summary>
+    public string? JellyfinLibraryPathInServer { get; set; }
+
+    /// <summary>True when the user explicitly accepts real copies on a
+    /// different filesystem instead of hardlinks.</summary>
+    public bool JellyfinLibraryAllowCopies { get; set; }
+
     /// <summary>Editable copy so Cancel can drop unsaved changes.</summary>
     public MediaServerProfile Clone() => new()
     {
@@ -30,6 +42,9 @@ public sealed class MediaServerProfile
         ApiKey = ApiKey,
         Kind = Kind,
         Username = Username,
+        JellyfinLibraryPath = JellyfinLibraryPath,
+        JellyfinLibraryPathInServer = JellyfinLibraryPathInServer,
+        JellyfinLibraryAllowCopies = JellyfinLibraryAllowCopies,
     };
 }
 

@@ -1,10 +1,13 @@
 @page "/library"
 @using MelodyBridge.Infrastructure.Audio
+@using MelodyBridge.Infrastructure.Files
 @using MelodyBridge.Server.Components.Library
 @inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
 @inject ILibraryScanner Scanner
 @inject SettingsStore Settings
 @inject LibraryPathMover PathMover
+@inject MediaServerProfileStore ServerProfiles
+@inject HardLinkService HardLinks
 @inject NotificationService Notifications
 @implements IDisposable
 
@@ -164,6 +167,113 @@
         </p>
     }
 </section>
+
+@if (view.ManagedLibraries.Count > 0 || view.NeedsJellyfinLibrary)
+{
+    <section class="panel-card lib-section" data-section="jellyfin">
+        <div class="lib-section-head">
+            <div>
+                <h2>Jellyfin libraries <span class="lib-count">@view.ManagedLibraries.Count</span></h2>
+                <p>
+                    Managed archives for Jellyfin, in Artist/Album/Track order.
+                    They are hardlinked, so they add no extra disk space. Edit the folder in Settings.
+                </p>
+            </div>
+            <a class="btn-modern ghost small" href="/settings#media-servers">Jellyfin settings</a>
+        </div>
+
+        @if (view.ManagedLibraries.Count == 0)
+        {
+            <div class="hint-box">
+                <strong>No managed Jellyfin library yet.</strong>
+                Add a music library folder in Settings &gt; Media servers, or save the
+                Jellyfin connection again if the folder is already set. MelodyBridge then
+                keeps the files in the structure Jellyfin needs, while your playlist
+                folders stay as they are.
+            </div>
+        }
+        else
+        {
+            <ul class="lib-list">
+                @foreach (var managed in view.ManagedLibraries)
+                {
+                    <li class="lib-row archive-card">
+                        <span class="lib-row-icon archive @(managed.Missing ? "bad" : null)">
+                            <Icon Name="archive" Size="16" />
+                        </span>
+                        <div class="lib-row-main">
+                            <span class="lib-row-title">
+                                Jellyfin library for @managed.ConnectionName
+                                <StatusPill Variant="info">managed</StatusPill>
+                            </span>
+                            <code class="lib-row-path library-row-path">@managed.Path</code>
+                            <small>
+                                Artist/Album
+                                <span aria-hidden="true">·</span>
+                                Auto
+                            </small>
+                            <small>
+                                @if (managed.Files == 0)
+                                {
+                                    <text>no files yet</text>
+                                }
+                                else if (managed.Copies == 0)
+                                {
+                                    <text>@FileCountText(managed.Files), hardlinked, no extra space</text>
+                                }
+                                else
+                                {
+                                    <text>@managed.HardLinks hardlinked, @(managed.Copies == 1 ? "1 copy uses" : $"{managed.Copies} copies use") extra space</text>
+                                }
+                                @if (!managed.Missing && !managed.SameFileSystem)
+                                {
+                                    <span aria-hidden="true">·</span>
+                                    <text>different disk</text>
+                                }
+                                @if (managed.Warnings > 0)
+                                {
+                                    <span aria-hidden="true">·</span>
+                                    <a href="/attention">@managed.Warnings warnings</a>
+                                }
+                            </small>
+                            @if (!string.Equals(managed.Path.TrimEnd('/', '\\'),
+                                managed.JellyfinPath.TrimEnd('/', '\\'),
+                                StringComparison.OrdinalIgnoreCase))
+                            {
+                                <small class="text-muted">
+                                    Jellyfin path: <code>@managed.JellyfinPath</code>
+                                </small>
+                            }
+                        </div>
+                        <div class="lib-row-side">
+                            <span class="lib-row-state">
+                                @if (managed.Missing)
+                                {
+                                    <StatusPill Variant="err">not on disk</StatusPill>
+                                }
+                                @if (managed.Warnings > 0)
+                                {
+                                    <StatusPill Variant="warn">@managed.Warnings warnings</StatusPill>
+                                }
+                            </span>
+                            <div class="lib-row-actions">
+                                <button class="btn-modern ghost small" disabled="@Backfill.IsRunning"
+                                        @onclick="() => BuildManagedLibrary(managed)">
+                                    Build missing
+                                </button>
+                                <a class="btn-modern ghost small" href="/settings#media-servers">Settings</a>
+                            </div>
+                        </div>
+                    </li>
+                }
+            </ul>
+            <p class="lib-hint">
+                Add this folder as a Music library in Jellyfin, or point your existing Music
+                library at it: Dashboard &gt; Libraries &gt; Add media library &gt; Music.
+            </p>
+        }
+    </section>
+}
 
 <section class="panel-card lib-section" data-section="archive">
     <div class="lib-section-head">
@@ -560,7 +670,11 @@
         archiveRoots = playlistArchiveDirs;
         if (!string.IsNullOrWhiteSpace(defaultArchivePath)) archiveRoots.Add(defaultArchivePath);
         var profiles = await db.ArchiveProfiles.AsNoTracking().OrderBy(p => p.Name).ToListAsync();
-        loadedProfiles = profiles;
+        var managedProfiles = profiles
+            .Where(p => p.ManagedBy is not null
+                && p.ManagedBy != ArchiveProfileStore.RetiredOwner)
+            .ToList();
+        loadedProfiles = profiles.Where(p => p.ManagedBy == null).ToList();
         archiveRoots.AddRange(profiles
             .Where(profile => profile.RootPath != "")
             .Select(profile => profile.RootPath));
@@ -568,7 +682,10 @@
         if (!string.IsNullOrWhiteSpace(defaultArchivePath))
             archiveOwners[defaultArchivePath.TrimEnd('/', '\\')] = "default archive";
         foreach (var profile in profiles.Where(p => p.RootPath.Length > 0))
-            archiveOwners[profile.RootPath.TrimEnd('/', '\\')] = profile.Name;
+            archiveOwners[profile.RootPath.TrimEnd('/', '\\')] =
+                profile.ManagedBy is null || profile.ManagedBy == ArchiveProfileStore.RetiredOwner
+                    ? profile.Name
+                    : "Jellyfin library";
         copyCounts = (await ArchiveProfiles.CopyCountsAsync())
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
 
@@ -579,8 +696,19 @@
             .ToListAsync();
         var extraCopies = await db.TrackArchiveCopies.AsNoTracking()
             .Where(copy => copy.Path != null && copy.Path != "")
-            .Select(copy => new { copy.TrackId, copy.Path, copy.SizeBytes })
+            .Select(copy => new
+            {
+                copy.TrackId,
+                copy.ProfileId,
+                copy.Path,
+                copy.SizeBytes,
+                copy.Warning,
+                copy.UpdatedAt,
+                copy.IsHardLink,
+            })
             .ToListAsync();
+        var managedIds = managedProfiles.Select(profile => profile.Id)
+            .ToHashSet(StringComparer.Ordinal);
 
         var byPath = new Dictionary<string, long?>(StringComparer.OrdinalIgnoreCase);
         var unmeasured = new List<(int TrackId, string Path, bool Archive)>();
@@ -601,6 +729,11 @@
         }
         foreach (var copy in extraCopies)
         {
+            // A managed hardlink is another name for the primary file, not a
+            // second copy. Count its status in the Jellyfin row, not as extra
+            // library size.
+            if (managedIds.Contains(copy.ProfileId) && copy.IsHardLink)
+                continue;
             RememberSize(byPath, copy.Path!, copy.SizeBytes);
             if (copy.SizeBytes <= 0)
                 unmeasured.Add((copy.TrackId, copy.Path!, Archive: true));
@@ -619,7 +752,48 @@
         // The footprint must exist before the view reads it: the rows show a
         // per-folder count, and building the view first would render zeros.
         ApplyFootprint();
-        view = BuildView(profiles, existence);
+
+        var mediaServers = await ServerProfiles.GetAllAsync();
+        var musicPath = await Settings.GetAsync("music_path", "/music");
+        var managedLibraries = managedProfiles.Select(profile =>
+        {
+            var owner = profile.ManagedBy ?? "";
+            var jellyfinId = owner.StartsWith("jellyfin:", StringComparison.Ordinal)
+                ? owner["jellyfin:".Length..]
+                : "";
+            var server = mediaServers.FirstOrDefault(server => server.Id == jellyfinId);
+            var copies = extraCopies.Where(copy => copy.ProfileId == profile.Id).ToList();
+            var hardLinks = copies.Count(copy => copy.IsHardLink);
+            var warnings = copies.Count(copy => !string.IsNullOrWhiteSpace(copy.Warning));
+            var missing = !Directory.Exists(profile.RootPath);
+            var sameDisk = !missing
+                && !string.IsNullOrWhiteSpace(musicPath)
+                && Directory.Exists(musicPath)
+                && HardLinks.SameFileSystem(musicPath, profile.RootPath);
+            var serverPath = string.IsNullOrWhiteSpace(server?.JellyfinLibraryPathInServer)
+                ? profile.RootPath
+                : server!.JellyfinLibraryPathInServer!;
+            return new ManagedJellyfinLibrary(
+                profile.Id,
+                server?.Name ?? "Jellyfin",
+                profile.RootPath,
+                serverPath,
+                sameDisk,
+                copies.Count,
+                hardLinks,
+                Math.Max(0, copies.Count - hardLinks),
+                warnings,
+                missing);
+        }).ToList();
+        var managedOwners = managedProfiles
+            .Select(profile => profile.ManagedBy)
+            .ToHashSet(StringComparer.Ordinal);
+        var needsJellyfinLibrary = mediaServers.Any(server =>
+            string.Equals(server.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase)
+            && (string.IsNullOrWhiteSpace(server.JellyfinLibraryPath)
+                || !managedOwners.Contains("jellyfin:" + server.Id)));
+
+        view = BuildView(loadedProfiles, existence, managedLibraries, needsJellyfinLibrary);
 
         if (unmeasured.Count > 0)
         {
@@ -629,7 +803,8 @@
     }
 
     private LibraryViewData BuildView(
-        List<ArchiveProfileEntity> profiles, Dictionary<int, bool> existence)
+        List<ArchiveProfileEntity> profiles, Dictionary<int, bool> existence,
+        List<ManagedJellyfinLibrary> managedLibraries, bool needsJellyfinLibrary)
     {
         var folders = MusicLocations.Select(loc => new LibraryFolder(
             loc.Id,
@@ -692,7 +867,9 @@
         {
             Folders = folders,
             Destinations = destinations,
+            ManagedLibraries = managedLibraries,
             LooseArchives = loose,
+            NeedsJellyfinLibrary = needsJellyfinLibrary,
             FileCount = files.Count,
             Bytes = files.Sum(file => file.Bytes),
             ArchiveFiles = archiveFiles.Count,
@@ -761,7 +938,11 @@
                 ApplyFootprint();
                 await using var db = await DbFactory.CreateDbContextAsync();
                 var profiles = await db.ArchiveProfiles.AsNoTracking().OrderBy(p => p.Name).ToListAsync();
-                view = BuildView(profiles, CurrentExistence());
+                view = BuildView(
+                    profiles.Where(profile => profile.ManagedBy == null).ToList(),
+                    CurrentExistence(),
+                    view.ManagedLibraries.ToList(),
+                    view.NeedsJellyfinLibrary);
                 StateHasChanged();
             });
         }
@@ -853,6 +1034,9 @@
 
     private string FolderSizeText(ScanLocationEntity loc)
         => footprints.TryGetValue(loc.Id, out var fp) ? SizeText(fp.Bytes) : "0 B";
+
+    private static string FileCountText(int files)
+        => files == 1 ? "1 file" : $"{files} files";
 
     private string PageLastScanText
         => locations
@@ -1099,6 +1283,11 @@
 
     /// <summary>Build missing from the editor: the save runs first, so a
     /// just-changed folder is the one that gets filled.</summary>
+    private void BuildManagedLibrary(ManagedJellyfinLibrary managed)
+    {
+        Backfill.Start(managed.ManagedProfileId, "Jellyfin library");
+    }
+
     private async Task BuildMissingFromEditorAsync()
     {
         if (editingDestination is null) return;

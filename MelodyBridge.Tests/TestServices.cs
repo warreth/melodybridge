@@ -51,6 +51,16 @@ public static class TestServices
         services.AddSingleton(sp => new ArchiveBackfillService(
             sp.GetRequiredService<ArchiveCopyService>(),
             NullLogger<ArchiveBackfillService>.Instance));
+        services.AddSingleton(new MelodyBridge.Infrastructure.Files.HardLinkService());
+        services.AddSingleton<MelodyBridge.Core.IHardLinkService>(sp =>
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Files.HardLinkService>());
+        services.AddSingleton(sp => new MelodyBridge.Infrastructure.Services.JellyfinLibraryService(
+            sp.GetRequiredService<ArchiveProfileStore>(),
+            sp.GetRequiredService<SyncRuleProfileStore>(),
+            sp.GetRequiredService<ArchiveBackfillService>(),
+            settingsStore,
+            sp.GetRequiredService<MelodyBridge.Core.IHardLinkService>(),
+            NullLogger<MelodyBridge.Infrastructure.Services.JellyfinLibraryService>.Instance));
         services.AddSingleton(new AttentionService(dbFactory));
         services.AddScoped<MelodyBridge.Server.Services.AttentionActions>();
         services.AddScoped<MelodyBridge.Server.Services.IAttentionActions>(

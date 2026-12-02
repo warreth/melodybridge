@@ -30,6 +30,20 @@ public sealed record LibraryDestination(
     bool IsDefault,
     string Summary);
 
+/// <summary>A managed Jellyfin library: the folder, its hardlink status and
+/// its warnings. It is shown on the Library page but edited in Settings.</summary>
+public sealed record ManagedJellyfinLibrary(
+    string ManagedProfileId,
+    string ConnectionName,
+    string Path,
+    string JellyfinPath,
+    bool SameFileSystem,
+    int Files,
+    int HardLinks,
+    int Copies,
+    int Warnings,
+    bool Missing);
+
 /// <summary>A scan location that holds archive copies but is not written by
 /// the default archive or a profile, for example a playlist's own folder.</summary>
 public sealed record LibraryLooseArchive(
@@ -49,7 +63,10 @@ public sealed class LibraryViewData
 {
     public IReadOnlyList<LibraryFolder> Folders { get; init; } = [];
     public IReadOnlyList<LibraryDestination> Destinations { get; init; } = [];
+    public IReadOnlyList<ManagedJellyfinLibrary> ManagedLibraries { get; init; } = [];
     public IReadOnlyList<LibraryLooseArchive> LooseArchives { get; init; } = [];
+    /// <summary>True when a Jellyfin connection exists without a managed folder.</summary>
+    public bool NeedsJellyfinLibrary { get; init; }
 
     public int FileCount { get; init; }
     public long Bytes { get; init; }

@@ -56,6 +56,7 @@ public class MelodyBridgeDbContext : DbContext
             e.Property(p => p.Name).HasMaxLength(128);
             e.Property(p => p.RootPath).HasMaxLength(1024);
             e.Property(p => p.Format).HasMaxLength(64);
+            e.Property(p => p.ManagedBy).HasMaxLength(64);
             e.HasIndex(p => p.Priority);
         });
 
@@ -518,6 +519,13 @@ public class ArchiveProfileEntity
     /// <summary>Hardlink the primary instead of copying it when the format
     /// is auto and both paths sit on the same filesystem.</summary>
     public bool HardLink { get; set; }
+    /// <summary>Set for an archive profile owned by a media-server
+    /// connection, for example "jellyfin:&lt;profile id&gt;". The normal archive
+    /// UI hides managed profiles.</summary>
+    public string? ManagedBy { get; set; }
+    /// <summary>Include this profile even when a playlist has an explicit
+    /// archive selection. Used by the managed Jellyfin library.</summary>
+    public bool AlwaysInclude { get; set; }
     public bool Enabled { get; set; } = true;
     public int Priority { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -531,6 +539,10 @@ public class TrackArchiveCopyEntity
     public int TrackId { get; set; }
     public string ProfileId { get; set; } = string.Empty;
     public string? Path { get; set; }
+    /// <summary>True when this copy shares the primary's inode. False for a
+    /// real copy or a transcode, so the managed Jellyfin row can be honest
+    /// about extra disk usage.</summary>
+    public bool IsHardLink { get; set; }
     public long SizeBytes { get; set; }
     public string? Warning { get; set; }
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

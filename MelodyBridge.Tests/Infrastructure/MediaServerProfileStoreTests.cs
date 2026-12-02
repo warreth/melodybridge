@@ -55,6 +55,48 @@ public class MediaServerProfileStoreTests
     }
 
     [Test]
+    public async Task Save_And_Read_Back_Jellyfin_Library_Fields()
+    {
+        var profile = new MediaServerProfile
+        {
+            Name = "Jellyfin",
+            BaseUrl = "http://jellyfin:8096",
+            ApiKey = "secret",
+            Kind = "Jellyfin",
+            JellyfinLibraryPath = "/music/jellyfin",
+            JellyfinLibraryPathInServer = "/media/music/jellyfin",
+            JellyfinLibraryAllowCopies = true,
+        };
+        await _store.SaveAsync(profile);
+
+        var loaded = (await _store.GetAllAsync()).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(loaded.JellyfinLibraryPath, Is.EqualTo("/music/jellyfin"));
+            Assert.That(loaded.JellyfinLibraryPathInServer, Is.EqualTo("/media/music/jellyfin"));
+            Assert.That(loaded.JellyfinLibraryAllowCopies, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task Old_Json_Without_Jellyfin_Library_Fields_Defaults_To_Empty()
+    {
+        var settings = new SettingsStore(_factory);
+        await settings.SetAsync("media_server_profiles",
+            """[{"Id":"old","Name":"Old","BaseUrl":"http://x","ApiKey":"k","Kind":"Jellyfin"}]""");
+        var store = new MediaServerProfileStore(settings);
+
+        var loaded = (await store.GetAllAsync()).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(loaded.JellyfinLibraryPath, Is.Null);
+            Assert.That(loaded.JellyfinLibraryPathInServer, Is.Null);
+            Assert.That(loaded.JellyfinLibraryAllowCopies, Is.False);
+        });
+    }
+
+    [Test]
     public async Task Update_By_Id_Keeps_One_Row()
     {
         var profile = new MediaServerProfile { Name = "Old", BaseUrl = "http://a" };

@@ -292,6 +292,13 @@ else
             {
                 <div class="archive-empty">No archive copies for this playlist.</div>
             }
+            @if (hasManagedJellyfin)
+            {
+                <div class="hint-box">
+                    The managed Jellyfin library is maintained automatically and is not
+                    part of this selection.
+                </div>
+            }
         </div>
 
         <div class="settings-section">
@@ -510,6 +517,7 @@ else
     private string editTargetDirectory = string.Empty;
     private string editQuality = "auto";
     private List<ArchiveProfileEntity> archiveProfiles = new();
+    private bool hasManagedJellyfin;
     /// <summary>Archive destinations selected for this playlist. The set
     /// includes <see cref="PlaylistArchiveSelection.DefaultId"/> when the
     /// global default archive is selected.</summary>
@@ -697,9 +705,13 @@ else
                     ? storedDir
                     : string.Empty;
             editQuality = PlaylistStore.IsValidFormat(playlist.PreferredFormat) ? playlist.PreferredFormat : "auto";
-            archiveProfiles = (await ArchiveProfiles.GetAllAsync())
-                .Where(profile => profile.Enabled)
+            var allArchiveProfiles = await ArchiveProfiles.GetAllIncludingManagedAsync();
+            archiveProfiles = allArchiveProfiles
+                .Where(profile => profile.Enabled && profile.ManagedBy == null)
                 .ToList();
+            hasManagedJellyfin = allArchiveProfiles.Any(profile =>
+                profile.ManagedBy is not null
+                && profile.ManagedBy != ArchiveProfileStore.RetiredOwner);
             var storedSelection = PlaylistArchiveSelection.Parse(playlist.ArchiveProfileIds);
             var visibleArchiveIds = archiveProfiles.Select(profile => profile.Id).ToList();
             if (LegacyArchiveAvailable)

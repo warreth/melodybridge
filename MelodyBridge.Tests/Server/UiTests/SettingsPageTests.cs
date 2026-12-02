@@ -425,6 +425,55 @@ public class SettingsPageTests
     }
 
     [Test]
+    public void Settings_JellyfinProfile_ExplainsTheManagedLibraryAndAllowsSkipping()
+    {
+        var profiles = _ctx.Services.GetRequiredService<
+            MelodyBridge.Infrastructure.Services.MediaServerProfileStore>();
+        profiles.SaveAsync(new MelodyBridge.Infrastructure.Services.MediaServerProfile
+        {
+            Id = "jf-old",
+            Name = "Old Jellyfin",
+            Kind = "Jellyfin",
+            BaseUrl = "http://media:8096",
+            ApiKey = "key",
+        }).GetAwaiter().GetResult();
+
+        var cut = _ctx.Render<Settings>();
+        cut.FindAll("button.tab-link").First(b => b.TextContent == "Media servers").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Jellyfin needs a music library folder"),
+                "an upgraded profile gets a clear setup callout");
+            Assert.That(cut.Markup, Does.Contain("library folder needed"),
+                "the row itself names the missing folder");
+        }, TimeSpan.FromSeconds(3));
+
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Edit").Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Music library folder"));
+            Assert.That(cut.Markup, Does.Contain("managed archive"));
+            Assert.That(cut.Markup, Does.Contain("leave this empty and save now"),
+                "the folder is optional and skippable");
+            Assert.That(cut.Markup, Does.Contain("Add this folder as a Music library"),
+                "the manual Jellyfin step is documented in place");
+        }, TimeSpan.FromSeconds(3));
+
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Save profile").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.FindAll("input[placeholder='/music/jellyfin']"), Is.Empty,
+                "the editor closes after saving without the optional folder");
+        }, TimeSpan.FromSeconds(3));
+
+        var saved = profiles.GetAllAsync().GetAwaiter().GetResult()
+            .Single(profile => profile.Id == "jf-old");
+        Assert.That(saved.JellyfinLibraryPath, Is.Null);
+    }
+
+    [Test]
     public void Settings_ConnectionsTab_SignIn_StoresTheSessionToken()
     {
         var login = new TestServices.StubJellyfinLogin();

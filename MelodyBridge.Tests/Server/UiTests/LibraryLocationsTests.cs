@@ -143,13 +143,95 @@ public class LibraryLocationsTests
     }
 
     [Test]
+    public async Task ManagedJellyfinLibrary_ShowsInfoWithoutEditOrDelete()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-library-ui-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var servers = _ctx.Services.GetRequiredService<MediaServerProfileStore>();
+            await servers.SaveAsync(new MediaServerProfile
+            {
+                Id = "jf-ui",
+                Name = "Living room",
+                Kind = "Jellyfin",
+                BaseUrl = "http://jellyfin:8096",
+                ApiKey = "key",
+                JellyfinLibraryPath = root,
+            });
+            var archives = _ctx.Services.GetRequiredService<ArchiveProfileStore>();
+            var managed = await archives.SaveManagedAsync(new ArchiveProfileEntity
+            {
+                Id = "jellyfin:jf-ui",
+                Name = "Jellyfin library",
+                RootPath = root,
+                Format = "auto",
+                Layout = ArchiveProfileLayouts.Album,
+                HardLink = true,
+                ManagedBy = "jellyfin:jf-ui",
+                AlwaysInclude = true,
+                Enabled = true,
+            });
+            await using (var db = _factory.CreateDbContext())
+            {
+                db.Tracks.Add(new TrackEntity
+                {
+                    Id = 9001,
+                    MelodyId = "managed-ui",
+                    Title = "Song",
+                    CurrentPath = Path.Combine(root, "Artist", "Album", "song.mp3"),
+                    DownloadStatus = "downloaded",
+                });
+                db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+                {
+                    TrackId = 9001,
+                    ProfileId = managed.Id,
+                    Path = Path.Combine(root, "Artist", "Album", "song.mp3"),
+                    IsHardLink = true,
+                    SizeBytes = 1024,
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var cut = _ctx.Render<Library>();
+
+            cut.WaitForAssertion(() =>
+            {
+                Assert.That(cut.Markup, Does.Contain("Jellyfin libraries"));
+                var row = cut.FindAll("li").Single(li =>
+                    li.TextContent.Contains("Jellyfin library for Living room"));
+                Assert.Multiple(() =>
+                {
+                    Assert.That(row.TextContent, Does.Contain("managed"));
+                    Assert.That(row.TextContent, Does.Contain("Artist/Album"));
+                    Assert.That(row.TextContent, Does.Contain("hardlinked"));
+                    Assert.That(row.QuerySelectorAll("button")
+                        .Any(button => button.TextContent.Contains("Edit")), Is.False,
+                        "a managed Jellyfin library is not editable here");
+                    Assert.That(row.QuerySelectorAll("button")
+                        .Any(button => button.TextContent.Contains("Delete")), Is.False,
+                        "a managed Jellyfin library has no delete action here");
+                });
+            }, TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
     public async Task ArchiveProfiles_SaveAndDeleteOnTheLibraryPage()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"mb-archive-{Guid.NewGuid():N}");
         var cut = _ctx.Render<Library>();
 
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Archive copies")), TimeSpan.FromSeconds(3));
+        {
+            Assert.That(cut.Markup, Does.Contain("Archive copies"));
+            Assert.That(cut.Markup, Does.Contain("Default archive"),
+                "wait for the async library load before clicking, or the button handler is stale");
+        }, TimeSpan.FromSeconds(3));
         cut.FindAll("button").First(b => b.TextContent.Contains("Add destination")).Click();
 
         cut.WaitForAssertion(() =>
