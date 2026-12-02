@@ -124,6 +124,25 @@ public static class TaglibHelper
     }
 
     /// <summary>
+    /// The first embedded picture's bytes, or null when the file has none
+    /// or cannot be read. Archive transcodes use this to carry the primary's
+    /// art into the copy without a second network fetch.
+    /// </summary>
+    public static byte[]? ReadFirstPicture(string filePath)
+    {
+        try
+        {
+            using var file = TagLib.File.Create(filePath);
+            var pictures = file.Tag.Pictures;
+            return pictures.Length > 0 ? pictures[0].Data.Data : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// True when the file already carries a real title tag (not a filename
     /// stub), so the caller can decide whether to overwrite it.
     /// </summary>

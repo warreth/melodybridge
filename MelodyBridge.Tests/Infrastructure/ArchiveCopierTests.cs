@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MelodyBridge.Infrastructure.Audio;
 using MelodyBridge.Infrastructure.Tagging;
 
@@ -66,6 +67,45 @@ public class ArchiveCopierTests
     private static bool MediaToolsAvailable()
         => ArchiveCopier.FindFfmpeg() is not null
             && SpectrumAnalyzer.FindFfprobe() is not null;
+
+    private static byte[] TinyPng() => Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+
+    /// <summary>
+    /// A real FLAC with a real embedded picture, the state a downloaded
+    /// primary reaches the archive copier in. ffmpeg makes the FLAC from
+    /// the WAV fixture and TagLib writes the picture into it.
+    /// </summary>
+    private string MakeFlacWithCover()
+    {
+        var wav = MakeSilentWav();
+        var flac = Path.Combine(_dir, $"covered-{Guid.NewGuid():N}.flac");
+        var ffmpeg = ArchiveCopier.FindFfmpeg()!;
+        var info = new ProcessStartInfo
+        {
+            FileName = ffmpeg,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        info.ArgumentList.Add("-nostdin");
+        info.ArgumentList.Add("-y");
+        info.ArgumentList.Add("-i");
+        info.ArgumentList.Add(wav);
+        info.ArgumentList.Add("-c:a");
+        info.ArgumentList.Add("flac");
+        info.ArgumentList.Add(flac);
+        using var process = Process.Start(info)!;
+        Assert.That(process.WaitForExit(30000), Is.True, "ffmpeg did not finish");
+        Assert.That(process.ExitCode, Is.Zero, process.StandardError.ReadToEnd());
+        Assert.That(File.Exists(flac), Is.True);
+
+        TaglibHelper.WriteTags(flac, title: "Covered", artist: "Artist", album: "Album",
+            coverArt: TinyPng());
+        Assert.That(TaglibHelper.HasPictures(flac), Is.True,
+            "the test fixture must carry the cover for the assertion to mean anything");
+        return flac;
+    }
 
     [Test]
     public void Mp3Bitrate_IsPassedToFfmpeg()
@@ -168,6 +208,8 @@ public class ArchiveCopierTests
             "the melodyId handover rewrites the standard tags too");
         Assert.That(TaglibHelper.ReadMelodyId(result.ArchivePath), Is.EqualTo("mel-opus-1"),
             "the archive copy joins reconciliation on MELODY_ID");
+        Assert.That(tags.Tag.Pictures, Is.Empty,
+            "a source without art stays without art");
 
         var integrity = FileIntegrity.Check(result.ArchivePath, TimeSpan.FromSeconds(2));
         Assert.That(integrity.Ok, Is.True,
@@ -225,6 +267,44 @@ public class ArchiveCopierTests
             Math.Abs((archiveDuration!.Value - primaryDuration!.Value).TotalSeconds),
             Is.LessThan(2.0),
             "the archive mirrors the primary's own length, not the playlist expectation");
+    }
+
+    [TestCase("opus")]
+    [TestCase("mp3")]
+    [TestCase("flac")]
+    [TestCase("aac")]
+    public void Transcode_KeepsThePrimaryCover(string format)
+    {
+        if (!MediaToolsAvailable()) Assert.Ignore("ffmpeg and ffprobe are required");
+
+        var primary = MakeFlacWithCover();
+        var result = ArchiveCopier.Copy(primary, FreshArchiveDir(), format,
+            melodyId: "mel-cover-1", title: "Covered", artist: "Artist",
+            album: "Album", trackNumber: 1,
+            expectedDuration: TimeSpan.FromSeconds(2));
+
+        Assert.That(result.Ok, Is.True, result.Reason);
+        using var archive = TagLib.File.Create(result.ArchivePath);
+        Assert.Multiple(() =>
+        {
+            Assert.That(archive.Tag.Pictures, Has.Length.EqualTo(1),
+                "the transcode must carry the primary's embedded cover");
+            Assert.That(archive.Tag.Pictures[0].Data.Data, Is.EqualTo(TinyPng()),
+                "the picture bytes are the primary's, not a placeholder");
+        });
+    }
+
+    [Test]
+    public void AutoCopy_KeepsThePrimaryCover()
+    {
+        var primary = MakeFlacWithCover();
+        var result = ArchiveCopier.Copy(primary, FreshArchiveDir(), "auto",
+            melodyId: null, title: null, artist: null, album: null, trackNumber: null);
+
+        Assert.That(result.Ok, Is.True, result.Reason);
+        using var archive = TagLib.File.Create(result.ArchivePath);
+        Assert.That(archive.Tag.Pictures, Has.Length.EqualTo(1),
+            "a plain copy already carries the picture; the cover pass must not remove it");
     }
 
     [Test]

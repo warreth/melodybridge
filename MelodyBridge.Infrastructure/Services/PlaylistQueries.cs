@@ -590,20 +590,38 @@ internal sealed class PlaylistQueries
     /// row's CoverUrl, the lyrics (resolved from LRCLIB and stored when the
     /// row has none), the release credit and the album name. Only missing
     /// fields are written, so art and lyrics a plugin embedded are never
-    /// overwritten. One unreadable or vanished file counts as failed and never
-    /// stops the run. Returns (updated, skipped, failed).
+    /// overwritten. Archive copies get the primary's cover when they have
+    /// none, which repairs files written before ArchiveCopier kept the art.
+    /// One unreadable or vanished file counts as failed and never stops the
+    /// run. Returns (updated, skipped, failed).
     /// </summary>
     public async Task<(int updated, int skipped, int failed)> RetagLibraryAsync(CancellationToken ct = default)
     {
         List<TrackEntity> rows;
+        Dictionary<int, List<string>> archivePaths;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             rows = await db.Tracks.AsNoTracking()
                 .Where(t => t.DownloadStatus == "downloaded"
                     && t.CurrentPath != null
                     && (t.CoverUrl != null || t.Album != null || t.AlbumArtist != null
-                        || (t.Lyrics == null && t.Title != null)))
+                        || (t.Lyrics == null && t.Title != null)
+                        || t.ArchivePath != null
+                        || db.TrackArchiveCopies.Any(copy =>
+                            copy.TrackId == t.Id && copy.Path != null)))
                 .ToListAsync(ct);
+
+            var selectedIds = rows.Select(row => row.Id).ToHashSet();
+            var copies = await db.TrackArchiveCopies.AsNoTracking()
+                .Where(copy => copy.Path != null && copy.Path != "")
+                .Select(copy => new { copy.TrackId, copy.Path })
+                .ToListAsync(ct);
+            archivePaths = copies
+                .Where(copy => selectedIds.Contains(copy.TrackId))
+                .GroupBy(copy => copy.TrackId)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.Select(copy => copy.Path!).ToList());
         }
 
         var updated = 0;
@@ -624,7 +642,13 @@ internal sealed class PlaylistQueries
                         return;
                     }
 
-                    if (await RetagRowAsync(row, token))
+                    var archives = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(row.ArchivePath))
+                        archives.Add(row.ArchivePath);
+                    if (archivePaths.TryGetValue(row.Id, out var extra))
+                        archives.AddRange(extra);
+
+                    if (await RetagRowAsync(row, archives, token))
                         Interlocked.Increment(ref updated);
                     else
                         Interlocked.Increment(ref skipped);
@@ -650,7 +674,8 @@ internal sealed class PlaylistQueries
     /// One row's re-tag: what the file is missing decides what is fetched.
     /// Returns true when the file changed.
     /// </summary>
-    private async Task<bool> RetagRowAsync(TrackEntity row, CancellationToken ct)
+    private async Task<bool> RetagRowAsync(
+        TrackEntity row, IReadOnlyList<string> archivePaths, CancellationToken ct)
     {
         var path = row.CurrentPath!;
         var (needsAlbum, needsAlbumArtist, needsLyrics, needsCover) = PlaylistRules.MissingTags(path);
@@ -675,15 +700,53 @@ internal sealed class PlaylistQueries
         var changeAlbumArtist = needsAlbumArtist && !string.IsNullOrWhiteSpace(row.AlbumArtist);
         var changeLyrics = needsLyrics && !string.IsNullOrWhiteSpace(lyrics);
         var changeCover = needsCover && cover is { Length: > 0 };
-        if (!changeAlbum && !changeAlbumArtist && !changeLyrics && !changeCover)
+        var changed = changeAlbum || changeAlbumArtist || changeLyrics || changeCover;
+        if (changed)
+        {
+            Tagging.TaglibHelper.WriteTags(path,
+                album: changeAlbum ? row.Album : null,
+                albumArtist: changeAlbumArtist ? row.AlbumArtist : null,
+                coverArt: changeCover ? cover : null,
+                lyrics: changeLyrics ? lyrics : null);
+        }
+
+        // Archive copies are what a media server like Jellyfin reads. They
+        // predate the cover handover in ArchiveCopier, so an existing install
+        // needs this pass to become self-contained too.
+        var archiveChanged = BackfillArchiveCovers(row, archivePaths, ct);
+        return changed || archiveChanged;
+    }
+
+    /// <summary>
+    /// Copies the primary's first embedded picture into every archive copy
+    /// that has none. A hardlink or an auto copy already carries it and is
+    /// skipped. Returns true when at least one archive file changed.
+    /// </summary>
+    private static bool BackfillArchiveCovers(
+        TrackEntity row, IReadOnlyList<string> archivePaths, CancellationToken ct)
+    {
+        if (archivePaths.Count == 0 || string.IsNullOrWhiteSpace(row.CurrentPath))
             return false;
 
-        Tagging.TaglibHelper.WriteTags(path,
-            album: changeAlbum ? row.Album : null,
-            albumArtist: changeAlbumArtist ? row.AlbumArtist : null,
-            coverArt: changeCover ? cover : null,
-            lyrics: changeLyrics ? lyrics : null);
-        return true;
+        var cover = Tagging.TaglibHelper.ReadFirstPicture(row.CurrentPath);
+        if (cover is not { Length: > 0 })
+            return false;
+
+        var changed = false;
+        foreach (var path in archivePaths.Distinct(StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(path)
+                || PlaylistRules.PathEquals(path, row.CurrentPath)
+                || !File.Exists(path)
+                || Tagging.TaglibHelper.HasPictures(path))
+                continue;
+
+            Tagging.TaglibHelper.WriteTags(path, coverArt: cover);
+            if (Tagging.TaglibHelper.HasPictures(path))
+                changed = true;
+        }
+        return changed;
     }
 
     /// <summary>Persists a resolved lyrics text on the row, without a shared context.</summary>

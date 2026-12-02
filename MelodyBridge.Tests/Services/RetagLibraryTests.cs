@@ -89,7 +89,7 @@ public class RetagLibraryTests
     /// <summary>A real, taggable mp3 on disk plus the matching row.</summary>
     private async Task<TrackEntity> SeedDownloadedTrackAsync(
         string? coverUrl = null, string? album = null, string? albumArtist = null,
-        string? knownLyrics = null, bool fileExists = true)
+        string? knownLyrics = null, bool fileExists = true, string? archivePath = null)
     {
         var path = Path.Combine(_root, $"track-{Guid.NewGuid():N}.mp3");
         if (fileExists)
@@ -113,6 +113,7 @@ public class RetagLibraryTests
             Position = 0,
             DownloadStatus = "downloaded",
             CurrentPath = path,
+            ArchivePath = archivePath,
         };
         db.Tracks.Add(row);
         await db.SaveChangesAsync();
@@ -230,6 +231,73 @@ public class RetagLibraryTests
             var file = TagLib.File.Create(row.CurrentPath!);
             Assert.That(file.Tag.Pictures, Is.Empty, "a dead cover URL embeds nothing");
             Assert.That(file.Tag.Lyrics, Does.Contain("words"));
+        });
+    }
+
+    [Test]
+    public async Task Retag_FillsMissingCoverOnLegacyArchive()
+    {
+        var archive = Path.Combine(_root, "legacy-archive.mp3");
+        File.WriteAllBytes(archive, TestAudio.MinimalMp3());
+        var row = await SeedDownloadedTrackAsync(
+            coverUrl: "https://cdn.example/cover.jpg",
+            album: "Homework", albumArtist: "Daft Punk",
+            archivePath: archive);
+        // The primary is already complete: the archive pass must use its
+        // embedded picture without asking the network again.
+        MelodyBridge.Infrastructure.Tagging.TaglibHelper.WriteTags(
+            row.CurrentPath!, album: "Homework", albumArtist: "Daft Punk",
+            coverArt: TinyPng());
+        var store = NewStore(handler: null);
+
+        var first = await store.RetagLibraryAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.EqualTo((1, 0, 0)));
+            using var file = TagLib.File.Create(archive);
+            Assert.That(file.Tag.Pictures, Has.Length.EqualTo(1));
+            Assert.That(file.Tag.Pictures[0].Data.Data, Is.EqualTo(TinyPng()));
+        });
+
+        var second = await store.RetagLibraryAsync();
+        Assert.That(second, Is.EqualTo((0, 1, 0)),
+            "a second pass sees the archive cover and leaves the file alone");
+    }
+
+    [Test]
+    public async Task Retag_FillsMissingCoverOnNamedArchiveCopy()
+    {
+        var archive = Path.Combine(_root, "named-archive.mp3");
+        File.WriteAllBytes(archive, TestAudio.MinimalMp3());
+        var row = await SeedDownloadedTrackAsync(
+            coverUrl: "https://cdn.example/cover.jpg",
+            album: "Homework", albumArtist: "Daft Punk");
+        MelodyBridge.Infrastructure.Tagging.TaglibHelper.WriteTags(
+            row.CurrentPath!, album: "Homework", albumArtist: "Daft Punk",
+            coverArt: TinyPng());
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+            {
+                TrackId = row.Id,
+                ProfileId = "jellyfin",
+                Path = archive,
+                SizeBytes = new FileInfo(archive).Length,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+        var store = NewStore(handler: null);
+
+        var (updated, skipped, failed) = await store.RetagLibraryAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((updated, skipped, failed), Is.EqualTo((1, 0, 0)));
+            using var file = TagLib.File.Create(archive);
+            Assert.That(file.Tag.Pictures, Has.Length.EqualTo(1));
+            Assert.That(file.Tag.Pictures[0].Data.Data, Is.EqualTo(TinyPng()));
         });
     }
 }

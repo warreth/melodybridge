@@ -274,6 +274,17 @@ public static class ArchiveCopier
                     TaglibHelper.WriteMelodyId(tempPath, melodyId);
                 }
 
+                // ffmpeg -vn deliberately drops the attached picture, so a
+                // transcode would otherwise lose the cover. TagLib writes it
+                // into the target container after the fact, which keeps the
+                // audio bytes and every other metadata field untouched.
+                if (!TaglibHelper.HasPictures(tempPath))
+                {
+                    var cover = TaglibHelper.ReadFirstPicture(primaryPath);
+                    if (cover is { Length: > 0 })
+                        TaglibHelper.WriteTags(tempPath, coverArt: cover);
+                }
+
                 File.Move(tempPath, targetPath, overwrite: true);
                 return new(true, targetPath, unverified, Unverified: unverified is not null);
             }
