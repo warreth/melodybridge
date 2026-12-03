@@ -50,6 +50,11 @@ public class ReleasePipelineLiveTests
 
     private const string JobName = "Release E2E";
 
+    /// <summary>A real 30-second song can be smaller than 100 KB on a
+    /// low-bitrate source. This still rejects stubs; duration and integrity
+    /// checks carry the real quality guarantee.</summary>
+    private const long MinimumAudioBytes = 32 * 1024;
+
     private string _root = null!;
     private string _musicDir = null!;
     private string _archiveDir = null!;
@@ -155,7 +160,8 @@ public class ReleasePipelineLiveTests
             Assert.That(track.CurrentPath, Is.Not.Null.And.Not.Empty, "the file is recorded");
             Assert.That(File.Exists(track.CurrentPath!), Is.True,
                 $"the downloaded file must exist: {track.CurrentPath}");
-            Assert.That(new FileInfo(track.CurrentPath!).Length, Is.GreaterThan(100 * 1024),
+            Assert.That(new FileInfo(track.CurrentPath!).Length,
+                Is.GreaterThan(MinimumAudioBytes),
                 "a real audio file, not a stub");
             Assert.That(LossyExtensions,
                 Does.Contain(Path.GetExtension(track.CurrentPath!).ToLowerInvariant()),
@@ -176,7 +182,7 @@ public class ReleasePipelineLiveTests
         foreach (var track in rows)
         {
             Assert.That(track.DurationMs, Is.GreaterThan(30_000), "a real song, not a snippet");
-            Assert.That(track.FileSizeBytes, Is.GreaterThan(100 * 1024));
+            Assert.That(track.FileSizeBytes, Is.GreaterThan(MinimumAudioBytes));
             Assert.That(track.SampleRateHz, Is.GreaterThanOrEqualTo(44_100));
             Assert.That(track.Bitrate, Is.Null.Or.LessThanOrEqualTo(320),
                 "the preset's 320 kbps ceiling holds on the real file");
