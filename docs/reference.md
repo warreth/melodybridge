@@ -65,8 +65,9 @@ out of library scans, so remove it yourself when you no longer need it.
 Changing the source rebuilds the folder and removes each old managed link once
 its replacement exists; a file that is the last link, and any real copy, is
 kept so no music can be lost. The primary file and the chosen archive are never
-deleted. The **Default archive** here is the global destination; a playlist's
-own archive folder override is a separate setting.
+deleted. **Default archive** is the global destination; a playlist's own archive
+folder override is separate. Tracks without a default archive copy are skipped
+with a warning, so enable the default archive for their playlists.
 
 ### Publish profiles
 

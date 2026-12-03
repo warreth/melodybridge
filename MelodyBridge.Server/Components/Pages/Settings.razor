@@ -657,6 +657,16 @@ else if (activeTab == "media-servers")
                                 Jellyfin gets the same files as this source. MelodyBridge
                                 only adds the Artist/Album/Track folder names.
                             </small>
+                            @if (string.Equals(editingProfile.JellyfinLibrarySource,
+                                SyncSourceVariants.DefaultArchive,
+                                StringComparison.OrdinalIgnoreCase))
+                            {
+                                <small class="text-warn">
+                                    Tracks without a default archive copy are skipped with a
+                                    warning. Enable the default archive for their playlists,
+                                    or choose an archive destination that already holds them.
+                                </small>
+                            }
                         </label>
                         <details class="hint-box">
                             <summary>Jellyfin sees this folder under another path?</summary>

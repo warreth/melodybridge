@@ -253,7 +253,9 @@ public class JellyfinLibraryServiceTests
     [Test]
     public async Task Check_DefaultArchiveSource_IsReported()
     {
-        await _settings.SetAsync("archive_path", Path.Combine(_root, "archive-opus"));
+        var archiveRoot = Path.Combine(_root, "archive-opus");
+        Directory.CreateDirectory(archiveRoot);
+        await _settings.SetAsync("archive_path", archiveRoot);
         await _settings.SetAsync("archive_format", "opus:128");
         var profile = Profile();
         profile.JellyfinLibrarySource = SyncSourceVariants.DefaultArchive;
@@ -284,12 +286,70 @@ public class JellyfinLibraryServiceTests
     }
 
     [Test]
+    public async Task Check_MissingDefaultSourceFolder_IsRejected()
+    {
+        await _settings.SetAsync("archive_path", Path.Combine(_root, "missing-archive"));
+        var profile = Profile();
+        profile.JellyfinLibrarySource = SyncSourceVariants.DefaultArchive;
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("does not exist"));
+        });
+    }
+
+    [Test]
+    public async Task Check_SourceOverlap_IsRejected()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "jellyfin", "source"));
+        var equal = await _archiveProfiles.SaveAsync(new ArchiveProfileEntity
+        {
+            Name = "Equal",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Enabled = true,
+        });
+        var containing = await _archiveProfiles.SaveAsync(new ArchiveProfileEntity
+        {
+            Name = "Containing",
+            RootPath = _root,
+            Format = "auto",
+            Enabled = true,
+        });
+        var inside = await _archiveProfiles.SaveAsync(new ArchiveProfileEntity
+        {
+            Name = "Inside",
+            RootPath = Path.Combine(_root, "jellyfin", "source"),
+            Format = "auto",
+            Enabled = true,
+        });
+        foreach (var source in new[] { equal, containing, inside })
+        {
+            var profile = Profile();
+            profile.JellyfinLibrarySource = source.Id;
+
+            var check = await _service.CheckAsync(profile);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(check.Ok, Is.False, source.Name);
+                Assert.That(check.Error, Does.Contain("outside the selected source"));
+            });
+        }
+    }
+
+    [Test]
     public async Task Apply_UsesTheSelectedArchiveSource()
     {
+        var archiveRoot = Path.Combine(_root, "archive-opus");
+        Directory.CreateDirectory(archiveRoot);
         var archive = await _archiveProfiles.SaveAsync(new ArchiveProfileEntity
         {
             Name = "Opus",
-            RootPath = Path.Combine(_root, "archive-opus"),
+            RootPath = archiveRoot,
             Format = "opus:128",
             Enabled = true,
         });

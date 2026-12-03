@@ -809,10 +809,15 @@ public class ArchiveProfileTests
     }
 
     [Test]
-    public async Task ManagedJellyfinLibrary_SameExtensionSourceChange_UpdatesTheSource()
+    public async Task ManagedJellyfinLibrary_SameExtensionSourceChange_RebuildsTheBytes()
     {
         await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
-        var auto = await AddProfileAsync("Auto", "archive-auto");
+        var mp3 = await AddProfileAsync("MP3", "archive-mp3", "mp3:128");
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
         var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
         {
             Id = "jellyfin:p1",
@@ -830,8 +835,14 @@ public class ArchiveProfileTests
             var track = await db.Tracks.SingleAsync(t => t.Id == 1);
             await _copies.ArchiveExtraCopiesAsync(track, db);
         }
+        string sourcePath;
+        await using (var db = _factory.CreateDbContext())
+        {
+            sourcePath = (await db.TrackArchiveCopies.AsNoTracking()
+                .SingleAsync(row => row.ProfileId == mp3.Id)).Path!;
+        }
 
-        managed.SourceProfileId = auto.Id;
+        managed.SourceProfileId = mp3.Id;
         await _profiles.SaveManagedAsync(managed);
         await using (var db = _factory.CreateDbContext())
         {
@@ -843,11 +854,16 @@ public class ArchiveProfileTests
         {
             var copy = await db.TrackArchiveCopies.AsNoTracking()
                 .SingleAsync(row => row.ProfileId == managed.Id);
+            var managedBytes = File.ReadAllBytes(copy.Path!);
+            var sourceBytes = File.ReadAllBytes(sourcePath);
             Assert.Multiple(() =>
             {
-                Assert.That(copy.SourceProfileId, Is.EqualTo(auto.Id),
+                Assert.That(copy.SourceProfileId, Is.EqualTo(mp3.Id),
                     "the same target path is rebuilt for the new source identity");
-                Assert.That(File.Exists(copy.Path), Is.True);
+                Assert.That(managedBytes, Is.EqualTo(sourceBytes),
+                    "the managed file contains the selected source's bytes");
+                Assert.That(sourceBytes, Is.Not.EqualTo(File.ReadAllBytes(_primary)),
+                    "the source is a different MP3 bitrate, not a byte copy of the primary");
             });
         }
     }

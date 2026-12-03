@@ -224,6 +224,11 @@ public sealed class JellyfinLibraryService
                 return new SourceChoice(null, null, "Default archive",
                     "The default archive is not set up. Choose another source or create it on the Library page.");
             }
+            if (!Directory.Exists(path))
+            {
+                return new SourceChoice(null, null, "Default archive",
+                    "The default archive folder does not exist. Create it or choose another source.");
+            }
             var format = await _settings.GetAsync("archive_format", "auto", ct);
             return new SourceChoice(SyncSourceVariants.DefaultArchive, path,
                 $"Default archive ({SourceFormat(format)})", null);
@@ -240,6 +245,11 @@ public sealed class JellyfinLibraryService
         {
             return new SourceChoice(null, null, archive.Name,
                 "The selected archive destination is switched off. Switch it on or choose another source.");
+        }
+        if (!Directory.Exists(archive.RootPath))
+        {
+            return new SourceChoice(null, null, archive.Name,
+                "The selected archive folder does not exist. Create it or choose another source.");
         }
         return new SourceChoice(archive.Id, archive.RootPath,
             $"{archive.Name} ({SourceFormat(archive.Format)})", null);

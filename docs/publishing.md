@@ -150,7 +150,8 @@ order. **Files for Jellyfin** chooses the source: primary downloads, the
 default archive, or a named archive destination. Choose your Opus archive and
 Jellyfin gets the same Opus files, hardlinked, so the library uses no extra
 disk space and your playlist folders stay exactly as they are for the M3U file
-and your MP3 player.
+and your MP3 player. The default archive must be enabled for the playlists you
+want in Jellyfin; a track without a default copy is skipped with a warning.
 
 Add that folder as a Music library in Jellyfin: **Dashboard, Libraries, Add
 media library, Music**. If you already have a Music library, point it at this

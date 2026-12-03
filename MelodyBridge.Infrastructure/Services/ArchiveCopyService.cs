@@ -250,18 +250,20 @@ public sealed class ArchiveCopyService
             // second row that the unique index would reject.
             var row = await EnsureRowAsync(db, existingRows, track, profile, ct);
             var previousPath = row.Path;
+            var sourceId = NormalizeSourceId(profile.SourceProfileId);
+            var sourceChanged = !string.Equals(
+                row.SourceProfileId, sourceId, StringComparison.Ordinal);
 
             if (row.Path is { Length: > 0 } current
                 && PlaylistRules.PathEquals(current, preferred)
-                && string.Equals(row.SourceProfileId, NormalizeSourceId(profile.SourceProfileId),
-                    StringComparison.Ordinal)
+                && !sourceChanged
                 && string.IsNullOrEmpty(row.Warning)
                 && File.Exists(current)
                 && new FileInfo(current).Length > 0)
             {
                 row.SizeBytes = new FileInfo(current).Length;
                 row.IsHardLink = HardLinks.SameFile(sourcePath, current);
-                row.SourceProfileId = NormalizeSourceId(profile.SourceProfileId);
+                row.SourceProfileId = sourceId;
                 row.Warning = null;
                 row.UpdatedAt = DateTime.UtcNow;
                 ClearWarning(track, profile.Name);
@@ -289,7 +291,8 @@ public sealed class ArchiveCopyService
                     // bytes again, but check it first: a row with a
                     // warning is not adopted, and an unverified file
                     // stays unverified on the adopting row too.
-                    if (string.IsNullOrEmpty(row.Warning) && File.Exists(target))
+                    if (string.IsNullOrEmpty(row.Warning) && File.Exists(target)
+                        && !sourceChanged)
                     {
                         var existingId = TaglibHelper.ReadMelodyId(target);
                         if (!string.IsNullOrEmpty(existingId)
