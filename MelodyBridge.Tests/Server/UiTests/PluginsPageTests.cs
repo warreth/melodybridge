@@ -193,6 +193,47 @@ public class PluginsPageTests
     }
 
     [Test]
+    public void EndpointManifest_RefreshButton_ReportsTheResult()
+    {
+        var catalog = new RecordingEndpointCatalog();
+        _ctx.Services.AddSingleton<IEndpointCatalog>(catalog);
+        var cut = _ctx.Render<Plugins>();
+        OpenTools(cut);
+
+        cut.WaitForAssertion(() =>
+        {
+            var strip = cut.FindAll(".dependency-strip")
+                .Single(section => section.TextContent.Contains("Community endpoints"));
+            Assert.That(strip.TextContent, Does.Contain("built-in defaults"));
+            strip.QuerySelector("button")!.Click();
+        }, TimeSpan.FromSeconds(3));
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(catalog.Refreshes, Is.EqualTo(1));
+            Assert.That(cut.Markup, Does.Contain("Endpoint manifest updated."));
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    private sealed class RecordingEndpointCatalog : IEndpointCatalog
+    {
+        public int Refreshes { get; private set; }
+
+        public Task<string> ResolveAsync(
+            string pluginId, string key, string fallback, CancellationToken ct = default)
+            => Task.FromResult(fallback);
+
+        public EndpointManifestStatus Status => new(
+            EndpointManifestSource.Bundled, null, null, null, 0);
+
+        public Task<EndpointRefreshResult> RefreshAsync(CancellationToken ct = default)
+        {
+            Refreshes++;
+            return Task.FromResult(new EndpointRefreshResult(true, null));
+        }
+    }
+
+    [Test]
     public void Plugins_SearchAndLoginFilter_NarrowTheList()
     {
         var cut = _ctx.Render<Plugins>();
