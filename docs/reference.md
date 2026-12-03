@@ -48,17 +48,23 @@ own.
 
 A Jellyfin connection can also own a **music library folder**. MelodyBridge
 keeps a managed archive there in `Artist/Album/Track` order and hardlinks the
-files, so Jellyfin gets one folder and one cover per album. Hardlinks share the
-bytes of the download, so the library adds no disk space, and your playlist
-folders stay as they are. The field is optional when you save: skip it and the
-connection works with a warning until you add one. When Jellyfin mounts the
-folder at a different path, fill in **Jellyfin path**; the app adds the remap to
-that connection's publish profiles. A folder on another disk cannot hold
+files, so Jellyfin gets one folder and one cover per album. **Files for
+Jellyfin** chooses what those links point at: the primary downloads, the
+default archive, or one named archive destination. Pick your Opus archive to
+keep Jellyfin on Opus without a second copy. Hardlinks share the source bytes,
+so the library adds no disk space, and your playlist folders stay as they are.
+The field is optional when you save: skip it and the connection works with a
+warning until you add one. When Jellyfin mounts the folder at a different path,
+fill in **Jellyfin path**; the app adds the remap to that connection's publish
+profiles. A folder on another disk than the chosen source cannot hold
 hardlinks, so the save is blocked until you tick **Allow copies**, which writes
 real copies and uses space. After saving, add the folder as a Music library in
 Jellyfin: Dashboard, Libraries, Add media library, Music. Clearing the folder
 stops the managed library and leaves its files on disk; the old folder stays
 out of library scans, so remove it yourself when you no longer need it.
+Changing the source rebuilds the folder and removes each old managed link once
+its replacement exists; the primary file and the chosen archive are never
+deleted.
 
 ### Publish profiles
 

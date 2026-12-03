@@ -477,12 +477,24 @@ public class SettingsPageTests
     public void Settings_SavingAJellyfinFolder_AppliesTheManagedLibrary()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"mb-settings-library-{Guid.NewGuid():N}");
+        var archiveFolder = Path.Combine(Path.GetTempPath(), $"mb-settings-archive-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(archiveFolder);
         try
         {
             var profiles = _ctx.Services.GetRequiredService<
                 MelodyBridge.Infrastructure.Services.MediaServerProfileStore>();
+            var archives = _ctx.Services.GetRequiredService<
+                MelodyBridge.Infrastructure.Services.ArchiveProfileStore>();
             _ctx.Services.GetRequiredService<MelodyBridge.Infrastructure.Services.SettingsStore>()
                 .SetAsync("music_path", Path.GetTempPath()).GetAwaiter().GetResult();
+            var archive = archives.SaveAsync(new MelodyBridge.Infrastructure.Data.ArchiveProfileEntity
+            {
+                Name = "Opus archive",
+                RootPath = archiveFolder,
+                Format = "opus:128",
+                Layout = MelodyBridge.Infrastructure.Services.ArchiveProfileLayouts.Playlist,
+                Enabled = true,
+            }).GetAwaiter().GetResult();
             profiles.SaveAsync(new MelodyBridge.Infrastructure.Services.MediaServerProfile
             {
                 Id = "jf-save",
@@ -491,6 +503,7 @@ public class SettingsPageTests
                 BaseUrl = "http://media:8096",
                 ApiKey = "key",
                 JellyfinLibraryPath = folder,
+                JellyfinLibrarySource = archive.Id,
             }).GetAwaiter().GetResult();
 
             var cut = _ctx.Render<Settings>();
@@ -500,23 +513,31 @@ public class SettingsPageTests
                 TimeSpan.FromSeconds(3));
             cut.FindAll("button").First(b => b.TextContent.Trim() == "Edit").Click();
             cut.WaitForAssertion(() =>
-                Assert.That(cut.Markup, Does.Contain("Music library folder")),
-                TimeSpan.FromSeconds(3));
+            {
+                Assert.That(cut.Markup, Does.Contain("Music library folder"));
+                Assert.That(cut.Markup, Does.Contain("Opus archive"));
+            }, TimeSpan.FromSeconds(3));
             cut.FindAll("button").First(b => b.TextContent.Trim() == "Save profile").Click();
 
-            var archives = _ctx.Services.GetRequiredService<
-                MelodyBridge.Infrastructure.Services.ArchiveProfileStore>();
             cut.WaitForAssertion(() =>
             {
-                var managed = archives.GetAllIncludingManagedAsync().GetAwaiter().GetResult();
+                var managed = archives.GetAllIncludingManagedAsync().GetAwaiter().GetResult()
+                    .Where(profile => profile.ManagedBy is not null)
+                    .ToList();
                 Assert.That(managed, Has.Count.EqualTo(1),
                     "saving the connection applies the managed library");
-                Assert.That(managed[0].ManagedBy, Is.EqualTo("jellyfin:jf-save"));
+                Assert.Multiple(() =>
+                {
+                    Assert.That(managed[0].ManagedBy, Is.EqualTo("jellyfin:jf-save"));
+                    Assert.That(managed[0].SourceProfileId, Is.EqualTo(archive.Id),
+                        "the chosen archive is stored on the managed profile");
+                });
             }, TimeSpan.FromSeconds(5));
         }
         finally
         {
             try { Directory.Delete(folder, recursive: true); } catch { /* best effort */ }
+            try { Directory.Delete(archiveFolder, recursive: true); } catch { /* best effort */ }
         }
     }
 

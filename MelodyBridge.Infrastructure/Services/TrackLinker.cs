@@ -573,8 +573,11 @@ public sealed class TrackLinker
     private async Task LinkArchiveAsync(
         TrackEntity track, DedupMatch candidate, MelodyBridgeDbContext db, CancellationToken ct)
     {
-        if (_archiveCopies is not null)
-            await _archiveCopies.ArchiveExtraCopiesAsync(track, db, ct: ct);
+        async Task FinishAsync()
+        {
+            if (_archiveCopies is not null)
+                await _archiveCopies.ArchiveExtraCopiesAsync(track, db, ct: ct);
+        }
 
         var archiveTarget = await ResolveArchiveTargetAsync(track.PlaylistEntityId, db, ct);
         if (!archiveTarget.Enabled || archiveTarget.Folder is null)
@@ -582,6 +585,7 @@ public sealed class TrackLinker
             track.ArchivePath = null;
             track.ArchiveSizeBytes = null;
             ClearArchiveWarning(track);
+            await FinishAsync();
             return;
         }
 
@@ -608,6 +612,7 @@ public sealed class TrackLinker
                 {
                     track.ArchivePath = archiveLink;
                     track.ArchiveSizeBytes = FileSizeOf(archiveLink);
+                    await FinishAsync();
                     return;
                 }
             }
@@ -630,10 +635,14 @@ public sealed class TrackLinker
     public async Task<ArchiveOutcome> ArchiveDownloadedTrackAsync(
         TrackEntity track, MelodyBridgeDbContext db, CancellationToken ct)
     {
-        // Named archive profiles are additive: they run even when the
-        // original single archive has no folder configured.
-        if (_archiveCopies is not null)
-            await _archiveCopies.ArchiveExtraCopiesAsync(track, db, ct: ct);
+        async Task<ArchiveOutcome> FinishAsync(ArchiveOutcome outcome)
+        {
+            // The default archive is the named profiles' source when a
+            // Jellyfin connection mirrors it, so it must be on disk first.
+            if (_archiveCopies is not null)
+                await _archiveCopies.ArchiveExtraCopiesAsync(track, db, ct: ct);
+            return outcome;
+        }
 
         var target = await ResolveArchiveTargetAsync(track.PlaylistEntityId, db, ct);
         if (!target.Enabled || target.Folder is null)
@@ -645,7 +654,7 @@ public sealed class TrackLinker
             track.ArchivePath = null;
             track.ArchiveSizeBytes = null;
             ClearArchiveWarning(track);
-            return ArchiveOutcome.Skipped;
+            return await FinishAsync(ArchiveOutcome.Skipped);
         }
 
         // The copy lands on the primary's name, or the next free variant
@@ -662,7 +671,7 @@ public sealed class TrackLinker
             _logger.LogInformation(
                 "Archive copy for '{Title}' skipped: every archive name for {Path} is taken",
                 track.Title, preferredPath);
-            return ArchiveOutcome.Failed;
+            return await FinishAsync(ArchiveOutcome.Failed);
         }
         using var nameLock = resolution.Value.Lock;
         var targetPath = resolution.Value.Path;
@@ -687,7 +696,7 @@ public sealed class TrackLinker
                     track.ArchivePath = targetPath;
                     track.ArchiveSizeBytes = FileSizeOf(targetPath);
                     ClearArchiveWarning(track);
-                    return ArchiveOutcome.Written;
+                    return await FinishAsync(ArchiveOutcome.Written);
                 }
                 if (integrity.ToolMissing || integrity.ToolFailed)
                 {
@@ -695,7 +704,7 @@ public sealed class TrackLinker
                     track.ArchiveSizeBytes = FileSizeOf(targetPath);
                     SetArchiveWarning(track,
                         $"archive copy unverified: {integrity.Reason}");
-                    return ArchiveOutcome.Written;
+                    return await FinishAsync(ArchiveOutcome.Written);
                 }
             }
         }
@@ -726,7 +735,7 @@ public sealed class TrackLinker
             {
                 ClearArchiveWarning(track);
             }
-            return ArchiveOutcome.Written;
+            return await FinishAsync(ArchiveOutcome.Written);
         }
 
         // Failure isolation: the primary download stands. The copier writes
@@ -743,7 +752,7 @@ public sealed class TrackLinker
             ? $"archive copy failed: {result.Reason}"
             : $"archive copy failed: {result.Reason} (the previous copy was kept)";
         SetArchiveWarning(track, failure);
-        return ArchiveOutcome.Failed;
+        return await FinishAsync(ArchiveOutcome.Failed);
     }
 
     /// <summary>

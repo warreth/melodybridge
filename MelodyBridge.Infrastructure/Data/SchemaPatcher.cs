@@ -109,6 +109,9 @@ public static class SchemaPatcher
         // media-server connection and is always included.
         ("ArchiveProfiles", "ManagedBy", "TEXT NULL"),
         ("ArchiveProfiles", "AlwaysInclude", "INTEGER NOT NULL DEFAULT 0"),
+        // Managed Jellyfin libraries can mirror an existing archive copy
+        // instead of the primary file.
+        ("ArchiveProfiles", "SourceProfileId", "TEXT NULL"),
         // Remember whether a copy shares the primary's inode, so the managed
         // Jellyfin row can say "no extra space" honestly.
         ("TrackArchiveCopies", "IsHardLink", "INTEGER NOT NULL DEFAULT 0"),
@@ -151,6 +154,7 @@ public static class SchemaPatcher
                 HardLink INTEGER NOT NULL DEFAULT 0,
                 ManagedBy TEXT NULL,
                 AlwaysInclude INTEGER NOT NULL DEFAULT 0,
+                SourceProfileId TEXT NULL,
                 Enabled INTEGER NOT NULL DEFAULT 1,
                 Priority INTEGER NOT NULL DEFAULT 0,
                 CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'

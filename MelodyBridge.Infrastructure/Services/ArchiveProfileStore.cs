@@ -252,6 +252,9 @@ public sealed class ArchiveProfileStore
         row.ManagedBy = owner;
         row.AlwaysInclude = true;
         row.Enabled = true;
+        row.SourceProfileId = string.IsNullOrWhiteSpace(profile.SourceProfileId)
+            ? null
+            : profile.SourceProfileId.Trim();
         await RegisterScanLocationAsync(db, row.Id, previousRoot, root, ct);
         await db.SaveChangesAsync(ct);
         return row;

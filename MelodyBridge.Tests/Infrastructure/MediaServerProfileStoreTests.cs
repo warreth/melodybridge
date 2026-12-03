@@ -66,6 +66,7 @@ public class MediaServerProfileStoreTests
             JellyfinLibraryPath = "/music/jellyfin",
             JellyfinLibraryPathInServer = "/media/music/jellyfin",
             JellyfinLibraryAllowCopies = true,
+            JellyfinLibrarySource = "archive-opus",
         };
         await _store.SaveAsync(profile);
 
@@ -75,6 +76,7 @@ public class MediaServerProfileStoreTests
             Assert.That(loaded.JellyfinLibraryPath, Is.EqualTo("/music/jellyfin"));
             Assert.That(loaded.JellyfinLibraryPathInServer, Is.EqualTo("/media/music/jellyfin"));
             Assert.That(loaded.JellyfinLibraryAllowCopies, Is.True);
+            Assert.That(loaded.JellyfinLibrarySource, Is.EqualTo("archive-opus"));
         });
     }
 
@@ -93,6 +95,7 @@ public class MediaServerProfileStoreTests
             Assert.That(loaded.JellyfinLibraryPath, Is.Null);
             Assert.That(loaded.JellyfinLibraryPathInServer, Is.Null);
             Assert.That(loaded.JellyfinLibraryAllowCopies, Is.False);
+            Assert.That(loaded.JellyfinLibrarySource, Is.Null);
         });
     }
 

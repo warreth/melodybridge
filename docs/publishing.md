@@ -146,8 +146,11 @@ That is fine for the playlist page, but not for album browsing.
 To keep your playlist folders and still give Jellyfin real albums, add a
 **music library folder** to the Jellyfin connection in **Settings, Media
 servers**. MelodyBridge keeps a managed archive there in Artist/Album/Track
-order. The files are hardlinks, so they use no extra disk space and your
-playlist folders stay exactly as they are for the M3U file and your MP3 player.
+order. **Files for Jellyfin** chooses the source: primary downloads, the
+default archive, or a named archive destination. Choose your Opus archive and
+Jellyfin gets the same Opus files, hardlinked, so the library uses no extra
+disk space and your playlist folders stay exactly as they are for the M3U file
+and your MP3 player.
 
 Add that folder as a Music library in Jellyfin: **Dashboard, Libraries, Add
 media library, Music**. If you already have a Music library, point it at this
@@ -156,17 +159,18 @@ when you create the connection and add it later; until then Jellyfin groups
 tracks by playlist folder.
 
 The Jellyfin publish profile uses **Jellyfin library (managed)** automatically.
-The Library page shows the managed library read-only, with its file count,
-hardlink status, warnings and **Build missing**. Change the folder in Settings,
-not on the Library page.
+The Library page shows the managed library read-only, with its source, file
+count, hardlink status, warnings and **Build missing**. Change the folder or
+source in Settings, not on the Library page.
 
 The playlist cover is separate. Every Jellyfin sync uploads the source cover
 from MelodyBridge, so the Jellyfin playlist keeps the image you know from
 Spotify.
 
-If you need an Opus or MP3 copy for Jellyfin, or more than one Jellyfin library,
-use the archive destinations on the Library page as before and choose that
-profile as the publish source.
+Changing the source rebuilds the album folder. Each old managed link is removed
+after its replacement is on disk; the primary file and the selected archive are
+never deleted. Advanced archive destinations remain available for more than
+one Jellyfin library or a separate transcode.
 
 ## Schedules
 

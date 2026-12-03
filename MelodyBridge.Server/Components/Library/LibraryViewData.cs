@@ -43,7 +43,9 @@ public sealed record ManagedJellyfinLibrary(
     int Copies,
     int Warnings,
     bool Missing,
-    bool MatchesConnection);
+    bool MatchesConnection,
+    string SourceLabel,
+    bool SourceMissing);
 
 /// <summary>A scan location that holds archive copies but is not written by
 /// the default archive or a profile, for example a playlist's own folder.</summary>

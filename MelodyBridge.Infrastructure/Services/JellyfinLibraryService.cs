@@ -1,4 +1,5 @@
 using MelodyBridge.Core;
+using MelodyBridge.Infrastructure.Audio;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Files;
 using Microsoft.EntityFrameworkCore;
@@ -15,7 +16,9 @@ public sealed record JellyfinLibraryCheck(
     string ServerPath,
     bool SameFileSystem,
     bool FolderExists,
-    bool CanCreate);
+    bool CanCreate,
+    string? SourceProfileId = null,
+    string? SourceLabel = null);
 
 /// <summary>What applying the managed Jellyfin library changed.</summary>
 public sealed record JellyfinLibraryApplyResult(
@@ -84,11 +87,15 @@ public sealed class JellyfinLibraryService
                 null, raw, "", false, false, false);
         }
 
+        var source = await ResolveSourceAsync(profile, ct);
+        if (source.Error is { Length: > 0 } sourceError)
+            return new(false, sourceError, null, appPath, "", false, false, false);
+
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var sameDisk = true;
-        string? musicFull = null;
         if (!string.IsNullOrWhiteSpace(musicPath))
         {
+            string musicFull;
             try { musicFull = Path.GetFullPath(musicPath.Trim()); }
             catch { musicFull = musicPath.Trim(); }
 
@@ -106,9 +113,15 @@ public sealed class JellyfinLibraryService
                     "Choose a folder inside the music root, not a folder that contains it.",
                     null, appPath, "", false, false, false);
             }
+        }
 
-            var ancestor = NearestExistingDirectory(appPath);
-            sameDisk = ancestor is not null && _hardLinks.SameFileSystem(musicFull, ancestor);
+        if (!string.IsNullOrWhiteSpace(source.RootPath))
+        {
+            var sourceAncestor = NearestExistingDirectory(source.RootPath);
+            var targetAncestor = NearestExistingDirectory(appPath);
+            sameDisk = sourceAncestor is not null
+                && targetAncestor is not null
+                && _hardLinks.SameFileSystem(sourceAncestor, targetAncestor);
         }
 
         // An existing scan location under the new managed root would be
@@ -172,10 +185,61 @@ public sealed class JellyfinLibraryService
 
         var warning = sameDisk
             ? null
-            : "This folder is on a different disk. Hardlinks are impossible; enable Allow copies or choose another folder.";
+            : "This folder is on a different disk than the selected source. Hardlinks are impossible; enable Allow copies or choose another folder.";
         return new(true, null, warning, appPath, serverRaw, sameDisk,
-            Directory.Exists(appPath), NearestExistingDirectory(appPath) is not null);
+            Directory.Exists(appPath), NearestExistingDirectory(appPath) is not null,
+            source.ProfileId, source.Label);
     }
+
+    /// <summary>
+    /// Resolves the connection's chosen files: the primary download, the
+    /// default archive, or a named archive destination.
+    /// </summary>
+    private async Task<SourceChoice> ResolveSourceAsync(
+        MediaServerProfile profile, CancellationToken ct)
+    {
+        var raw = profile.JellyfinLibrarySource?.Trim() ?? "";
+        if (raw.Length == 0)
+        {
+            var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+            return new SourceChoice(null, musicPath, "Primary downloads", null);
+        }
+
+        if (string.Equals(raw, SyncSourceVariants.DefaultArchive,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            var path = await _settings.GetAsync("archive_path", "", ct);
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return new SourceChoice(null, null, "Default archive",
+                    "The default archive is not set up. Choose another source or create it on the Library page.");
+            }
+            var format = await _settings.GetAsync("archive_format", "auto", ct);
+            return new SourceChoice(SyncSourceVariants.DefaultArchive, path,
+                $"Default archive ({SourceFormat(format)})", null);
+        }
+
+        var archive = (await _archiveProfiles.GetAllAsync(ct))
+            .FirstOrDefault(other => string.Equals(other.Id, raw, StringComparison.Ordinal));
+        if (archive is null)
+        {
+            return new SourceChoice(null, null, "Archive",
+                "The selected archive destination no longer exists. Choose another source.");
+        }
+        if (!archive.Enabled)
+        {
+            return new SourceChoice(null, null, archive.Name,
+                "The selected archive destination is switched off. Switch it on or choose another source.");
+        }
+        return new SourceChoice(archive.Id, archive.RootPath,
+            $"{archive.Name} ({SourceFormat(archive.Format)})", null);
+    }
+
+    private static string SourceFormat(string? format)
+        => string.Equals(ArchiveCopier.NormalizeFormat(format), "auto",
+            StringComparison.OrdinalIgnoreCase)
+            ? "same file"
+            : ArchiveCopier.DescribeFormat(format);
 
     /// <summary>
     /// Creates or updates the managed history for one Jellyfin connection and
@@ -189,7 +253,7 @@ public sealed class JellyfinLibraryService
             throw new InvalidOperationException(check.Error ?? "The Jellyfin library folder is not usable.");
         if (!check.SameFileSystem && !profile.JellyfinLibraryAllowCopies)
             throw new InvalidOperationException(
-                "This folder is on a different disk. Hardlinks are impossible; enable Allow copies or choose another folder.");
+                "This folder is on a different disk than the selected source. Hardlinks are impossible; enable Allow copies or choose another folder.");
 
         try
         {
@@ -252,6 +316,7 @@ public sealed class JellyfinLibraryService
             ManagedBy = owner,
             AlwaysInclude = true,
             Enabled = true,
+            SourceProfileId = check.SourceProfileId,
         }, ct);
 
         var customSources = 0;
@@ -396,4 +461,10 @@ public sealed class JellyfinLibraryService
             && path[1] == ':'
             && (path[2] == '\\' || path[2] == '/');
     }
+
+    private sealed record SourceChoice(
+        string? ProfileId,
+        string? RootPath,
+        string Label,
+        string? Error);
 }

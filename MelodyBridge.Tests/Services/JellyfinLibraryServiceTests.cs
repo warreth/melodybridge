@@ -251,6 +251,58 @@ public class JellyfinLibraryServiceTests
     }
 
     [Test]
+    public async Task Check_DefaultArchiveSource_IsReported()
+    {
+        await _settings.SetAsync("archive_path", Path.Combine(_root, "archive-opus"));
+        await _settings.SetAsync("archive_format", "opus:128");
+        var profile = Profile();
+        profile.JellyfinLibrarySource = SyncSourceVariants.DefaultArchive;
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.True, check.Error);
+            Assert.That(check.SourceProfileId, Is.EqualTo(SyncSourceVariants.DefaultArchive));
+            Assert.That(check.SourceLabel, Does.Contain("Opus 128"));
+        });
+    }
+
+    [Test]
+    public async Task Check_MissingArchiveSource_IsRejected()
+    {
+        var profile = Profile();
+        profile.JellyfinLibrarySource = "missing-archive";
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("no longer exists"));
+        });
+    }
+
+    [Test]
+    public async Task Apply_UsesTheSelectedArchiveSource()
+    {
+        var archive = await _archiveProfiles.SaveAsync(new ArchiveProfileEntity
+        {
+            Name = "Opus",
+            RootPath = Path.Combine(_root, "archive-opus"),
+            Format = "opus:128",
+            Enabled = true,
+        });
+        var profile = Profile();
+        profile.JellyfinLibrarySource = archive.Id;
+
+        await _service.ApplyAsync(profile);
+
+        var managed = (await ManagedAsync()).Single();
+        Assert.That(managed.SourceProfileId, Is.EqualTo(archive.Id));
+    }
+
+    [Test]
     public async Task Apply_FolderInsideMusicRoot_CreatesTheManagedProfile()
     {
         var profile = Profile();

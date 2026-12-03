@@ -18,6 +18,7 @@
 @inject JellyfinLibraryService JellyfinLibrary
 @inject LibraryPathMover PathMover
 @inject SettingsStore TourReset
+@inject SettingsStore AppSettings
 @inject DatabaseBackupService DbBackup
 @inject NtfyNotifier Ntfy
 @inject UpdateCheckService UpdateCheck
@@ -614,6 +615,49 @@ else if (activeTab == "media-servers")
                                 by playlist folder.
                             </small>
                         </label>
+                        <label>
+                            Files for Jellyfin
+                            <select @bind="editingProfile.JellyfinLibrarySource">
+                                <option value="">Primary downloads (the downloaded file)</option>
+                                @if (!string.IsNullOrWhiteSpace(defaultArchivePath))
+                                {
+                                    <option value="@SyncSourceVariants.DefaultArchive">
+                                        Default archive (@SourceFormatLabel(defaultArchiveFormat))
+                                    </option>
+                                }
+                                else if (string.Equals(editingProfile.JellyfinLibrarySource,
+                                    SyncSourceVariants.DefaultArchive,
+                                    StringComparison.OrdinalIgnoreCase))
+                                {
+                                    <option value="@SyncSourceVariants.DefaultArchive">
+                                        Default archive (not set up)
+                                    </option>
+                                }
+                                @foreach (var archive in archiveSources)
+                                {
+                                    <option value="@archive.Id">
+                                        @archive.Name (@SourceFormatLabel(archive.Format))
+                                    </option>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(editingProfile.JellyfinLibrarySource)
+                                    && !string.Equals(editingProfile.JellyfinLibrarySource,
+                                        SyncSourceVariants.DefaultArchive,
+                                        StringComparison.OrdinalIgnoreCase)
+                                    && archiveSources.All(archive =>
+                                        !string.Equals(archive.Id,
+                                            editingProfile.JellyfinLibrarySource,
+                                            StringComparison.Ordinal)))
+                                {
+                                    <option value="@editingProfile.JellyfinLibrarySource">
+                                        Selected archive is unavailable
+                                    </option>
+                                }
+                            </select>
+                            <small class="text-muted">
+                                Jellyfin gets the same files as this source. MelodyBridge
+                                only adds the Artist/Album/Track folder names.
+                            </small>
+                        </label>
                         <details class="hint-box">
                             <summary>Jellyfin sees this folder under another path?</summary>
                             <label>
@@ -627,23 +671,26 @@ else if (activeTab == "media-servers")
                             </small>
                         </details>
                         <details class="hint-box">
-                            <summary>Different disk?</summary>
+                            <summary>Is the folder on another disk than the source?</summary>
                             <label class="toggle-switch wide">
                                 <input type="checkbox" @bind="editingProfile.JellyfinLibraryAllowCopies" />
                                 <span class="toggle-slider"></span>
                                 <span>Allow copies on a different disk</span>
                             </label>
                             <small class="text-muted">
-                                Hardlinks need the same disk. Leave this off to keep
-                                the no-extra-space promise. Turn it on only when you
-                                accept real copies and extra disk usage.
+                                Hardlinks need this folder and the selected source on the
+                                same disk. Leave this off to keep the no-extra-space
+                                promise. Turn it on only when you accept real copies and
+                                extra disk usage.
                             </small>
                         </details>
                         @if (jellyfinLibraryCheck is { Ok: true } check)
                         {
                             @if (check.SameFileSystem)
                             {
-                                <div class="result-box ok">Hardlinks on the same disk, no extra space.</div>
+                                <div class="result-box ok">
+                                    Hardlinks from @check.SourceLabel on the same disk, no extra space.
+                                </div>
                             }
                             else
                             {
@@ -1351,6 +1398,9 @@ else if (activeTab == "about")
     // Connections tab
     private List<MediaServerProfile> profiles = [];
     private Dictionary<string, string> managedRoots = new(StringComparer.Ordinal);
+    private List<ArchiveProfileEntity> archiveSources = new();
+    private string defaultArchivePath = "";
+    private string defaultArchiveFormat = "auto";
     private MediaServerProfile? editingProfile;
     private bool editingIsNew;
     private bool migratedFromOldSettings;
@@ -2159,10 +2209,35 @@ else if (activeTab == "about")
             .GroupBy(profile => profile.ManagedBy!, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First().RootPath,
                 StringComparer.Ordinal);
+        archiveSources = (await ArchiveProfiles.GetAllAsync())
+            .Where(profile => profile.Enabled)
+            .ToList();
+        defaultArchivePath = await AppSettings.GetAsync("archive_path", "");
+        defaultArchiveFormat = await AppSettings.GetAsync("archive_format", "auto");
+    }
+
+    private static string SourceFormatLabel(string? format)
+        => string.Equals(ArchiveCopier.NormalizeFormat(format), "auto",
+            StringComparison.OrdinalIgnoreCase)
+            ? "same file"
+            : ArchiveCopier.DescribeFormat(format);
+
+    private bool JellyfinSourceAvailable(MediaServerProfile profile)
+    {
+        var source = profile.JellyfinLibrarySource?.Trim() ?? "";
+        if (source.Length == 0) return true;
+        if (string.Equals(source, SyncSourceVariants.DefaultArchive,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return !string.IsNullOrWhiteSpace(defaultArchivePath);
+        }
+        return archiveSources.Any(archive =>
+            string.Equals(archive.Id, source, StringComparison.Ordinal));
     }
 
     private bool JellyfinLibraryMatches(MediaServerProfile profile)
         => !string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath)
+           && JellyfinSourceAvailable(profile)
            && managedRoots.TryGetValue("jellyfin:" + profile.Id, out var root)
            && PlaylistStore.PathsEqual(root, profile.JellyfinLibraryPath);
 
@@ -2279,6 +2354,7 @@ else if (activeTab == "about")
             editingProfile.JellyfinLibraryPath = null;
             editingProfile.JellyfinLibraryPathInServer = null;
             editingProfile.JellyfinLibraryAllowCopies = false;
+            editingProfile.JellyfinLibrarySource = null;
         }
         if (hasLibrary)
         {
@@ -2290,7 +2366,7 @@ else if (activeTab == "about")
             }
             if (!jellyfinLibraryCheck.SameFileSystem && !editingProfile.JellyfinLibraryAllowCopies)
             {
-                profileError = "This folder is on a different disk. Open Different disk? and allow copies, or choose another folder.";
+                profileError = "This folder is on a different disk than the selected source. Open Different disk? and allow copies, or choose another folder.";
                 return;
             }
             // Store the same normalized paths the managed profile and the
@@ -2298,6 +2374,7 @@ else if (activeTab == "about")
             editingProfile.JellyfinLibraryPath = jellyfinLibraryCheck.AppPath;
             if (!string.IsNullOrWhiteSpace(editingProfile.JellyfinLibraryPathInServer))
                 editingProfile.JellyfinLibraryPathInServer = jellyfinLibraryCheck.ServerPath;
+            editingProfile.JellyfinLibrarySource = jellyfinLibraryCheck.SourceProfileId;
         }
 
         savingProfile = true;

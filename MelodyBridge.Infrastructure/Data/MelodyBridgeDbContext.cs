@@ -57,6 +57,7 @@ public class MelodyBridgeDbContext : DbContext
             e.Property(p => p.RootPath).HasMaxLength(1024);
             e.Property(p => p.Format).HasMaxLength(64);
             e.Property(p => p.ManagedBy).HasMaxLength(64);
+            e.Property(p => p.SourceProfileId).HasMaxLength(64);
             e.HasIndex(p => p.Priority);
         });
 
@@ -519,6 +520,10 @@ public class ArchiveProfileEntity
     /// <summary>Hardlink the primary instead of copying it when the format
     /// is auto and both paths sit on the same filesystem.</summary>
     public bool HardLink { get; set; }
+    /// <summary>Archive copy this profile should mirror instead of the
+    /// primary: null for the primary, "default" for Tracks.ArchivePath, or a
+    /// named archive profile id. Used by the managed Jellyfin library.</summary>
+    public string? SourceProfileId { get; set; }
     /// <summary>Set for an archive profile owned by a media-server
     /// connection, for example "jellyfin:&lt;profile id&gt;". The normal archive
     /// UI hides managed profiles.</summary>

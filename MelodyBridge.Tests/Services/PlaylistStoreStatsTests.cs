@@ -496,6 +496,7 @@ public class PlaylistStoreStatsTests
                 await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN HardLink");
                 await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN ManagedBy");
                 await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN AlwaysInclude");
+                await db.Database.ExecuteSqlRawAsync("ALTER TABLE ArchiveProfiles DROP COLUMN SourceProfileId");
             }
 
             await using (var db = factory.CreateDbContext())
@@ -515,6 +516,8 @@ public class PlaylistStoreStatsTests
                         "an existing profile is not owned by Jellyfin");
                     Assert.That(row.AlwaysInclude, Is.False,
                         "an existing profile keeps its old selection behavior");
+                    Assert.That(row.SourceProfileId, Is.Null,
+                        "an existing profile does not mirror another archive");
                     Assert.That(row.Name, Is.EqualTo("Old archive"),
                         "data survives the patch");
                 });

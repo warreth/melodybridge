@@ -176,7 +176,9 @@
                 <h2>Jellyfin libraries <span class="lib-count">@view.ManagedLibraries.Count</span></h2>
                 <p>
                     Managed archives for Jellyfin, in Artist/Album/Track order.
-                    They are hardlinked, so they add no extra disk space. Edit the folder in Settings.
+                    They mirror the source chosen on the connection and are
+                    hardlinked when possible, so they add no extra disk space.
+                    Edit the folder or source in Settings.
                 </p>
             </div>
             <a class="btn-modern ghost small" href="/settings#media-servers">Jellyfin settings</a>
@@ -212,6 +214,7 @@
                                 <span aria-hidden="true">·</span>
                                 Auto
                             </small>
+                            <small>Source: @managed.SourceLabel</small>
                             <small>
                                 @if (managed.Files == 0)
                                 {
@@ -225,7 +228,7 @@
                                 {
                                     <text>@managed.HardLinks hardlinked, @(managed.Copies == 1 ? "1 copy uses" : $"{managed.Copies} copies use") extra space</text>
                                 }
-                                @if (!managed.Missing && !managed.SameFileSystem)
+                                @if (!managed.Missing && !managed.SourceMissing && !managed.SameFileSystem)
                                 {
                                     <span aria-hidden="true">·</span>
                                     <text>different disk</text>
@@ -251,6 +254,13 @@
                                     connection in Settings to repair this library.
                                 </small>
                             }
+                            @if (managed.SourceMissing)
+                            {
+                                <small class="text-warn">
+                                    The selected source archive is missing. Choose another source
+                                    in Settings; the current files stay on disk.
+                                </small>
+                            }
                         </div>
                         <div class="lib-row-side">
                             <span class="lib-row-state">
@@ -265,6 +275,10 @@
                                 @if (!managed.MatchesConnection)
                                 {
                                     <StatusPill Variant="warn">folder mismatch</StatusPill>
+                                }
+                                @if (managed.SourceMissing)
+                                {
+                                    <StatusPill Variant="warn">source missing</StatusPill>
                                 }
                             </span>
                             <div class="lib-row-actions">
@@ -783,15 +797,41 @@
             var hardLinks = copies.Count(copy => copy.IsHardLink);
             var warnings = copies.Count(copy => !string.IsNullOrWhiteSpace(copy.Warning));
             var missing = !Directory.Exists(profile.RootPath);
-            var sameDisk = !missing
-                && !string.IsNullOrWhiteSpace(musicPath)
-                && Directory.Exists(musicPath)
-                && HardLinks.SameFileSystem(musicPath, profile.RootPath);
             var serverPath = string.IsNullOrWhiteSpace(server?.JellyfinLibraryPathInServer)
                 ? profile.RootPath
                 : server!.JellyfinLibraryPathInServer!;
             var matchesConnection = server is not null
                 && PlaylistStore.PathsEqual(profile.RootPath, server.JellyfinLibraryPath);
+            var sourceId = profile.SourceProfileId?.Trim() ?? "";
+            var sourceRoot = musicPath;
+            var sourceLabel = "Primary downloads";
+            var sourceMissing = false;
+            if (string.Equals(sourceId, SyncSourceVariants.DefaultArchive,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                sourceRoot = defaultArchivePath;
+                sourceLabel = string.IsNullOrWhiteSpace(defaultArchivePath)
+                    ? "Default archive (not set up)"
+                    : $"Default archive ({SourceFormatText(defaultArchiveFormat)})";
+                sourceMissing = string.IsNullOrWhiteSpace(defaultArchivePath);
+            }
+            else if (sourceId.Length > 0)
+            {
+                var source = loadedProfiles.FirstOrDefault(archive =>
+                    string.Equals(archive.Id, sourceId, StringComparison.Ordinal));
+                sourceRoot = source?.RootPath;
+                sourceLabel = source is null
+                    ? "Selected archive is unavailable"
+                    : source.Enabled
+                        ? $"{source.Name} ({SourceFormatText(source.Format)})"
+                        : $"{source.Name} (switched off)";
+                sourceMissing = source is not { Enabled: true };
+            }
+            var sameDisk = !missing
+                && !sourceMissing
+                && !string.IsNullOrWhiteSpace(sourceRoot)
+                && Directory.Exists(sourceRoot)
+                && HardLinks.SameFileSystem(sourceRoot, profile.RootPath);
             return new ManagedJellyfinLibrary(
                 profile.Id,
                 server?.Name ?? "Jellyfin",
@@ -803,7 +843,9 @@
                 Math.Max(0, copies.Count - hardLinks),
                 warnings,
                 missing,
-                matchesConnection);
+                matchesConnection,
+                sourceLabel,
+                sourceMissing);
         }).ToList();
         var managedRoots = managedProfiles
             .Where(profile => profile.ManagedBy is not null)
@@ -1040,6 +1082,12 @@
     }
 
     private static string FormatText(string format) => ArchiveCopier.DescribeFormat(format);
+
+    private static string SourceFormatText(string? format)
+        => string.Equals(ArchiveCopier.NormalizeFormat(format), "auto",
+            StringComparison.OrdinalIgnoreCase)
+            ? "same file"
+            : ArchiveCopier.DescribeFormat(format);
 
     private string CopyCountText(ArchiveProfileEntity profile)
         => copyCounts.TryGetValue(profile.Id, out var count)

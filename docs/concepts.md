@@ -487,12 +487,17 @@ disk space and the playlist folders stay as they are.
 A Jellyfin connection with a **music library folder** gets this setup without
 the manual steps. MelodyBridge owns an album-layout profile for that connection,
 keeps it enabled, and includes it for every downloaded track even when the
-playlist selects other destinations. The profile is hidden from the archive
-list and shown read-only on the Library page, because the connection owns it.
-Clearing the folder or removing the connection retires the profile: the files
-stay on disk and the old folder stays out of library scans, so remove the files
-yourself when you no longer need them. The advanced route above is still there
-for a second library or for transcoded copies.
+playlist selects other destinations. **Files for Jellyfin** picks the source:
+the primary downloads, the default archive, or a named archive destination. The
+managed profile hardlinks that source into the album tree, so an Opus archive
+gives Jellyfin Opus without a second copy. The profile is hidden from the
+archive list and shown read-only on the Library page, because the connection
+owns it. Clearing the folder or removing the connection retires the profile:
+the files stay on disk and the old folder stays out of library scans, so remove
+the files yourself when you no longer need them. Changing the source rebuilds
+the tree and removes old managed links after their replacements exist; the
+primary and the chosen archive are never deleted. The advanced route above is
+still there for a second library or for transcoded copies.
 
 Archive copies written before the cover handover are repaired by **Re-tag
 library** on the Advanced page. It copies the primary's embedded cover into

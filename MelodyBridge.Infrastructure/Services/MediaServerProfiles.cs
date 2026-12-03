@@ -33,6 +33,11 @@ public sealed class MediaServerProfile
     /// different filesystem instead of hardlinks.</summary>
     public bool JellyfinLibraryAllowCopies { get; set; }
 
+    /// <summary>Which files the managed Jellyfin library mirrors: null for
+    /// the primary download, "default" for the default archive, or a named
+    /// archive profile id.</summary>
+    public string? JellyfinLibrarySource { get; set; }
+
     /// <summary>Editable copy so Cancel can drop unsaved changes.</summary>
     public MediaServerProfile Clone() => new()
     {
@@ -45,6 +50,7 @@ public sealed class MediaServerProfile
         JellyfinLibraryPath = JellyfinLibraryPath,
         JellyfinLibraryPathInServer = JellyfinLibraryPathInServer,
         JellyfinLibraryAllowCopies = JellyfinLibraryAllowCopies,
+        JellyfinLibrarySource = JellyfinLibrarySource,
     };
 }
 

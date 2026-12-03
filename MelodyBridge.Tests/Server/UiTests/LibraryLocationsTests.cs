@@ -160,6 +160,10 @@ public class LibraryLocationsTests
                 JellyfinLibraryPath = root,
             });
             var archives = _ctx.Services.GetRequiredService<ArchiveProfileStore>();
+            await _ctx.Services.GetRequiredService<SettingsStore>().SetAsync(
+                "archive_path", Path.Combine(root, "default-archive"));
+            await _ctx.Services.GetRequiredService<SettingsStore>().SetAsync(
+                "archive_format", "opus:128");
             var managed = await archives.SaveManagedAsync(new ArchiveProfileEntity
             {
                 Id = "jellyfin:jf-ui",
@@ -171,6 +175,7 @@ public class LibraryLocationsTests
                 ManagedBy = "jellyfin:jf-ui",
                 AlwaysInclude = true,
                 Enabled = true,
+                SourceProfileId = SyncSourceVariants.DefaultArchive,
             });
             await using (var db = _factory.CreateDbContext())
             {
@@ -221,6 +226,7 @@ public class LibraryLocationsTests
                     Assert.That(row.TextContent, Does.Contain("managed"));
                     Assert.That(row.TextContent, Does.Contain("Artist/Album"));
                     Assert.That(row.TextContent, Does.Contain("hardlinked"));
+                    Assert.That(row.TextContent, Does.Contain("Source: Default archive (Opus 128 kbps)"));
                     Assert.That(row.TextContent, Does.Contain("1 file"));
                     Assert.That(row.TextContent, Does.Not.Contain("2 files"),
                         "a row from the old folder does not count as a file in this one");
