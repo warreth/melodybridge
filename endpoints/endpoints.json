@@ -24,7 +24,8 @@
     },
     "lucida": {
       "base_url": "https://lucida.to",
-      "server_domain": "lucida.to"
+      "server_domain": "lucida.to",
+      "stats_path": "/api/stats"
     },
     "tidal-public": {
       "token_url": "https://auth.odskyler.workers.dev/token"

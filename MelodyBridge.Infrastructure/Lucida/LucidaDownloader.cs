@@ -96,6 +96,18 @@ public class LucidaDownloader : IDownloader
     {
         try
         {
+            // Lucida publishes its own per-service account health. A dead
+            // service would only produce a misleading page error, so stop
+            // before the challenge solve and the page fetch.
+            var service = ServiceFor(sourceUrl);
+            if (service is not null)
+            {
+                var working = await _session.WorkingServicesAsync(ct);
+                if (working is not null && !working.Contains(service))
+                    return new DownloaderDownloadResult(false, null,
+                        $"lucida has no working {service} account right now");
+            }
+
             // Search hits carry the SOURCE service url (qobuz.com/track/N
             // and friends), not a lucida page: lucida.to hosts the page-data
             // for any service url through the url query param, exactly like
@@ -366,18 +378,36 @@ public class LucidaDownloader : IDownloader
         return current;
     }
 
-    private static string CountryFor(string sourceUrl)
+    private static string? ServiceFor(string sourceUrl)
     {
         var host = Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri)
             ? uri.Host.ToLowerInvariant()
             : sourceUrl.ToLowerInvariant();
+
+        if (host.Contains("qobuz")) return "qobuz";
+        if (host.Contains("deezer")) return "deezer";
+        if (host.Contains("tidal")) return "tidal";
+        if (host.Contains("amazon")) return "amazon";
+        if (host.Contains("soundcloud")) return "soundcloud";
+        if (host.Contains("yandex")) return "yandex";
+        if (host.Contains("spotify")) return "spotify";
+        if (host.Contains("beatport")) return "beatport";
+        if (host.Contains("grilledcheese")) return "grilledcheese";
+        return null;
+    }
+
+    private static string CountryFor(string sourceUrl)
+    {
         // Lucida's Qobuz account is US-only right now; the old NL default
         // makes the page resolver answer "Invalid country for qobuz".
-        if (host.Contains("qobuz")) return "US";
-        if (host.Contains("deezer")) return "FR";
-        if (host.Contains("tidal")) return "US";
-        // Amazon and SoundCloud pick an account themselves.
-        return "";
+        return ServiceFor(sourceUrl) switch
+        {
+            "qobuz" => "US",
+            "deezer" => "FR",
+            "tidal" => "US",
+            // Amazon and SoundCloud pick an account themselves.
+            _ => "",
+        };
     }
 
     private static string? ExtensionFromHeaders(HttpContentHeaders headers)

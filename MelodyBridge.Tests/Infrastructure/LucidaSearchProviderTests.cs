@@ -35,11 +35,19 @@ public class LucidaSearchProviderTests
         public Func<HttpRequestMessage, HttpResponseMessage> Respond { get; set; } =
             _ => new HttpResponseMessage(HttpStatusCode.NotFound);
 
+        /// <summary>Overrides the default all-services-working stats answer.</summary>
+        public Func<HttpRequestMessage, HttpResponseMessage>? StatsRespond { get; set; }
+
         public int Requests { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken ct)
         {
+            // The health call is infrastructure, not a search: give every
+            // test a working account table unless it wants its own.
+            if (request.RequestUri!.AbsolutePath.EndsWith("/api/stats", StringComparison.Ordinal))
+                return Task.FromResult(StatsRespond?.Invoke(request) ?? AllServicesStats());
+
             Requests++;
             return Task.FromResult(Respond(request));
         }
@@ -61,6 +69,25 @@ public class LucidaSearchProviderTests
             ",\"uses\":{\"url\":1}}];</script></body></html>"),
     };
 
+    private static HttpResponseMessage AllServicesStats()
+    {
+        var accounts = new Dictionary<string, object>();
+        foreach (var service in new[] { "qobuz", "amazon", "deezer", "tidal" })
+        {
+            accounts[service] = new Dictionary<string, object>
+            {
+                ["default"] = new { success = 9, failed = 1, total = 10, percent = 0.9 },
+            };
+        }
+
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new { all = new { accounts } }),
+                Encoding.UTF8, "application/json"),
+        };
+    }
+
     [Test]
     public async Task SearchAsync_ParsesJson5PageData()
     {
@@ -78,6 +105,57 @@ public class LucidaSearchProviderTests
             Assert.That(hit, Is.Not.Null, "unquoted keys are the real SvelteKit shape");
             Assert.That(hit!.SourceUrl, Is.EqualTo("https://qobuz.com/track/2"));
             Assert.That(hit.Title, Is.EqualTo("Never Gonna Give You Up"));
+        });
+    }
+
+    [Test]
+    public async Task SearchAsync_SkipsServicesWithoutAWorkingAccount()
+    {
+        var solver = new StubSolver();
+        var handler = new StubHttpMessageHandler
+        {
+            StatsRespond = _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """
+                    {
+                      "all": {
+                        "accounts": {
+                          "qobuz": { "US": { "success": 0, "failed": 100, "total": 100, "percent": 0 } },
+                          "amazon": { "US00": { "success": 90, "failed": 10, "total": 100, "percent": 0.9 } },
+                          "deezer": {},
+                          "tidal": {}
+                        }
+                      }
+                    }
+                    """,
+                    Encoding.UTF8, "application/json"),
+            },
+        };
+        var searched = new List<string>();
+        handler.Respond = request =>
+        {
+            searched.Add(request.RequestUri!.Query);
+            var tracks = new
+            {
+                tracks = new object[]
+                {
+                    new { title = "Never Gonna Give You Up", artists = new[] { new { name = "Rick Astley" } }, url = "https://music.amazon.com/tracks/B001", duration = 213000 },
+                },
+            };
+            return Html(",{\"type\":\"data\",\"data\":" + JsonSerializer.Serialize(tracks));
+        };
+
+        var provider = Create(solver, handler, out _);
+        var hit = await provider.SearchAsync("lucida",
+            new TrackQuery("Rick Astley", "Never Gonna Give You Up", DownloadQuality.Any));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hit, Is.Not.Null);
+            Assert.That(searched, Has.Count.EqualTo(1));
+            Assert.That(searched[0], Does.Contain("service=amazon"),
+                "Qobuz is at 0% and Deezer/Tidal have no accounts; only Amazon is left");
         });
     }
 

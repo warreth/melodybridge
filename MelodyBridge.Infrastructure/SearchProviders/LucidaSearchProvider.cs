@@ -80,6 +80,24 @@ public sealed class LucidaSearchProvider : ISearchProvider
             return null;
         }
 
+        // Lucida knows which of its own service accounts are alive. Skipping
+        // a dead service avoids returning a source URL the downloader can
+        // never turn into a file.
+        var working = await _session.WorkingServicesAsync(ct);
+        IReadOnlyList<(string Service, string Country)> services = SearchServices;
+        if (working is not null)
+        {
+            services = SearchServices
+                .Where(service => working.Contains(service.Service))
+                .ToArray();
+            if (services.Count == 0)
+            {
+                _session.SetUnavailable(
+                    "lucida.to reports no working service accounts right now");
+                return null;
+            }
+        }
+
         // ISRC first when the playlist (or the resolver) knows one: Qobuz
         // and Amazon index ISRCs, so the code finds the exact recording
         // even when the title search is noisy. Services that treat it as
@@ -87,7 +105,7 @@ public sealed class LucidaSearchProvider : ISearchProvider
         // takes over. Scoring always runs against the real artist/title.
         if (query.HasIsrc)
         {
-            var byIsrc = await SearchServicesAsync(query, query.Isrc!, credentials, ct);
+            var byIsrc = await SearchServicesAsync(query, query.Isrc!, credentials, services, ct);
             if (byIsrc?.MatchConfidence == MatchConfidence.High) return byIsrc;
         }
 
@@ -96,7 +114,7 @@ public sealed class LucidaSearchProvider : ISearchProvider
         // cleaned terms (the raw pair stays for match scoring).
         var searchText = SearchTerms.Query(query.Artist, query.Title);
         if (searchText.Length == 0) return null;
-        return await SearchServicesAsync(query, searchText, credentials, ct);
+        return await SearchServicesAsync(query, searchText, credentials, services, ct);
     }
 
     /// <summary>
@@ -105,10 +123,14 @@ public sealed class LucidaSearchProvider : ISearchProvider
     /// kept so the caller can try the text query.
     /// </summary>
     private async Task<DownloaderSearchHit?> SearchServicesAsync(
-        TrackQuery query, string searchText, CloudflareCredentials credentials, CancellationToken ct)
+        TrackQuery query,
+        string searchText,
+        CloudflareCredentials credentials,
+        IReadOnlyList<(string Service, string Country)> services,
+        CancellationToken ct)
     {
         DownloaderSearchHit? best = null;
-        foreach (var (service, country) in SearchServices)
+        foreach (var (service, country) in services)
         {
             var hit = await SearchServiceAsync(service, country, query, searchText, credentials, ct);
             if (hit is null) continue;

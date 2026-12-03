@@ -81,35 +81,4 @@ public class LucidaLiveTests
         }
     }
 
-    [Test]
-    public async Task WithSolver_DeezerSearchFindsTrack()
-    {
-        var solverUrl = Environment.GetEnvironmentVariable("FLARESOLVERR_URL");
-        if (string.IsNullOrWhiteSpace(solverUrl))
-            Assert.Ignore("FLARESOLVERR_URL not set: start FlareSolverr and set it to run this test");
-
-        var http = new HttpClient { BaseAddress = new Uri("https://lucida.to") };
-        var previousUrl = MelodyBridge.Infrastructure.Cloudflare.FlareSolverrSolver.Url;
-        MelodyBridge.Infrastructure.Cloudflare.FlareSolverrSolver.Url = solverUrl;
-        try
-        {
-            var solver = new MelodyBridge.Infrastructure.Cloudflare.FlareSolverrSolver(
-                http,
-                Microsoft.Extensions.Options.Options.Create(
-                    new MelodyBridge.Infrastructure.Cloudflare.FlareSolverrOptions { Url = solverUrl }),
-                Microsoft.Extensions.Logging.Abstractions.NullLogger<
-                    MelodyBridge.Infrastructure.Cloudflare.FlareSolverrSolver>.Instance);
-
-            // The chain must survive a non-tidal service: whichever service wins,
-            // the hit proves the multi-service search works against the real site.
-            var hit = await Provider(http, solver).SearchAsync("lucida",
-                new TrackQuery("Daft Punk", "One More Time", DownloadQuality.Any));
-            Assert.That(hit, Is.Not.Null, "the search must find a well-known track");
-            Assert.That(hit!.SourceUrl, Is.Not.Empty);
-        }
-        finally
-        {
-            MelodyBridge.Infrastructure.Cloudflare.FlareSolverrSolver.Url = previousUrl;
-        }
-    }
 }

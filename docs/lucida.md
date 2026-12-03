@@ -33,6 +33,15 @@ Auto mode remembers a healthy container and probes again quickly when one is
 missing, so a solver that starts a few seconds after the app is picked up by the
 next track instead of needing a manual button press.
 
+## Service health
+
+Lucida publishes its own account health at `/api/stats`, the JSON behind the
+stats page. Before a search or download the plugin reads it and skips a service
+whose accounts have no history or a success rate below 50%. The answer is
+cached for five minutes. If the stats endpoint cannot be read, the plugin keeps
+its normal behavior and tries the services anyway, so a stats outage never
+blocks a download.
+
 ## Sessions
 
 Cloudflare challenge cookies expire, so when Lucida gets a 403 the plugin asks

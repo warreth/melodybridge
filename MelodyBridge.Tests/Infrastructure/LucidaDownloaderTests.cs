@@ -34,11 +34,17 @@ public class LucidaDownloaderTests
         public Func<HttpRequestMessage, HttpResponseMessage> Respond { get; set; } =
             _ => new HttpResponseMessage(HttpStatusCode.NotFound);
 
+        /// <summary>Overrides the default all-services-working stats answer.</summary>
+        public Func<HttpRequestMessage, HttpResponseMessage>? StatsRespond { get; set; }
+
         public int Requests { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/api/stats", StringComparison.Ordinal))
+                return Task.FromResult(StatsRespond?.Invoke(request) ?? AllServicesStats());
+
             Requests++;
             return Task.FromResult(Respond(request));
         }
@@ -59,6 +65,20 @@ public class LucidaDownloaderTests
     {
         Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
     };
+
+    private static HttpResponseMessage AllServicesStats()
+    {
+        var accounts = new Dictionary<string, object>();
+        foreach (var service in new[] { "qobuz", "amazon", "deezer", "tidal" })
+        {
+            accounts[service] = new Dictionary<string, object>
+            {
+                ["default"] = new { success = 9, failed = 1, total = 10, percent = 0.9 },
+            };
+        }
+
+        return Json(HttpStatusCode.OK, new { all = new { accounts } });
+    }
 
     private static HttpResponseMessage Html(string pageData) => new(HttpStatusCode.OK)
     {
@@ -200,6 +220,41 @@ public class LucidaDownloaderTests
                 "the canonical page-data URL is submitted, not our lucida wrapper URL");
         });
         Directory.Delete(dir, recursive: true);
+    }
+
+    [Test]
+    public async Task DownloadAsync_WhenTheServiceHasNoWorkingAccount_StopsBeforeThePage()
+    {
+        var solver = new StubSolver();
+        var handler = new StubHttpMessageHandler
+        {
+            StatsRespond = _ => Json(HttpStatusCode.OK, new
+            {
+                all = new
+                {
+                    accounts = new Dictionary<string, object>
+                    {
+                        ["qobuz"] = new Dictionary<string, object>
+                        {
+                            ["US"] = new { success = 9, failed = 1, total = 10, percent = 0.9 },
+                        },
+                        ["deezer"] = new Dictionary<string, object>(),
+                    },
+                },
+            }),
+        };
+        var downloader = Create(solver, handler, out _);
+
+        var result = await downloader.DownloadAsync(
+            "https://www.deezer.com/track/1853510417", Path.GetTempPath(), "melody-gate");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.ErrorMessage, Does.Contain("no working deezer account"));
+            Assert.That(handler.Requests, Is.Zero,
+                "the dead service must not reach the page-data request");
+        });
     }
 
     [Test]
