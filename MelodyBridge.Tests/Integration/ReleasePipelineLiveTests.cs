@@ -50,10 +50,9 @@ public class ReleasePipelineLiveTests
 
     private const string JobName = "Release E2E";
 
-    /// <summary>A real 30-second song can be smaller than 100 KB on a
-    /// low-bitrate source. This still rejects stubs; duration and integrity
-    /// checks carry the real quality guarantee.</summary>
-    private const long MinimumAudioBytes = 32 * 1024;
+    /// <summary>A full track in the release gate is larger than this; a
+    /// smaller file is treated as a snippet or stub rather than evidence.</summary>
+    private const long MinimumAudioBytes = 100 * 1024;
 
     private string _root = null!;
     private string _musicDir = null!;
