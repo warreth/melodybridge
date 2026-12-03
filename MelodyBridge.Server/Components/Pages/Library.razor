@@ -836,6 +836,11 @@
                 sourceMissing = source is not { Enabled: true }
                     || !Directory.Exists(source.RootPath);
             }
+            else
+            {
+                sourceMissing = string.IsNullOrWhiteSpace(sourceRoot)
+                    || !Directory.Exists(sourceRoot);
+            }
             var sameDisk = !missing
                 && !sourceMissing
                 && !string.IsNullOrWhiteSpace(sourceRoot)

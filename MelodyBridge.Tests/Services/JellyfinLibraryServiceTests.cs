@@ -342,6 +342,42 @@ public class JellyfinLibraryServiceTests
     }
 
     [Test]
+    public async Task Check_MissingNamedSourceFolder_IsRejected()
+    {
+        var archive = await _archiveProfiles.SaveAsync(new ArchiveProfileEntity
+        {
+            Name = "Missing Opus",
+            RootPath = Path.Combine(_root, "missing-archive"),
+            Format = "opus:128",
+            Enabled = true,
+        });
+        var profile = Profile();
+        profile.JellyfinLibrarySource = archive.Id;
+
+        var check = await _service.CheckAsync(profile);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("does not exist"));
+        });
+    }
+
+    [Test]
+    public async Task Check_MissingPrimarySourceFolder_IsRejected()
+    {
+        await _settings.SetAsync("music_path", Path.Combine(_root, "missing-music"));
+
+        var check = await _service.CheckAsync(Profile());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("music folder does not exist"));
+        });
+    }
+
+    [Test]
     public async Task Apply_UsesTheSelectedArchiveSource()
     {
         var archiveRoot = Path.Combine(_root, "archive-opus");

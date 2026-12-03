@@ -67,7 +67,9 @@ its replacement exists; a file that is the last link, and any real copy, is
 kept so no music can be lost. The primary file and the chosen archive are never
 deleted. **Default archive** is the global destination; a playlist's own archive
 folder override is separate. Tracks without a default archive copy are skipped
-with a warning, so enable the default archive for their playlists.
+with a warning; enabling the default archive alone does not create an existing
+copy. Run a download or link pass for those tracks, or choose an archive
+destination that already holds them.
 
 ### Publish profiles
 

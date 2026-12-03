@@ -361,6 +361,54 @@ public class LibraryLocationsTests
     }
 
     [Test]
+    public async Task ManagedJellyfinLibrary_PrimarySourceMissing_ShowsWarning()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-primary-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            await _ctx.Services.GetRequiredService<SettingsStore>().SetAsync(
+                "music_path", Path.Combine(root, "missing-music"));
+            var servers = _ctx.Services.GetRequiredService<MediaServerProfileStore>();
+            await servers.SaveAsync(new MediaServerProfile
+            {
+                Id = "jf-primary",
+                Name = "Living room",
+                Kind = "Jellyfin",
+                BaseUrl = "http://jellyfin:8096",
+                ApiKey = "key",
+                JellyfinLibraryPath = root,
+            });
+            await _ctx.Services.GetRequiredService<ArchiveProfileStore>()
+                .SaveManagedAsync(new ArchiveProfileEntity
+                {
+                    Id = "jellyfin:jf-primary",
+                    Name = "Jellyfin library (Living room)",
+                    RootPath = root,
+                    Format = "auto",
+                    Layout = ArchiveProfileLayouts.Album,
+                    HardLink = true,
+                    ManagedBy = "jellyfin:jf-primary",
+                    AlwaysInclude = true,
+                    Enabled = true,
+                });
+
+            var cut = _ctx.Render<Library>();
+
+            cut.WaitForAssertion(() =>
+            {
+                Assert.That(cut.Markup, Does.Contain("Source: Primary downloads"));
+                Assert.That(cut.Markup, Does.Contain("source missing"),
+                    "a missing music folder is a source problem for the primary source too");
+            }, TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
     public async Task ArchiveProfiles_SaveAndDeleteOnTheLibraryPage()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"mb-archive-{Guid.NewGuid():N}");

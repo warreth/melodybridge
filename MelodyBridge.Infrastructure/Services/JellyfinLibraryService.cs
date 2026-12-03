@@ -100,6 +100,14 @@ public sealed class JellyfinLibraryService
                 "Choose a Jellyfin folder outside the selected source archive.",
                 null, appPath, "", false, false, false);
         }
+        if (source.ProfileId is null
+            && !string.IsNullOrWhiteSpace(source.RootPath)
+            && !Directory.Exists(source.RootPath))
+        {
+            return new(false,
+                "The music folder does not exist. Create it or check Settings, Default paths.",
+                null, appPath, "", false, false, false);
+        }
 
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var sameDisk = true;

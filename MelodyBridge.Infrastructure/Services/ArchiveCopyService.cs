@@ -253,10 +253,12 @@ public sealed class ArchiveCopyService
             var sourceId = NormalizeSourceId(profile.SourceProfileId);
             var sourceChanged = !string.Equals(
                 row.SourceProfileId, sourceId, StringComparison.Ordinal);
+            var isSourceSwitch = sourceChanged
+                && previousPath is { Length: > 0 };
 
             if (row.Path is { Length: > 0 } current
                 && PlaylistRules.PathEquals(current, preferred)
-                && !sourceChanged
+                && !isSourceSwitch
                 && string.IsNullOrEmpty(row.Warning)
                 && File.Exists(current)
                 && new FileInfo(current).Length > 0)
@@ -292,7 +294,7 @@ public sealed class ArchiveCopyService
                     // warning is not adopted, and an unverified file
                     // stays unverified on the adopting row too.
                     if (string.IsNullOrEmpty(row.Warning) && File.Exists(target)
-                        && !sourceChanged)
+                        && !isSourceSwitch)
                     {
                         var existingId = TaglibHelper.ReadMelodyId(target);
                         if (!string.IsNullOrEmpty(existingId)
@@ -332,6 +334,17 @@ public sealed class ArchiveCopyService
 
                     if (!adopted)
                     {
+                        if (isSourceSwitch
+                            && PlaylistRules.PathEquals(target, previousPath)
+                            && File.Exists(target)
+                            && !CanReplaceOldTarget(target, sourcePath, track))
+                        {
+                            Fail(row, track, profile,
+                                "source change skipped: the old managed file is the last copy; remove it and run Build missing");
+                            await db.SaveChangesAsync(ct);
+                            continue;
+                        }
+
                         var result = ArchiveCopier.Copy(
                             sourcePath, folder, profile.Format,
                             melodyId: track.MelodyId,
@@ -878,6 +891,37 @@ public sealed class ArchiveCopyService
             ? TimeSpan.FromSeconds(Math.Max(2, source.TotalSeconds * 0.02))
             : (TimeSpan?)null;
         return FileIntegrity.Check(path, sourceDuration, tolerance);
+    }
+
+    /// <summary>
+    /// True when replacing this target cannot remove the last copy of the
+    /// old bytes: it still has another link, or it is one of the known
+    /// sources and that source exists.
+    /// </summary>
+    private bool CanReplaceOldTarget(
+        string targetPath, string sourcePath, TrackEntity track)
+    {
+        if (PlaylistRules.PathEquals(targetPath, sourcePath)
+            || PlaylistRules.PathEquals(targetPath, track.CurrentPath)
+            || PlaylistRules.PathEquals(targetPath, track.ArchivePath))
+        {
+            return false;
+        }
+        if (HardLinks.LinkCount(targetPath) is > 1) return true;
+        if (track.CurrentPath is { Length: > 0 } primary
+            && File.Exists(primary)
+            && HardLinks.SameFile(targetPath, primary))
+        {
+            return true;
+        }
+        if (track.ArchivePath is { Length: > 0 } archive
+            && File.Exists(archive)
+            && HardLinks.SameFile(targetPath, archive))
+        {
+            return true;
+        }
+        return File.Exists(sourcePath)
+            && HardLinks.SameFile(targetPath, sourcePath);
     }
 
     /// <summary>

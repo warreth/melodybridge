@@ -663,8 +663,10 @@ else if (activeTab == "media-servers")
                             {
                                 <small class="text-warn">
                                     Tracks without a default archive copy are skipped with a
-                                    warning. Enable the default archive for their playlists,
-                                    or choose an archive destination that already holds them.
+                                    warning. Enable the default archive for their playlists and
+                                    run a download or link pass; Build missing alone does not
+                                    create the default copy. Or choose an archive destination
+                                    that already holds them.
                                 </small>
                             }
                         </label>
@@ -1411,6 +1413,7 @@ else if (activeTab == "about")
     private List<ArchiveProfileEntity> archiveSources = new();
     private string defaultArchivePath = "";
     private string defaultArchiveFormat = "auto";
+    private string sourceMusicPath = "/music";
     private MediaServerProfile? editingProfile;
     private bool editingIsNew;
     private bool migratedFromOldSettings;
@@ -2224,6 +2227,7 @@ else if (activeTab == "about")
             .ToList();
         defaultArchivePath = await AppSettings.GetAsync("archive_path", "");
         defaultArchiveFormat = await AppSettings.GetAsync("archive_format", "auto");
+        sourceMusicPath = await AppSettings.GetAsync("music_path", "/music");
     }
 
     private static string SourceFormatLabel(string? format)
@@ -2235,7 +2239,11 @@ else if (activeTab == "about")
     private bool JellyfinSourceAvailable(MediaServerProfile profile)
     {
         var source = profile.JellyfinLibrarySource?.Trim() ?? "";
-        if (source.Length == 0) return true;
+        if (source.Length == 0)
+        {
+            return !string.IsNullOrWhiteSpace(sourceMusicPath)
+                && Directory.Exists(sourceMusicPath);
+        }
         if (string.Equals(source, SyncSourceVariants.DefaultArchive,
                 StringComparison.OrdinalIgnoreCase))
         {

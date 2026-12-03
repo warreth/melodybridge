@@ -428,6 +428,8 @@ public class SettingsPageTests
     public void Settings_JellyfinLibraryStatus_ReflectsTheManagedRoot()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-status-{Guid.NewGuid():N}");
+        _ctx.Services.GetRequiredService<MelodyBridge.Infrastructure.Services.SettingsStore>()
+            .SetAsync("music_path", Path.GetTempPath()).GetAwaiter().GetResult();
         var profiles = _ctx.Services.GetRequiredService<
             MelodyBridge.Infrastructure.Services.MediaServerProfileStore>();
         profiles.SaveAsync(new MelodyBridge.Infrastructure.Services.MediaServerProfile
