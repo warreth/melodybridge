@@ -62,6 +62,26 @@ public class LucidaSearchProviderTests
     };
 
     [Test]
+    public async Task SearchAsync_ParsesJson5PageData()
+    {
+        var solver = new StubSolver();
+        var handler = new StubHttpMessageHandler();
+        handler.Respond = _ => Html(
+            ",{\"type\":\"data\",\"data\":{tracks:[{title:\"Never Gonna Give You Up\",artists:[{name:\"Rick Astley\"}],url:\"https://qobuz.com/track/2\",duration:213000}]}");
+
+        var provider = Create(solver, handler, out _);
+        var hit = await provider.SearchAsync("lucida",
+            new TrackQuery("Rick Astley", "Never Gonna Give You Up", DownloadQuality.Any));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hit, Is.Not.Null, "unquoted keys are the real SvelteKit shape");
+            Assert.That(hit!.SourceUrl, Is.EqualTo("https://qobuz.com/track/2"));
+            Assert.That(hit.Title, Is.EqualTo("Never Gonna Give You Up"));
+        });
+    }
+
+    [Test]
     public async Task SearchAsync_ParsesEmbeddedTracks_AndRanksBestMatch()
     {
         var solver = new StubSolver();
@@ -69,9 +89,9 @@ public class LucidaSearchProviderTests
         handler.Respond = request =>
         {
             Assert.That(request.RequestUri!.ToString(), Does.Contain("service=qobuz"),
-                "the chain starts with Qobuz, which currently resolves through NL");
-            Assert.That(request.RequestUri!.ToString(), Does.Contain("country=NL"),
-                "Qobuz searches its working Netherlands storefront");
+                "the chain starts with Qobuz");
+            Assert.That(request.RequestUri!.ToString(), Does.Contain("country=US"),
+                "Lucida's Qobuz account is US-only right now");
             Assert.That(request.Headers.Contains("Cookie"), Is.True,
                 "the clearance cookie must travel with the request");
             var tracks = new

@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 namespace MelodyBridge.Infrastructure.SearchProviders;
 
 /// <summary>
-/// Searches lucida.to's service chain (Qobuz NL, Amazon, Deezer FR, Tidal
+/// Searches lucida.to's service chain (Qobuz US, Amazon, Deezer FR, Tidal
 /// US) for the Lucida downloader. The site sits behind Cloudflare, so the
 /// session hands out cleared credentials and refreshes them on a challenge.
 /// An ISRC is tried first; lucida's hits carry no ISRC, so a confident title
@@ -20,13 +20,13 @@ public sealed class LucidaSearchProvider : ISearchProvider
     public const string DownloaderId = "lucida";
 
     // Search services lucida.to supports, lossless-oriented and most-covered
-    // first. Qobuz currently resolves through Lucida's Netherlands account,
-    // Amazon selects an account itself, Deezer uses France and Tidal uses
-    // the US storefront. The current community client uses exactly these
-    // defaults; the old US Qobuz storefront returned no usable results.
+    // first. Lucida's Qobuz account is US-only right now, Amazon selects an
+    // account itself, Deezer uses France and Tidal uses the US storefront.
+    // A service whose country list comes back empty answers "Invalid
+    // country"; the chain moves on to the next one.
     private static readonly (string Service, string Country)[] SearchServices =
     [
-        ("qobuz", "NL"),
+        ("qobuz", "US"),
         ("amazon", ""),
         ("deezer", "FR"),
         ("tidal", "US"),
@@ -170,7 +170,7 @@ public sealed class LucidaSearchProvider : ISearchProvider
     {
         try
         {
-            using var doc = JsonDocument.Parse(blob, LucidaSession.JsonOptions);
+            using var doc = LucidaSession.ParsePageData(blob);
             var node = FindTracksNode(doc.RootElement);
             var tracks = node?.GetPropertySafe("tracks");
             if (tracks is not { ValueKind: JsonValueKind.Array }

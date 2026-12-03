@@ -176,8 +176,10 @@ public class LucidaDownloaderTests
                 return Json(HttpStatusCode.OK, new { error = "test-stop" });
             }
 
-            return Html(",{\"type\":\"data\",\"data\":{\"info\":{\"url\":\"https://qobuz.com/track/2\"},\"token\":\""
-                + token + "\",\"csrfFallback\":null}");
+            // The real page data is JSON5: unquoted keys and a numeric
+            // token expiry. A strict JSON reader would return no token.
+            return Html(",{\"type\":\"data\",\"data\":{info:{url:\"https://qobuz.com/track/2\"},token:\""
+                + token + "\",csrfFallback:null,tokenExpiry:1796410293}");
         };
 
         var downloader = Create(solver, handler, out var http);
@@ -190,12 +192,35 @@ public class LucidaDownloaderTests
         {
             Assert.That(loadBody, Does.Contain("\"primary\":\"csrf-real\""),
                 "the site's two atob() calls must be mirrored, or every load is rejected");
-            Assert.That(loadBody, Does.Contain("\"id\":\"NL\""),
-                "Qobuz currently resolves through the Netherlands account");
+            Assert.That(loadBody, Does.Contain("\"id\":\"US\""),
+                "Lucida's Qobuz account is US-only; NL answers Invalid country");
+            Assert.That(loadBody, Does.Contain("\"expiry\":1796410293"),
+                "the page's own token expiry must be submitted, not a made-up one");
             Assert.That(loadBody, Does.Contain("\"url\":\"https://qobuz.com/track/2\""),
                 "the canonical page-data URL is submitted, not our lucida wrapper URL");
         });
         Directory.Delete(dir, recursive: true);
+    }
+
+    [Test]
+    public async Task DownloadAsync_WhenLucidaCannotResolveTheUrl_ReportsItsServerError()
+    {
+        var solver = new StubSolver();
+        var handler = new StubHttpMessageHandler();
+        handler.Respond = _ => Html(
+            ",{\"type\":\"data\",\"data\":{info:{success:false,error:\"Cannot read properties of null (reading 'id')\"},token:null,csrfFallback:null}");
+
+        var downloader = Create(solver, handler, out var http);
+        var result = await downloader.DownloadAsync(
+            "https://www.deezer.com/track/1853510417", Path.GetTempPath(), "melody-error");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.ErrorMessage, Does.Contain("lucida could not resolve the track"),
+                "a service error must not be reported as a missing page token");
+            Assert.That(result.ErrorMessage, Does.Contain("Cannot read properties"));
+        });
     }
 
     [Test]

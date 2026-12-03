@@ -37,5 +37,7 @@ next track instead of needing a manual button press.
 
 Cloudflare challenge cookies expire, so when Lucida gets a 403 the plugin asks
 the solver for fresh credentials and retries the request once, on its own.
-Single-track pages encode the download token with two base64 passes, and the
-plugin mirrors that decoding before it submits the load request.
+The page data is JSON5, not strict JSON, so the plugin parses unquoted keys and
+single-quoted strings before it looks for the token. Single-track pages encode
+the download token with two base64 passes, and the plugin mirrors that decoding
+before it submits the load request.

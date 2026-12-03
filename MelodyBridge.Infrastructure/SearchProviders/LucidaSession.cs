@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Json5Core;
 using MelodyBridge.Core;
 using Microsoft.Extensions.Logging;
 
@@ -153,6 +154,19 @@ public sealed class LucidaSession
         if (!string.IsNullOrWhiteSpace(credentials.CookieHeader))
             clone.Headers.Add("Cookie", credentials.CookieHeader);
         return clone;
+    }
+
+    /// <summary>
+    /// Parses the SvelteKit page-data blob. The site serializes it as JSON5:
+    /// unquoted keys, single-quoted strings and trailing commas. A strict
+    /// JSON reader rejects every real page, which looked exactly like a page
+    /// with no token.
+    /// </summary>
+    public static JsonDocument ParsePageData(string blob)
+    {
+        var value = Json5.ToObject<Dictionary<string, object>>(blob)
+            ?? throw new InvalidDataException("lucida page data is empty");
+        return JsonDocument.Parse(JsonSerializer.Serialize(value));
     }
 
     /// <summary>Reads a string property from a JSON body, or null.</summary>

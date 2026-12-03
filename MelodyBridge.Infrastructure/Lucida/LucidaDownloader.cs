@@ -109,9 +109,13 @@ public class LucidaDownloader : IDownloader
             }
 
             var baseUrl = _session.CurrentBaseUrl;
+            var country = CountryFor(sourceUrl);
             var pageDataUrl = sourceUrl.StartsWith(baseUrl, StringComparison.OrdinalIgnoreCase)
                 ? sourceUrl
                 : $"{baseUrl}/?url={Uri.EscapeDataString(sourceUrl)}";
+            if (country.Length > 0)
+                pageDataUrl += (pageDataUrl.Contains('?') ? "&" : "?")
+                    + "country=" + Uri.EscapeDataString(country);
             using var pageRequest = new HttpRequestMessage(HttpMethod.Get, pageDataUrl);
             pageRequest.Headers.UserAgent.ParseAdd(credentials.UserAgent);
             pageRequest.Headers.AcceptLanguage.ParseAdd("en-US,en;q=0.8");
@@ -127,12 +131,15 @@ public class LucidaDownloader : IDownloader
             var track = ExtractTrackWithToken(blob, sourceUrl);
             if (track is null)
                 return new DownloaderDownloadResult(false, null, "no track token found on the page");
+            if (!string.IsNullOrWhiteSpace(track.Value.Error))
+                return new DownloaderDownloadResult(false, null,
+                    "lucida could not resolve the track: " + track.Value.Error);
 
             // The site's current single-track pages carry the token encoded
             // twice with atob() (base64). Sending the encoded value makes
             // /api/load reject every submission, which looked like "search
             // works, downloads never do". ExtractTrackWithToken decodes it.
-            var country = CountryFor(sourceUrl);
+            var expiry = track.Value.Expiry is { } seconds ? (object)seconds : "1h";
             var loadBody = JsonSerializer.Serialize(new
             {
                 account = new { id = country.Length > 0 ? country : "auto", type = "country" },
@@ -143,7 +150,7 @@ public class LucidaDownloader : IDownloader
                 @private = false,
                 token = new
                 {
-                    expiry = "1h",
+                    expiry,
                     primary = track.Value.Csrf,
                     secondary = track.Value.CsrfFallback,
                 },
@@ -282,15 +289,24 @@ public class LucidaDownloader : IDownloader
         }
     }
 
-    private readonly record struct TrackToken(string Csrf, string? CsrfFallback, string? Url);
+    private readonly record struct TrackToken(
+        string Csrf, string? CsrfFallback, string? Url, string? Error = null, long? Expiry = null);
 
     private static TrackToken? ExtractTrackWithToken(string blob, string sourceUrl)
     {
         try
         {
-            using var doc = JsonDocument.Parse(blob, LucidaSession.JsonOptions);
+            using var doc = LucidaSession.ParsePageData(blob);
             var root = doc.RootElement;
             var info = root.GetPropertySafe("info");
+
+            // Lucida returns a normal page with success:false when its own
+            // resolver fails. That is not a parser miss and must not look
+            // like "no token found".
+            if (info?.GetPropertySafe("success")?.ValueKind == JsonValueKind.False)
+                return new TrackToken("", null, null,
+                    info.Value.GetPropertySafe("error")?.GetString()
+                    ?? "the service did not return track data");
 
             // Single track pages: token at the top level, encoded twice with
             // atob() by the web client. Album pages carry csrf per track;
@@ -306,7 +322,13 @@ public class LucidaDownloader : IDownloader
             var url = info?.GetPropertySafe("url")?.GetString()
                 ?? root.GetPropertySafe("url")?.GetString()
                 ?? sourceUrl;
-            return new TrackToken(csrf!, fallback, url);
+
+            long? expiry = null;
+            if (root.GetPropertySafe("tokenExpiry") is { ValueKind: JsonValueKind.Number } expiryElement
+                && expiryElement.TryGetInt64(out var seconds))
+                expiry = seconds;
+
+            return new TrackToken(csrf!, fallback, url, null, expiry);
         }
         catch
         {
@@ -349,7 +371,9 @@ public class LucidaDownloader : IDownloader
         var host = Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri)
             ? uri.Host.ToLowerInvariant()
             : sourceUrl.ToLowerInvariant();
-        if (host.Contains("qobuz")) return "NL";
+        // Lucida's Qobuz account is US-only right now; the old NL default
+        // makes the page resolver answer "Invalid country for qobuz".
+        if (host.Contains("qobuz")) return "US";
         if (host.Contains("deezer")) return "FR";
         if (host.Contains("tidal")) return "US";
         // Amazon and SoundCloud pick an account themselves.
