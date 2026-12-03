@@ -211,6 +211,22 @@ public class LibraryLocationsTests
                     IsHardLink = true,
                     SizeBytes = 1024,
                 });
+                db.Tracks.Add(new TrackEntity
+                {
+                    Id = 9003,
+                    MelodyId = "managed-ui-missing-source",
+                    Title = "Missing source",
+                    CurrentPath = Path.Combine(root, "missing-source.mp3"),
+                    DownloadStatus = "downloaded",
+                });
+                db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+                {
+                    TrackId = 9003,
+                    ProfileId = managed.Id,
+                    Path = null,
+                    Warning = "the selected source archive copy is missing",
+                    SizeBytes = 0,
+                });
                 await db.SaveChangesAsync();
             }
 
@@ -227,6 +243,9 @@ public class LibraryLocationsTests
                     Assert.That(row.TextContent, Does.Contain("Artist/Album"));
                     Assert.That(row.TextContent, Does.Contain("hardlinked"));
                     Assert.That(row.TextContent, Does.Contain("Source: Default archive (Opus 128 kbps)"));
+                    Assert.That(row.TextContent, Does.Contain("1 warnings"),
+                        "a failed source row without a path still counts as a warning");
+                    Assert.That(row.TextContent, Does.Contain("source missing"));
                     Assert.That(row.TextContent, Does.Contain("1 file"));
                     Assert.That(row.TextContent, Does.Not.Contain("2 files"),
                         "a row from the old folder does not count as a file in this one");
@@ -664,7 +683,13 @@ public class LibraryLocationsTests
             }
 
             var cut = _ctx.Render<Library>();
-            cut.WaitForAssertion(() => Assert.That(cut.Markup, Does.Contain(oldArchive)));
+            cut.WaitForAssertion(() =>
+            {
+                Assert.That(cut.Markup, Does.Contain(oldArchive));
+                Assert.That(cut.FindAll(".archive-default-row button")
+                    .Any(button => button.TextContent.Trim() == "Edit"), Is.True,
+                    "wait for the destination row before clicking");
+            });
 
             cut.FindAll(".archive-default-row button")
                 .First(b => b.TextContent.Trim() == "Edit").Click();

@@ -257,8 +257,8 @@
                             @if (managed.SourceMissing)
                             {
                                 <small class="text-warn">
-                                    The selected source archive is missing. Choose another source
-                                    in Settings; the current files stay on disk.
+                                    The selected source archive is missing or unavailable. Choose
+                                    another source in Settings; the current files stay on disk.
                                 </small>
                             }
                         </div>
@@ -736,6 +736,13 @@
             .ToListAsync();
         var managedIds = managedProfiles.Select(profile => profile.Id)
             .ToHashSet(StringComparer.Ordinal);
+        var warningCounts = (await db.TrackArchiveCopies.AsNoTracking()
+                .Where(copy => copy.Warning != null && copy.Warning != "")
+                .Select(copy => copy.ProfileId)
+                .ToListAsync())
+            .GroupBy(profileId => profileId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(),
+                StringComparer.Ordinal);
 
         var byPath = new Dictionary<string, long?>(StringComparer.OrdinalIgnoreCase);
         var unmeasured = new List<(int TrackId, string Path, bool Archive)>();
@@ -795,7 +802,7 @@
                     && LocationContains(profile.RootPath, path))
                 .ToList();
             var hardLinks = copies.Count(copy => copy.IsHardLink);
-            var warnings = copies.Count(copy => !string.IsNullOrWhiteSpace(copy.Warning));
+            var warnings = warningCounts.GetValueOrDefault(profile.Id);
             var missing = !Directory.Exists(profile.RootPath);
             var serverPath = string.IsNullOrWhiteSpace(server?.JellyfinLibraryPathInServer)
                 ? profile.RootPath
@@ -813,7 +820,8 @@
                 sourceLabel = string.IsNullOrWhiteSpace(defaultArchivePath)
                     ? "Default archive (not set up)"
                     : $"Default archive ({SourceFormatText(defaultArchiveFormat)})";
-                sourceMissing = string.IsNullOrWhiteSpace(defaultArchivePath);
+                sourceMissing = string.IsNullOrWhiteSpace(defaultArchivePath)
+                    || !Directory.Exists(defaultArchivePath);
             }
             else if (sourceId.Length > 0)
             {
@@ -825,7 +833,8 @@
                     : source.Enabled
                         ? $"{source.Name} ({SourceFormatText(source.Format)})"
                         : $"{source.Name} (switched off)";
-                sourceMissing = source is not { Enabled: true };
+                sourceMissing = source is not { Enabled: true }
+                    || !Directory.Exists(source.RootPath);
             }
             var sameDisk = !missing
                 && !sourceMissing

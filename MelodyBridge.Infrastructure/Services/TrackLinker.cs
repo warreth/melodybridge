@@ -600,6 +600,7 @@ public sealed class TrackLinker
             // One writer per name, the same rule the archive copy follows:
             // the second worker waits and then sees what the first one
             // left there.
+            var linked = false;
             using (var scope = await _pathLocks.AcquireAsync(archiveLink, ct))
             {
                 var replaceExisting = !PlaylistRules.PathEquals(archiveLink, existingArchive)
@@ -612,9 +613,13 @@ public sealed class TrackLinker
                 {
                     track.ArchivePath = archiveLink;
                     track.ArchiveSizeBytes = FileSizeOf(archiveLink);
-                    await FinishAsync();
-                    return;
+                    linked = true;
                 }
+            }
+            if (linked)
+            {
+                await FinishAsync();
+                return;
             }
         }
         await ArchiveDownloadedTrackAsync(track, db, ct);
@@ -696,6 +701,7 @@ public sealed class TrackLinker
                     track.ArchivePath = targetPath;
                     track.ArchiveSizeBytes = FileSizeOf(targetPath);
                     ClearArchiveWarning(track);
+                    nameLock.Dispose();
                     return await FinishAsync(ArchiveOutcome.Written);
                 }
                 if (integrity.ToolMissing || integrity.ToolFailed)
@@ -704,6 +710,7 @@ public sealed class TrackLinker
                     track.ArchiveSizeBytes = FileSizeOf(targetPath);
                     SetArchiveWarning(track,
                         $"archive copy unverified: {integrity.Reason}");
+                    nameLock.Dispose();
                     return await FinishAsync(ArchiveOutcome.Written);
                 }
             }
@@ -735,6 +742,7 @@ public sealed class TrackLinker
             {
                 ClearArchiveWarning(track);
             }
+            nameLock.Dispose();
             return await FinishAsync(ArchiveOutcome.Written);
         }
 
@@ -752,6 +760,7 @@ public sealed class TrackLinker
             ? $"archive copy failed: {result.Reason}"
             : $"archive copy failed: {result.Reason} (the previous copy was kept)";
         SetArchiveWarning(track, failure);
+        nameLock.Dispose();
         return await FinishAsync(ArchiveOutcome.Failed);
     }
 

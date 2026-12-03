@@ -63,8 +63,10 @@ Jellyfin: Dashboard, Libraries, Add media library, Music. Clearing the folder
 stops the managed library and leaves its files on disk; the old folder stays
 out of library scans, so remove it yourself when you no longer need it.
 Changing the source rebuilds the folder and removes each old managed link once
-its replacement exists; the primary file and the chosen archive are never
-deleted.
+its replacement exists; a file that is the last link, and any real copy, is
+kept so no music can be lost. The primary file and the chosen archive are never
+deleted. The **Default archive** here is the global destination; a playlist's
+own archive folder override is a separate setting.
 
 ### Publish profiles
 

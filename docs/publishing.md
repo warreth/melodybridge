@@ -168,9 +168,11 @@ from MelodyBridge, so the Jellyfin playlist keeps the image you know from
 Spotify.
 
 Changing the source rebuilds the album folder. Each old managed link is removed
-after its replacement is on disk; the primary file and the selected archive are
-never deleted. Advanced archive destinations remain available for more than
-one Jellyfin library or a separate transcode.
+after its replacement is on disk; a file that is the last link, and any real
+copy, is kept. The primary file and the selected archive are never deleted.
+Advanced archive destinations remain available for more than one Jellyfin
+library or a separate transcode. The default archive is the global destination;
+a playlist's own archive folder override is separate.
 
 ## Schedules
 

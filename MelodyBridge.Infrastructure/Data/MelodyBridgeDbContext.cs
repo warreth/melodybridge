@@ -67,6 +67,7 @@ public class MelodyBridgeDbContext : DbContext
             e.HasIndex(c => new { c.TrackId, c.ProfileId }).IsUnique();
             e.HasIndex(c => c.Path);
             e.Property(c => c.Path).HasMaxLength(2048);
+            e.Property(c => c.SourceProfileId).HasMaxLength(64);
             e.Property(c => c.Warning).HasMaxLength(2048);
         });
 
@@ -544,6 +545,10 @@ public class TrackArchiveCopyEntity
     public int TrackId { get; set; }
     public string ProfileId { get; set; } = string.Empty;
     public string? Path { get; set; }
+    /// <summary>Which archive source this managed copy mirrors, so a
+    /// same-extension source change rebuilds instead of trusting the old
+    /// file. Null for a normal profile or a primary source.</summary>
+    public string? SourceProfileId { get; set; }
     /// <summary>True when this copy shares the primary's inode. False for a
     /// real copy or a transcode, so the managed Jellyfin row can be honest
     /// about extra disk usage.</summary>

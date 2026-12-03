@@ -520,6 +520,60 @@ public class TrackLinkerArchiveOwnershipTests
     }
 
     [Test]
+    public async Task ManagedJellyfinSource_SameFolderAsDefault_DoesNotDeadlock()
+    {
+        var primary = Path.Combine(_musicDir, "song.mp3");
+        File.Copy(SourceMp3(), primary, overwrite: true);
+        TaglibHelper.WriteMelodyId(primary, "mb-track-1");
+
+        var settings = new SettingsStore(_factory);
+        var archives = new ArchiveProfileStore(_factory);
+        var named = await archives.SaveAsync(new ArchiveProfileEntity
+        {
+            Name = "Default folder copy",
+            RootPath = _archiveDir,
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Playlist,
+            Enabled = true,
+        });
+        var managed = await archives.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:jf",
+            Name = "Jellyfin library (Jellyfin)",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:jf",
+            AlwaysInclude = true,
+            Enabled = true,
+            SourceProfileId = named.Id,
+        });
+        var copies = new ArchiveCopyService(_factory, settings,
+            NullLogger<ArchiveCopyService>.Instance);
+        var linker = new TrackLinker(_factory, settings, new HardLinkService(),
+            NullLogger<TrackLinker>.Instance, archiveCopies: copies);
+
+        await using var db = _factory.CreateDbContext();
+        var track = NewTrack("mb-track-1", primary);
+        db.Tracks.Add(track);
+        await db.SaveChangesAsync();
+
+        var outcome = await linker.ArchiveDownloadedTrackAsync(
+                track, db, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await using var check = _factory.CreateDbContext();
+        var managedCopy = await check.TrackArchiveCopies.AsNoTracking()
+            .SingleAsync(copy => copy.ProfileId == managed.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome, Is.EqualTo(ArchiveOutcome.Written));
+            Assert.That(File.Exists(managedCopy.Path), Is.True);
+        });
+    }
+
+    [Test]
     public async Task ArchiveCopy_TakesAVariantWhenTheNameCarriesAnotherSongsId()
     {
         // The file on the name belongs to another song. The database does

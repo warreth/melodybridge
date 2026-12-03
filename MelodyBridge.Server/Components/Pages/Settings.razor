@@ -481,8 +481,8 @@ else if (activeTab == "media-servers")
             {
                 <div class="hint-box">
                     <strong>Jellyfin library needs repair.</strong>
-                    The managed library does not match the folder in the connection.
-                    Open the connection and save it again to rebuild it.
+                    The managed library does not match the folder or source in the connection.
+                    Open the connection and choose a valid folder and source, then save it again.
                     <button class="btn-modern secondary small"
                             @onclick="() => EditProfile(JellyfinProfilesNeedingRepair[0])">
                         Repair Jellyfin library
@@ -2229,10 +2229,12 @@ else if (activeTab == "about")
         if (string.Equals(source, SyncSourceVariants.DefaultArchive,
                 StringComparison.OrdinalIgnoreCase))
         {
-            return !string.IsNullOrWhiteSpace(defaultArchivePath);
+            return !string.IsNullOrWhiteSpace(defaultArchivePath)
+                && Directory.Exists(defaultArchivePath);
         }
         return archiveSources.Any(archive =>
-            string.Equals(archive.Id, source, StringComparison.Ordinal));
+            string.Equals(archive.Id, source, StringComparison.Ordinal)
+            && Directory.Exists(archive.RootPath));
     }
 
     private bool JellyfinLibraryMatches(MediaServerProfile profile)

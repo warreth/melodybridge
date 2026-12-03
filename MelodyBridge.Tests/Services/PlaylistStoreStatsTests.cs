@@ -562,6 +562,8 @@ public class PlaylistStoreStatsTests
                 await db.SaveChangesAsync();
                 await db.Database.ExecuteSqlRawAsync(
                     "ALTER TABLE TrackArchiveCopies DROP COLUMN IsHardLink");
+                await db.Database.ExecuteSqlRawAsync(
+                    "ALTER TABLE TrackArchiveCopies DROP COLUMN SourceProfileId");
             }
 
             await using (var db = factory.CreateDbContext())
@@ -572,6 +574,8 @@ public class PlaylistStoreStatsTests
                 var row = await check.TrackArchiveCopies.AsNoTracking().SingleAsync();
                 Assert.That(row.IsHardLink, Is.False,
                     "a pre-column copy is treated as a real copy until it is checked again");
+                Assert.That(row.SourceProfileId, Is.Null,
+                    "an old copy has no source identity and is rebuilt on the next managed pass");
             }
         }
         finally

@@ -115,6 +115,9 @@ public static class SchemaPatcher
         // Remember whether a copy shares the primary's inode, so the managed
         // Jellyfin row can say "no extra space" honestly.
         ("TrackArchiveCopies", "IsHardLink", "INTEGER NOT NULL DEFAULT 0"),
+        // Which archive source a managed copy mirrors, so a source change
+        // with the same extension still rebuilds.
+        ("TrackArchiveCopies", "SourceProfileId", "TEXT NULL"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -165,6 +168,7 @@ public static class SchemaPatcher
                 ProfileId TEXT NOT NULL,
                 Path TEXT NULL,
                 IsHardLink INTEGER NOT NULL DEFAULT 0,
+                SourceProfileId TEXT NULL,
                 SizeBytes INTEGER NOT NULL DEFAULT 0,
                 Warning TEXT NULL,
                 UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'

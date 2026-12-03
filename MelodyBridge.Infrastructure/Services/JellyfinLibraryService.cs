@@ -90,6 +90,16 @@ public sealed class JellyfinLibraryService
         var source = await ResolveSourceAsync(profile, ct);
         if (source.Error is { Length: > 0 } sourceError)
             return new(false, sourceError, null, appPath, "", false, false, false);
+        if (source.ProfileId is not null
+            && !string.IsNullOrWhiteSpace(source.RootPath)
+            && (PlaylistRules.PathEquals(appPath, source.RootPath)
+                || PlaylistRules.PathIsUnder(appPath, new[] { source.RootPath })
+                || PlaylistRules.PathIsUnder(source.RootPath, new[] { appPath })))
+        {
+            return new(false,
+                "Choose a Jellyfin folder outside the selected source archive.",
+                null, appPath, "", false, false, false);
+        }
 
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var sameDisk = true;

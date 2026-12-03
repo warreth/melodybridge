@@ -495,9 +495,10 @@ archive list and shown read-only on the Library page, because the connection
 owns it. Clearing the folder or removing the connection retires the profile:
 the files stay on disk and the old folder stays out of library scans, so remove
 the files yourself when you no longer need them. Changing the source rebuilds
-the tree and removes old managed links after their replacements exist; the
-primary and the chosen archive are never deleted. The advanced route above is
-still there for a second library or for transcoded copies.
+the tree and removes old managed links after their replacements exist; a file
+that is the last link, and any real copy, is kept. The primary and the chosen
+archive are never deleted. The advanced route above is still there for a second
+library or for transcoded copies.
 
 Archive copies written before the cover handover are repaired by **Re-tag
 library** on the Advanced page. It copies the primary's embedded cover into

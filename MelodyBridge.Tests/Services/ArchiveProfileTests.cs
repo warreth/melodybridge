@@ -760,6 +760,198 @@ public class ArchiveProfileTests
     }
 
     [Test]
+    public async Task ManagedJellyfinLibrary_SourceIsBuiltWhenPlaylistDoesNotSelectIt()
+    {
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        var selected = await AddProfileAsync("Selected", "archive-selected");
+        var opus = await AddProfileAsync("Opus", "archive-opus", "opus:128");
+        await using (var db = _factory.CreateDbContext())
+        {
+            var playlist = await db.Playlists.SingleAsync(p => p.Id == "p1");
+            playlist.ArchiveProfileIds = selected.Id;
+            await db.SaveChangesAsync();
+        }
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library (Jellyfin)",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+            SourceProfileId = opus.Id,
+        });
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            var rows = await db.TrackArchiveCopies.AsNoTracking()
+                .Where(copy => copy.TrackId == 1)
+                .ToListAsync();
+            Assert.Multiple(() =>
+            {
+                Assert.That(rows.Select(copy => copy.ProfileId),
+                    Is.EquivalentTo(new[] { selected.Id, opus.Id, managed.Id }),
+                    "the managed source is built even when the playlist does not tick it");
+                Assert.That(File.Exists(rows.Single(copy => copy.ProfileId == opus.Id).Path), Is.True);
+                Assert.That(Path.GetExtension(rows.Single(copy => copy.ProfileId == managed.Id).Path),
+                    Is.EqualTo(".opus"));
+            });
+        }
+    }
+
+    [Test]
+    public async Task ManagedJellyfinLibrary_SameExtensionSourceChange_UpdatesTheSource()
+    {
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        var auto = await AddProfileAsync("Auto", "archive-auto");
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library (Jellyfin)",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+
+        managed.SourceProfileId = auto.Id;
+        await _profiles.SaveManagedAsync(managed);
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            var copy = await db.TrackArchiveCopies.AsNoTracking()
+                .SingleAsync(row => row.ProfileId == managed.Id);
+            Assert.Multiple(() =>
+            {
+                Assert.That(copy.SourceProfileId, Is.EqualTo(auto.Id),
+                    "the same target path is rebuilt for the new source identity");
+                Assert.That(File.Exists(copy.Path), Is.True);
+            });
+        }
+    }
+
+    [Test]
+    public async Task ManagedJellyfinLibrary_ChangingSource_KeepsTheDefaultArchivePath()
+    {
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        var opus = await AddProfileAsync("Opus", "archive-opus", "opus:128");
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library (Jellyfin)",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+        string oldManagedPath;
+        await using (var db = _factory.CreateDbContext())
+        {
+            oldManagedPath = (await db.TrackArchiveCopies.AsNoTracking()
+                .SingleAsync(row => row.ProfileId == managed.Id)).Path!;
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            track.ArchivePath = oldManagedPath;
+            await db.SaveChangesAsync();
+        }
+
+        managed.SourceProfileId = opus.Id;
+        await _profiles.SaveManagedAsync(managed);
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+
+        Assert.That(File.Exists(oldManagedPath), Is.True,
+            "a path that is the default archive is never removed as an old managed link");
+    }
+
+    [Test]
+    public async Task ManagedJellyfinLibrary_ChangingSource_KeepsALastLinkWithAStaleFlag()
+    {
+        await SetTrackAlbumAsync(1, "Homework", "Daft Punk");
+        var opus = await AddProfileAsync("Opus", "archive-opus", "opus:128");
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+        var managed = await _profiles.SaveManagedAsync(new ArchiveProfileEntity
+        {
+            Id = "jellyfin:p1",
+            Name = "Jellyfin library (Jellyfin)",
+            RootPath = Path.Combine(_root, "jellyfin"),
+            Format = "auto",
+            Layout = ArchiveProfileLayouts.Album,
+            HardLink = true,
+            ManagedBy = "jellyfin:p1",
+            AlwaysInclude = true,
+            Enabled = true,
+        });
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+        string oldManagedPath;
+        await using (var db = _factory.CreateDbContext())
+        {
+            var row = await db.TrackArchiveCopies.SingleAsync(
+                copy => copy.ProfileId == managed.Id);
+            oldManagedPath = row.Path!;
+            row.IsHardLink = false;
+            await db.SaveChangesAsync();
+        }
+        File.Delete(_primary);
+
+        managed.SourceProfileId = opus.Id;
+        await _profiles.SaveManagedAsync(managed);
+        await using (var db = _factory.CreateDbContext())
+        {
+            var track = await db.Tracks.SingleAsync(t => t.Id == 1);
+            await _copies.ArchiveExtraCopiesAsync(track, db);
+        }
+
+        Assert.That(File.Exists(oldManagedPath), Is.True,
+            "the last link is kept even when the old row's flag says it is a copy");
+    }
+
+    [Test]
     public async Task PlaylistLayout_StillUsesThePlaylistFolder()
     {
         await _settings.SetAsync("playlist_folders", "true");
