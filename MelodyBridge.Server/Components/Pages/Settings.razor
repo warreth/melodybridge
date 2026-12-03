@@ -2069,6 +2069,7 @@ else if (activeTab == "about")
                 savedMusicPath, newMusicPath, null, null);
             await db.SaveChangesAsync();
             if (newMusicPath.Length > 0) savedMusicPath = newMusicPath;
+            sourceMusicPath = newMusicPath;
             await LoadInitSettingsAsync(); // the default pill reads fresh rows
 
             dirty = false;

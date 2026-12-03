@@ -340,7 +340,7 @@ public sealed class ArchiveCopyService
                             && !CanReplaceOldTarget(target, sourcePath, track))
                         {
                             Fail(row, track, profile,
-                                "source change skipped: the old managed file is the last copy; remove it and run Build missing");
+                                "source change skipped: the old managed file is protected (last link or current source); keep or relocate it, then run Build missing");
                             await db.SaveChangesAsync(ct);
                             continue;
                         }

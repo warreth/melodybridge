@@ -645,6 +645,58 @@ public class SettingsPageTests
     }
 
     [Test]
+    public void Settings_MissingPrimarySource_ShowsRepair()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"mb-jellyfin-primary-source-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var profiles = _ctx.Services.GetRequiredService<
+                MelodyBridge.Infrastructure.Services.MediaServerProfileStore>();
+            var settings = _ctx.Services.GetRequiredService<
+                MelodyBridge.Infrastructure.Services.SettingsStore>();
+            settings.SetAsync("music_path",
+                Path.Combine(Path.GetTempPath(), $"mb-missing-music-{Guid.NewGuid():N}"))
+                .GetAwaiter().GetResult();
+            profiles.SaveAsync(new MelodyBridge.Infrastructure.Services.MediaServerProfile
+            {
+                Id = "jf-primary-source",
+                Name = "Living room",
+                Kind = "Jellyfin",
+                BaseUrl = "http://media:8096",
+                ApiKey = "key",
+                JellyfinLibraryPath = folder,
+            }).GetAwaiter().GetResult();
+            _ctx.Services.GetRequiredService<
+                    MelodyBridge.Infrastructure.Services.ArchiveProfileStore>()
+                .SaveManagedAsync(new MelodyBridge.Infrastructure.Data.ArchiveProfileEntity
+                {
+                    Id = "jellyfin:jf-primary-source",
+                    Name = "Jellyfin library (Living room)",
+                    RootPath = folder,
+                    Format = "auto",
+                    Layout = MelodyBridge.Infrastructure.Services.ArchiveProfileLayouts.Album,
+                    HardLink = true,
+                    ManagedBy = "jellyfin:jf-primary-source",
+                    AlwaysInclude = true,
+                    Enabled = true,
+                }).GetAwaiter().GetResult();
+
+            var cut = _ctx.Render<Settings>();
+            cut.FindAll("button.tab-link").First(b => b.TextContent == "Media servers").Click();
+
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.Markup, Does.Contain("library needs repair"),
+                    "a missing primary music folder is a repair state"),
+                TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            try { Directory.Delete(folder, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
     public void Settings_JellyfinProfile_ExplainsTheManagedLibraryAndAllowsSkipping()
     {
         var profiles = _ctx.Services.GetRequiredService<

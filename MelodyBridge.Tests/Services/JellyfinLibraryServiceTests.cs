@@ -373,7 +373,22 @@ public class JellyfinLibraryServiceTests
         Assert.Multiple(() =>
         {
             Assert.That(check.Ok, Is.False);
-            Assert.That(check.Error, Does.Contain("music folder does not exist"));
+            Assert.That(check.Error, Does.Contain("music folder"));
+            Assert.That(check.Error, Does.Contain("does not exist"));
+        });
+    }
+
+    [Test]
+    public async Task Check_EmptyPrimarySourceFolder_IsRejected()
+    {
+        await _settings.SetAsync("music_path", "");
+
+        var check = await _service.CheckAsync(Profile());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Ok, Is.False);
+            Assert.That(check.Error, Does.Contain("not set"));
         });
     }
 

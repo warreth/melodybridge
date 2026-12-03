@@ -101,11 +101,11 @@ public sealed class JellyfinLibraryService
                 null, appPath, "", false, false, false);
         }
         if (source.ProfileId is null
-            && !string.IsNullOrWhiteSpace(source.RootPath)
-            && !Directory.Exists(source.RootPath))
+            && (string.IsNullOrWhiteSpace(source.RootPath)
+                || !Directory.Exists(source.RootPath)))
         {
             return new(false,
-                "The music folder does not exist. Create it or check Settings, Default paths.",
+                "The music folder is not set or does not exist. Check Settings, Default paths.",
                 null, appPath, "", false, false, false);
         }
 
