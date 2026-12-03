@@ -19,15 +19,20 @@ public sealed class FlacMusicSession
 
     private readonly FlacMusicClient _client;
     private readonly IPluginConfig _config;
+    private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<FlacMusicSession> _logger;
     private readonly AvailabilityCache _availability = new();
 
     public FlacMusicSession(
-        FlacMusicClient client, IPluginConfig config, ILogger<FlacMusicSession> logger)
+        FlacMusicClient client,
+        IPluginConfig config,
+        ILogger<FlacMusicSession> logger,
+        IEndpointCatalog? endpoints = null)
     {
         _client = client;
         _config = config;
         _logger = logger;
+        _endpoints = endpoints;
     }
 
     public FlacMusicClient Client => _client;
@@ -38,7 +43,8 @@ public sealed class FlacMusicSession
 
     public async Task<string> BaseUrlAsync(CancellationToken ct)
     {
-        var value = await _config.GetAsync("flacmusic", BaseUrlKey, ct);
+        var value = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, "flacmusic", BaseUrlKey, DefaultBaseUrl, ct);
         var baseUrl = string.IsNullOrWhiteSpace(value) ? DefaultBaseUrl : value.Trim();
         _client.BaseUrl = baseUrl;
         return baseUrl;

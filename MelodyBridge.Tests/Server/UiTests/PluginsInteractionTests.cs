@@ -73,6 +73,7 @@ public class PluginsInteractionTests
         _ctx.Services.AddSingleton(new MelodyBridge.Server.Services.NotificationService());
         _ctx.Services.AddSingleton<MelodyBridge.Infrastructure.Downloaders.YtDlpUpdater>(
             new TestServices.StubYtDlpUpdater());
+        _ctx.Services.AddSingleton<IEndpointCatalog>(new EmptyEndpointCatalog());
     }
 
     private IRenderedComponent<Plugins> RenderPage(params IDownloader[] plugins)

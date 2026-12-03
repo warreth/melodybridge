@@ -24,10 +24,39 @@ public sealed class JumoClient
 {
     public const string Origin = "https://jumo-dl.pages.dev";
 
-    public const string SearchPath = "/qggybiqvrmvapbsrfrlg";
-    public const string FetchPath = "/wydmcqpplrfjrstcj";
-    public const string AlbumPath = "/xtkbpqjnrrhspkqgjp";
-    public const string RegionsPath = "/symdofufvpjpgkmru";
+    // The service rotates these opaque paths between releases. The signed
+    // endpoint manifest can replace them without shipping a new app; these
+    // values are the bootstrap defaults and the offline fallback.
+    public const string SearchPath = "/vsyhquegcdmjivbfyqnl";
+    public const string FetchPath = "/ozkawvklxavyyqcr";
+    public const string AlbumPath = "/snfqdjymywipitfjz";
+    public const string RegionsPath = "/vdbptqeyrubtfxv";
+    public const string DownloadPath = "/oaubdfwhkbnftlgn";
+    public const string ImagePath = "/litdsrxzvcni";
+    public const string LyricsPath = "/ginlixbomkheyoyss";
+    public const string TokenPath = "/rpimbnvfldagaq";
+
+    /// <summary>The endpoints a session resolved for this call.</summary>
+    public sealed record Endpoints(
+        string BaseUrl,
+        string SearchPath,
+        string FetchPath,
+        string AlbumPath,
+        string RegionsPath);
+
+    private string _searchPath = SearchPath;
+    private string _fetchPath = FetchPath;
+
+    /// <summary>
+    /// Points the request-context headers at the paths the caller is about
+    /// to use. Only search and fetch carry the public key and gzip hint, so
+    /// a manifest change must reach this method before the first request.
+    /// </summary>
+    internal void UseEndpoints(Endpoints endpoints)
+    {
+        _searchPath = endpoints.SearchPath;
+        _fetchPath = endpoints.FetchPath;
+    }
 
     private const int MaxAttempts = 6;
     private const int MinRetrySeconds = 1;
@@ -153,10 +182,11 @@ public sealed class JumoClient
         request.Headers.TryAddWithoutValidation("X-Jumo-Sequence", sequence.ToString(CultureInfo.InvariantCulture));
         request.Headers.TryAddWithoutValidation("X-Jumo-Interaction", InteractionHeader(nonce, pathname));
 
-        if (pathname is SearchPath or FetchPath)
+        if (string.Equals(pathname, _searchPath, StringComparison.Ordinal)
+            || string.Equals(pathname, _fetchPath, StringComparison.Ordinal))
         {
             request.Headers.TryAddWithoutValidation("X-Jumo-Public-Key", PublicKey());
-            if (pathname == SearchPath)
+            if (string.Equals(pathname, _searchPath, StringComparison.Ordinal))
                 request.Headers.TryAddWithoutValidation("X-Jumo-Accept-Encoding", "gzip");
         }
     }

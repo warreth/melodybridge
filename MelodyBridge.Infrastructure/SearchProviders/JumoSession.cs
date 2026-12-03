@@ -16,11 +16,17 @@ public sealed class JumoSession
 {
     public const string PluginId = "jumo";
     public const string RegionKey = "region";
+    public const string BaseUrlKey = "base_url";
+    public const string SearchPathKey = "search_path";
+    public const string FetchPathKey = "fetch_path";
+    public const string AlbumPathKey = "album_path";
+    public const string RegionsPathKey = "regions_path";
 
     private static readonly TimeSpan RegionsTtl = TimeSpan.FromMinutes(10);
 
     private readonly JumoClient _client;
     private readonly IPluginConfig _config;
+    private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<JumoSession> _logger;
     private readonly AvailabilityCache _availability = new();
 
@@ -29,14 +35,55 @@ public sealed class JumoSession
     private string? _defaultRegion;
     private List<string> _availableRegions = [];
 
-    public JumoSession(JumoClient client, IPluginConfig config, ILogger<JumoSession> logger)
+    public JumoSession(
+        JumoClient client,
+        IPluginConfig config,
+        ILogger<JumoSession> logger,
+        IEndpointCatalog? endpoints = null)
     {
         _client = client;
         _config = config;
         _logger = logger;
+        _endpoints = endpoints;
     }
 
     public JumoClient Client => _client;
+
+    /// <summary>
+    /// The current Jumo endpoints: user settings first, then the signed
+    /// manifest, then the paths this build shipped with. The client keeps
+    /// the active paths so its request headers follow them too.
+    /// </summary>
+    public async Task<JumoClient.Endpoints> EndpointsAsync(CancellationToken ct = default)
+    {
+        var baseUrl = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, PluginId, BaseUrlKey, JumoClient.Origin, ct);
+        var search = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, PluginId, SearchPathKey, JumoClient.SearchPath, ct);
+        var fetch = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, PluginId, FetchPathKey, JumoClient.FetchPath, ct);
+        var album = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, PluginId, AlbumPathKey, JumoClient.AlbumPath, ct);
+        var regions = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, PluginId, RegionsPathKey, JumoClient.RegionsPath, ct);
+
+        var endpoints = new JumoClient.Endpoints(
+            baseUrl.TrimEnd('/'),
+            NormalizePath(search),
+            NormalizePath(fetch),
+            NormalizePath(album),
+            NormalizePath(regions));
+        _client.UseEndpoints(endpoints);
+        return endpoints;
+    }
+
+    private static string NormalizePath(string value)
+    {
+        var trimmed = value.Trim();
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+            return uri.AbsolutePath;
+        return trimmed.StartsWith('/') ? trimmed : "/" + trimmed;
+    }
 
     public string? LastUnavailableReason { get; private set; }
 
@@ -111,7 +158,8 @@ public sealed class JumoSession
             if (DateTimeOffset.UtcNow - _regionsFetchedAt < RegionsTtl && _defaultRegion is not null)
                 return (_defaultRegion, _availableRegions);
 
-            var response = await _client.ApiGetAsync(JumoClient.Origin + JumoClient.RegionsPath, ct);
+            var endpoints = await EndpointsAsync(ct);
+            var response = await _client.ApiGetAsync(endpoints.BaseUrl + endpoints.RegionsPath, ct);
             if (response.Status != 200) return null;
 
             using var doc = System.Text.Json.JsonDocument.Parse(response.Body);

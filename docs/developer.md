@@ -788,6 +788,30 @@ builder.Services.AddMelodyBridge();
 builder.Services.AddMediaServerSyncs();
 ```
 
+## Community endpoint manifest
+
+Community services move their hosts and opaque API paths without warning. Those URLs have three layers:
+
+1. The built-in default in the plugin client. It keeps a fresh install and an offline server working.
+2. `endpoints/endpoints.json`, signed into `endpoints/endpoints.signed.json` and fetched from the repository's raw GitHub URL. The app verifies the ECDSA P-256 signature with the public key in `EndpointManifestVerifier` before using a value.
+3. The plugin setting. A value the user saved always wins over the manifest.
+
+The catalog fetches shortly after startup and every six hours. It stores the last verified envelope in the `DownloaderSettings` table under the `endpoints` provider, so a restart or a GitHub outage keeps the last known good URLs. A missing plugin or key is normal and returns the caller's default.
+
+Plugins resolve values through `EndpointResolver.ResolveAsync(config, catalog, pluginId, key, fallback, ct)`. Current entries cover Jumo, Rhythmax, Monochrome, FLAC Music, Lucida, the public Tidal token worker and the Spotify TOTP secrets URL. Adding a plugin does not require a code change to the manifest reader: add its id and keys to the JSON, then read them with the same helper.
+
+Manifest values must be absolute `http`/`https` URLs, absolute paths, or a plain host for keys such as `server_domain`. Anything else is ignored.
+
+### Signing the manifest
+
+The private key never enters the repository. Set it as the `ENDPOINTS_SIGNING_KEY` GitHub secret. When `endpoints/endpoints.json` changes on `main`, the `Sign endpoint manifest` workflow signs the exact file bytes and commits `endpoints/endpoints.signed.json`. For local work, put the key outside git and run:
+
+```bash
+node scripts/sign-endpoints.mjs --key /path/to/private-key.pem
+```
+
+The Plugins page shows the current source (built-in, cache or remote), the manifest date and the last check under Routing and tools.
+
 ## Testing
 
 The suite is **NUnit 4** with **Moq** for UI-level DI mocks only.
@@ -879,7 +903,8 @@ MelodyBridge.Tests/
 1. Create a class implementing `IDownloader` in `MelodyBridge.Infrastructure/Downloaders/`.
 2. Register it: `services.AddSingleton<IDownloader, YourPlugin>();`
 3. It appears in the UI (Downloads page) automatically with enable/priority controls.
-4. Add tests in `MelodyBridge.Tests/Integration/`.
+4. If it talks to a community service, read its URLs through `EndpointResolver.ResolveAsync` and add the defaults to `endpoints/endpoints.json`. The plugin works without a manifest entry.
+5. Add tests in `MelodyBridge.Tests/Integration/`.
 
 ## Adding a new playlist source
 

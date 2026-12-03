@@ -55,13 +55,14 @@ public sealed class JumoSearchProvider : ISearchProvider
         try
         {
             var region = await _session.EffectiveRegionAsync(ct);
+            var endpoints = await _session.EndpointsAsync(ct);
 
             foreach (var term in SearchQueries(query))
             {
                 // A small page keeps the request light; the service throttles
                 // heavy API use (live probing saw 503s for a limit of 30 while
                 // smaller pages passed in the same window).
-                var url = JumoClient.Origin + JumoClient.SearchPath
+                var url = endpoints.BaseUrl + endpoints.SearchPath
                     + "?query=" + Uri.EscapeDataString(term)
                     + "&offset=0&limit=10&region=" + Uri.EscapeDataString(region) + "&view=ui";
 

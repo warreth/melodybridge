@@ -59,6 +59,7 @@ public class MonochromeDownloader : IDownloader, IPluginAvailabilityRefresh
 
     private readonly HttpClient _http;
     private readonly IPluginConfig _config;
+    private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<MonochromeDownloader> _logger;
 
     // Availability probe cache: the waterfall asks per track and the
@@ -70,11 +71,16 @@ public class MonochromeDownloader : IDownloader, IPluginAvailabilityRefresh
     private static readonly TimeSpan StreamRequestTimeout = TimeSpan.FromMinutes(8);
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(15);
 
-    public MonochromeDownloader(HttpClient http, IPluginConfig config, ILogger<MonochromeDownloader> logger)
+    public MonochromeDownloader(
+        HttpClient http,
+        IPluginConfig config,
+        ILogger<MonochromeDownloader> logger,
+        IEndpointCatalog? endpoints = null)
     {
         _http = http;
         _config = config;
         _logger = logger;
+        _endpoints = endpoints;
     }
 
     // ── Availability ─────────────────────────────────────────────────────
@@ -90,7 +96,7 @@ public class MonochromeDownloader : IDownloader, IPluginAvailabilityRefresh
             probe.CancelAfter(ProbeTimeout);
             // Probe the endpoint downloads actually use instead of a
             // separate health route that can hang on its own.
-            var url = await MonochromeApi.BaseUrlAsync(_config, Id, ct)
+            var url = await MonochromeApi.BaseUrlAsync(_config, Id, ct, _endpoints)
                 + "/search/tracks?q=monochrome&limit=1";
             using var resp = await _http.GetAsync(url, probe.Token);
             var available = resp.IsSuccessStatusCode;
@@ -153,7 +159,7 @@ public class MonochromeDownloader : IDownloader, IPluginAvailabilityRefresh
         {
             try
             {
-                var baseUrl = await MonochromeApi.BaseUrlAsync(_config, Id, ct);
+                var baseUrl = await MonochromeApi.BaseUrlAsync(_config, Id, ct, _endpoints);
                 using var request = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 request.CancelAfter(StreamRequestTimeout);
 

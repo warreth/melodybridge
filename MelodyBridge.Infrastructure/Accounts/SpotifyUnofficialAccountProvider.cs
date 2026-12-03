@@ -61,6 +61,7 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
     private readonly AccountTokenStore _settings;
     private readonly SpotifyWebSession _session;
     private readonly HttpClient _http;
+    private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<SpotifyUnofficialAccountProvider> _logger;
 
     public string Name => ProviderName;
@@ -74,12 +75,14 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
 
     public SpotifyUnofficialAccountProvider(
         AccountTokenStore settings,
-        ILogger<SpotifyUnofficialAccountProvider> logger)
+        ILogger<SpotifyUnofficialAccountProvider> logger,
+        IEndpointCatalog? endpoints = null)
         : this(settings,
             new SpotifyWebSession(new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SpotifyWebSession>.Instance),
             null,
-            logger)
+            logger,
+            endpoints)
     {
     }
 
@@ -88,11 +91,13 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
         AccountTokenStore settings,
         SpotifyWebSession session,
         HttpClient? http,
-        ILogger<SpotifyUnofficialAccountProvider> logger)
+        ILogger<SpotifyUnofficialAccountProvider> logger,
+        IEndpointCatalog? endpoints = null)
     {
         _settings = settings;
         _session = session;
         _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _endpoints = endpoints;
         _logger = logger;
     }
 
@@ -335,6 +340,15 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
                 "No Spotify session cookie is stored; paste it in the account settings.");
 
         var secretsUrl = await _settings.GetSettingAsync(ProviderName, SecretsUrlKey, ct);
+        if (string.IsNullOrWhiteSpace(secretsUrl))
+        {
+            // The URL can move when the upstream secret list changes. The
+            // manifest carries only the URL, never the secrets themselves.
+            secretsUrl = await EndpointResolver.ResolveAsync(
+                null, _endpoints, "spotify-web", SecretsUrlKey,
+                SpotifyWebSession.DefaultSecretsUrl, ct);
+        }
+
         var token = await _session.GetAccessTokenAsync(cookie, secretsUrl, ct);
 
         HttpResponseMessage? response = null;

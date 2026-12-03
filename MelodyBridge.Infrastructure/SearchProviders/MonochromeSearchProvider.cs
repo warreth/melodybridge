@@ -21,17 +21,22 @@ public sealed class MonochromeSearchProvider : ISearchProvider
 
     private readonly HttpClient _http;
     private readonly IPluginConfig _config;
+    private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<MonochromeSearchProvider> _logger;
 
     /// <summary>The last transport verdict, for the live diagnostics and the card.</summary>
     public string? LastFailure { get; private set; }
 
     public MonochromeSearchProvider(
-        HttpClient http, IPluginConfig config, ILogger<MonochromeSearchProvider> logger)
+        HttpClient http,
+        IPluginConfig config,
+        ILogger<MonochromeSearchProvider> logger,
+        IEndpointCatalog? endpoints = null)
     {
         _http = http;
         _config = config;
         _logger = logger;
+        _endpoints = endpoints;
     }
 
     public string Id => ProviderId;
@@ -71,7 +76,7 @@ public sealed class MonochromeSearchProvider : ISearchProvider
         string searchText, TrackQuery query, bool requireIsrcMatch,
         CancellationToken ct)
     {
-        var baseUrl = await MonochromeApi.BaseUrlAsync(_config, DownloaderId, ct);
+        var baseUrl = await MonochromeApi.BaseUrlAsync(_config, DownloaderId, ct, _endpoints);
         var url = baseUrl + "/search/tracks?q=" + Uri.EscapeDataString(searchText) + "&limit=10";
         try
         {

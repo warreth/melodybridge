@@ -32,6 +32,7 @@ public static class TestServices
         services.AddSingleton(registry);
         services.AddSingleton(changes);
         services.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(dbFactory);
+        services.AddSingleton<IEndpointCatalog>(new EmptyEndpointCatalog());
         services.AddSingleton(store);
         // The coordinator resolves the scoped store per run from the
         // provider the TestContext builds, like the real app does.
@@ -353,4 +354,18 @@ public sealed class SnapshotThenWriteCollector : MelodyBridge.Core.Logging.ILogC
         }
         return snapshot;
     }
+}
+
+/// <summary>Endpoint catalog with no remote manifest, for page tests.</summary>
+public sealed class EmptyEndpointCatalog : IEndpointCatalog
+{
+    public Task<string> ResolveAsync(
+        string pluginId, string key, string fallback, CancellationToken ct = default)
+        => Task.FromResult(fallback);
+
+    public EndpointManifestStatus Status => new(
+        EndpointManifestSource.Bundled, null, null, null, 0);
+
+    public Task<EndpointRefreshResult> RefreshAsync(CancellationToken ct = default)
+        => Task.FromResult(new EndpointRefreshResult(false, null));
 }

@@ -82,6 +82,7 @@ public class PluginsPageTests
         _ctx.Services.AddSingleton(_notifications);
         _ctx.Services.AddSingleton<MelodyBridge.Infrastructure.Downloaders.YtDlpUpdater>(
             new TestServices.StubYtDlpUpdater());
+        _ctx.Services.AddSingleton<IEndpointCatalog>(new EmptyEndpointCatalog());
     }
 
     [TearDown]

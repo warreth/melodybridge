@@ -4,7 +4,9 @@ using MelodyBridge.Infrastructure.Accounts;
 using MelodyBridge.Infrastructure.AppleMusic;
 using MelodyBridge.Infrastructure.Cloudflare;
 using MelodyBridge.Infrastructure.Deezer;
+using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Downloaders;
+using MelodyBridge.Infrastructure.Endpoints;
 using MelodyBridge.Infrastructure.FlacMusic;
 using MelodyBridge.Infrastructure.Jumo;
 using MelodyBridge.Infrastructure.Lucida;
@@ -16,6 +18,7 @@ using MelodyBridge.Infrastructure.Scanning;
 using MelodyBridge.Infrastructure.SearchProviders;
 using MelodyBridge.Infrastructure.Services;
 using MelodyBridge.Infrastructure.Tidal;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -176,7 +179,9 @@ public static class ServiceCollectionExtensions
         });
         services.AddSingleton(sp => new TidalPublicCatalog(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("tidal-public"),
-            sp.GetRequiredService<ILogger<TidalPublicCatalog>>()));
+            sp.GetRequiredService<ILogger<TidalPublicCatalog>>(),
+            sp.GetRequiredService<IPluginConfig>(),
+            sp.GetRequiredService<IEndpointCatalog>()));
         services.AddSingleton<ISearchProvider, TidalSearchProvider>();
         services.AddSingleton<ISearchProviderRegistry, SearchProviderRegistry>();
 
@@ -200,7 +205,8 @@ public static class ServiceCollectionExtensions
             new RhythmaxDownloader(
                 sp.GetRequiredService<RhythmaxClient>(),
                 sp.GetRequiredService<IPluginConfig>(),
-                sp.GetRequiredService<ILogger<RhythmaxDownloader>>()));
+                sp.GetRequiredService<ILogger<RhythmaxDownloader>>(),
+                sp.GetRequiredService<IEndpointCatalog>()));
 
         // Monochrome streams lossless FLAC from its official API; the
         // client allows long transfers, the plugin caps each call itself.
@@ -213,12 +219,14 @@ public static class ServiceCollectionExtensions
             new MonochromeSearchProvider(
                 sp.GetRequiredService<IHttpClientFactory>().CreateClient("monochrome"),
                 sp.GetRequiredService<IPluginConfig>(),
-                sp.GetRequiredService<ILogger<MonochromeSearchProvider>>()));
+                sp.GetRequiredService<ILogger<MonochromeSearchProvider>>(),
+                sp.GetRequiredService<IEndpointCatalog>()));
         services.AddSingleton<IDownloader>(sp =>
             new MonochromeDownloader(
                 sp.GetRequiredService<IHttpClientFactory>().CreateClient("monochrome"),
                 sp.GetRequiredService<IPluginConfig>(),
-                sp.GetRequiredService<ILogger<MonochromeDownloader>>()));
+                sp.GetRequiredService<ILogger<MonochromeDownloader>>(),
+                sp.GetRequiredService<IEndpointCatalog>()));
 
         // Soulseek through the user's own slskd instance: lossless and
         // high-bitrate files, no cloud dependency. Unavailable (and
@@ -250,7 +258,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(sp => new LucidaSession(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("lucida"),
             sp.GetRequiredService<IChallengeSolver>(),
-            sp.GetRequiredService<ILogger<LucidaSession>>()));
+            sp.GetRequiredService<ILogger<LucidaSession>>(),
+            sp.GetRequiredService<IPluginConfig>(),
+            sp.GetRequiredService<IEndpointCatalog>()));
         // Lucida has no provider of its own: it consumes the official
         // Qobuz, Tidal and Deezer URLs the providers above already carry.
         services.AddSingleton<IDownloader>(sp =>
@@ -269,7 +279,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(sp => new JumoSession(
             sp.GetRequiredService<JumoClient>(),
             sp.GetRequiredService<IPluginConfig>(),
-            sp.GetRequiredService<ILogger<JumoSession>>()));
+            sp.GetRequiredService<ILogger<JumoSession>>(),
+            sp.GetRequiredService<IEndpointCatalog>()));
         services.AddSingleton<ISearchProvider>(sp =>
             new JumoSearchProvider(
                 sp.GetRequiredService<JumoSession>(),
@@ -297,7 +308,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(sp => new FlacMusicSession(
             sp.GetRequiredService<FlacMusicClient>(),
             sp.GetRequiredService<IPluginConfig>(),
-            sp.GetRequiredService<ILogger<FlacMusicSession>>()));
+            sp.GetRequiredService<ILogger<FlacMusicSession>>(),
+            sp.GetRequiredService<IEndpointCatalog>()));
         services.AddSingleton<ISearchProvider>(sp =>
             new FlacMusicSearchProvider(
                 sp.GetRequiredService<FlacMusicSession>(),
@@ -360,6 +372,22 @@ public static class ServiceCollectionExtensions
 
         services.AddSingleton<IPluginConfig, PluginConfigStore>();
         services.AddSingleton<IDownloaderRegistry, DownloaderRegistry>();
+
+        // Community endpoints are signed data, not code: a manifest update
+        // changes hosts and paths without an app release, while the built-in
+        // defaults keep every plugin working when the manifest is missing.
+        services.AddHttpClient("endpoints", c =>
+        {
+            c.DefaultRequestHeaders.UserAgent.ParseAdd(
+                "MelodyBridge/1.0 (+https://melodybridge.app)");
+            c.Timeout = TimeSpan.FromSeconds(12);
+        });
+        services.AddSingleton(sp => new EndpointCatalog(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("endpoints"),
+            sp.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>(),
+            sp.GetRequiredService<ILogger<EndpointCatalog>>()));
+        services.AddSingleton<IEndpointCatalog>(sp =>
+            sp.GetRequiredService<EndpointCatalog>());
 
         // Version read and update button for the shared yt-dlp binary
         // (YouTube and SoundCloud plugins) on the Plugins page.
@@ -465,7 +493,10 @@ public static class ServiceCollectionExtensions
         // The unofficial connection (web session cookie) is opt-in and
         // stays a separate provider: the official one keeps working when
         // Spotify breaks the internal API, and vice versa.
-        services.AddSingleton<SpotifyUnofficialAccountProvider>();
+        services.AddSingleton(sp => new SpotifyUnofficialAccountProvider(
+            sp.GetRequiredService<AccountTokenStore>(),
+            sp.GetRequiredService<ILogger<SpotifyUnofficialAccountProvider>>(),
+            sp.GetRequiredService<IEndpointCatalog>()));
         services.AddSingleton<IAccountSourceProvider>(sp => sp.GetRequiredService<SpotifyAccountProvider>());
         services.AddSingleton<IAccountSourceProvider>(sp => sp.GetRequiredService<SpotifyUnofficialAccountProvider>());
         services.AddSingleton<IAccountSourceProvider>(sp => sp.GetRequiredService<YouTubeAccountProvider>());
@@ -483,6 +514,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<AttentionService>();
 
         // Background services
+        services.AddHostedService<EndpointManifestRefresher>();
         services.AddHostedService<AutoSyncBackgroundService>();
         services.AddHostedService<ScanSchedulingBackgroundService>();
         services.AddHostedService<FileSystemMonitoringBackgroundService>();

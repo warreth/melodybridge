@@ -8,6 +8,7 @@
 @using MelodyBridge.Infrastructure.Services
 @inject IDownloaderRegistry Registry
 @inject YtDlpUpdater YtDlp
+@inject IEndpointCatalog Endpoints
 @inject MelodyBridge.Server.Services.NotificationService Notifications
 @inject MelodyBridge.Infrastructure.Services.PluginAuthMonitor AuthMonitor
 @inject IJSRuntime JS
@@ -222,6 +223,27 @@
         @if (!string.IsNullOrWhiteSpace(ytDlpMessage))
         {
             <div class="hint-box">@ytDlpMessage</div>
+        }
+    </section>
+
+    <section class="panel-card dependency-strip">
+        <div class="dependency-row">
+            <span class="dependency-icon"><Icon Name="globe" Size="16" /></span>
+            <div class="dependency-copy">
+                <strong>Community endpoints: @EndpointSourceLabel</strong>
+                <small>@EndpointStatusDetail. Signed updates keep rotating community URLs current without an app release.</small>
+            </div>
+            <button class="btn-modern small ghost" disabled="@refreshingEndpoints" @onclick="RefreshEndpoints">
+                <Icon Name="refresh" Size="14" /> @(refreshingEndpoints ? "Checking…" : "Refresh")
+            </button>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(endpointRefreshMessage))
+        {
+            <div class="hint-box">@endpointRefreshMessage</div>
+        }
+        else if (Endpoints.Status.LastError is { } endpointError)
+        {
+            <div class="hint-box danger">@endpointError</div>
         }
     </section>
     </div>
@@ -502,6 +524,31 @@
     private string? ytDlpVersion;
     private string? ytDlpMessage;
     private bool updatingYtDlp;
+    private bool refreshingEndpoints;
+    private string? endpointRefreshMessage;
+
+    private string EndpointSourceLabel => Endpoints.Status.Source switch
+    {
+        EndpointManifestSource.Remote => "signed manifest",
+        EndpointManifestSource.Cache => "cached signed manifest",
+        _ => "built-in defaults",
+    };
+
+    private string EndpointStatusDetail
+    {
+        get
+        {
+            var status = Endpoints.Status;
+            var parts = new List<string>();
+            if (status.UpdatedAt is { } updated)
+                parts.Add($"dated {updated.ToLocalTime():yyyy-MM-dd HH:mm}");
+            if (status.LastCheckedAt is { } checkedAt)
+                parts.Add($"checked {checkedAt.ToLocalTime():HH:mm}");
+            if (status.PluginCount > 0)
+                parts.Add($"{status.PluginCount} plugins");
+            return parts.Count == 0 ? "not checked yet" : string.Join(", ", parts);
+        }
+    }
 
     private sealed record PluginFilter(string Id, string Label, int Count);
 
@@ -864,6 +911,28 @@
         finally
         {
             updatingYtDlp = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Fetches the signed endpoint manifest now and reports the result.</summary>
+    private async Task RefreshEndpoints()
+    {
+        refreshingEndpoints = true;
+        endpointRefreshMessage = null;
+        StateHasChanged();
+        try
+        {
+            var result = await Endpoints.RefreshAsync();
+            endpointRefreshMessage = result.Error is null
+                ? result.Changed
+                    ? "Endpoint manifest updated."
+                    : "Endpoint manifest is already current."
+                : "Could not refresh the endpoints: " + result.Error;
+        }
+        finally
+        {
+            refreshingEndpoints = false;
             StateHasChanged();
         }
     }

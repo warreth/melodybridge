@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "updated": "2026-12-03T17:30:00Z",
+  "plugins": {
+    "jumo": {
+      "base_url": "https://jumo-dl.pages.dev",
+      "search_path": "/vsyhquegcdmjivbfyqnl",
+      "fetch_path": "/ozkawvklxavyyqcr",
+      "album_path": "/snfqdjymywipitfjz",
+      "regions_path": "/vdbptqeyrubtfxv",
+      "download_path": "/oaubdfwhkbnftlgn",
+      "image_path": "/litdsrxzvcni",
+      "lyrics_path": "/ginlixbomkheyoyss",
+      "token_path": "/rpimbnvfldagaq"
+    },
+    "rhythmax": {
+      "base_url": "https://hifi.odskyler.com"
+    },
+    "monochrome": {
+      "base_url": "https://tracks.monochrome.st"
+    },
+    "flacmusic": {
+      "base_url": "https://flac.music.hi.cn"
+    },
+    "lucida": {
+      "base_url": "https://lucida.to",
+      "server_domain": "lucida.to"
+    },
+    "tidal-public": {
+      "token_url": "https://auth.odskyler.workers.dev/token"
+    },
+    "spotify-web": {
+      "secrets_url": "https://raw.githubusercontent.com/xyloflake/spot-secrets-go/refs/heads/main/secrets/secretBytes.json"
+    }
+  }
+}

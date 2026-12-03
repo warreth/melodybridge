@@ -16,7 +16,11 @@ namespace MelodyBridge.Infrastructure.SearchProviders;
 /// </summary>
 public sealed class LucidaSession
 {
-    public const string BaseUrl = "https://lucida.to";
+    public const string DefaultBaseUrl = "https://lucida.to";
+    public const string BaseUrl = DefaultBaseUrl;
+    public const string DefaultServerDomain = "lucida.to";
+    public const string BaseUrlKey = "base_url";
+    public const string ServerDomainKey = "server_domain";
 
     // Page-data blob markers: the search page embeds a JSON array whose first
     // element is {"type":"data","data":...} and ends before ,"uses":{"url":1}}];
@@ -33,17 +37,48 @@ public sealed class LucidaSession
 
     private readonly HttpClient _http;
     private readonly IChallengeSolver _solver;
+    private readonly IPluginConfig? _config;
+    private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<LucidaSession> _logger;
 
     public LucidaSession(
-        HttpClient http, IChallengeSolver solver, ILogger<LucidaSession> logger)
+        HttpClient http,
+        IChallengeSolver solver,
+        ILogger<LucidaSession> logger,
+        IPluginConfig? config = null,
+        IEndpointCatalog? endpoints = null)
     {
         _http = http;
         _solver = solver;
         _logger = logger;
+        _config = config;
+        _endpoints = endpoints;
     }
 
     public HttpClient Http => _http;
+
+    /// <summary>The host the next request must use.</summary>
+    public string CurrentBaseUrl { get; private set; } = DefaultBaseUrl;
+
+    /// <summary>The wildcard worker domain Lucida hands back after a load.</summary>
+    public string CurrentServerDomain { get; private set; } = DefaultServerDomain;
+
+    /// <summary>Resolves the user setting, the manifest and the built-in host.</summary>
+    public async Task<string> BaseUrlAsync(CancellationToken ct = default)
+    {
+        var baseUrl = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, "lucida", BaseUrlKey, DefaultBaseUrl, ct);
+        var serverDomain = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, "lucida", ServerDomainKey, DefaultServerDomain, ct);
+
+        CurrentBaseUrl = string.IsNullOrWhiteSpace(baseUrl)
+            ? DefaultBaseUrl
+            : baseUrl.Trim().TrimEnd('/');
+        CurrentServerDomain = string.IsNullOrWhiteSpace(serverDomain)
+            ? DefaultServerDomain
+            : serverDomain.Trim().Trim('/');
+        return CurrentBaseUrl;
+    }
 
     public string? LastUnavailableReason { get; private set; }
 
@@ -63,8 +98,11 @@ public sealed class LucidaSession
     }
 
     /// <summary>One challenge solve up front; the solver caches the clearance.</summary>
-    public Task<CloudflareCredentials?> SolveAsync(CancellationToken ct = default)
-        => _solver.SolveAsync(BaseUrl, ct);
+    public async Task<CloudflareCredentials?> SolveAsync(CancellationToken ct = default)
+    {
+        await BaseUrlAsync(ct);
+        return await _solver.SolveAsync(CurrentBaseUrl, ct);
+    }
 
     public sealed record Reply(bool Ok, int Status, string? Body);
 
@@ -86,7 +124,7 @@ public sealed class LucidaSession
         if (!IsChallengeStatus(response.StatusCode))
             return new Reply(false, (int)response.StatusCode, body);
 
-        var fresh = await _solver.SolveFreshAsync(BaseUrl, ct);
+        var fresh = await _solver.SolveFreshAsync(CurrentBaseUrl, ct);
         if (fresh is null) return new Reply(false, (int)response.StatusCode, body);
 
         using var retry = await _http.SendAsync(Clone(request, fresh, bodySnapshot), ct);

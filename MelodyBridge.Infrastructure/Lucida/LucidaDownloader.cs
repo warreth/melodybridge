@@ -55,6 +55,18 @@ public class LucidaDownloader : IDownloader
     public string? GuideUrl => "https://docs.melodybridge.app/lucida";
     public IReadOnlyList<string> Notes => new[] { "needs a FlareSolverr URL" };
 
+    public IReadOnlyList<PluginConfigField> ConfigFields =>
+    [
+        new(LucidaSession.BaseUrlKey, "Lucida base URL", LucidaSession.DefaultBaseUrl,
+            "Only for a mirror. Empty uses the signed endpoint manifest or lucida.to.",
+            Advanced: true,
+            DefaultValue: LucidaSession.DefaultBaseUrl),
+        new(LucidaSession.ServerDomainKey, "Worker server domain", LucidaSession.DefaultServerDomain,
+            "The domain Lucida's download workers live under. Empty uses the built-in domain.",
+            Advanced: true,
+            DefaultValue: LucidaSession.DefaultServerDomain),
+    ];
+
     /// <inheritdoc />
     public string? LastUnavailableReason => _session.LastUnavailableReason;
 
@@ -96,9 +108,10 @@ public class LucidaDownloader : IDownloader
                 return new DownloaderDownloadResult(false, null, "Cloudflare solver unavailable");
             }
 
-            var pageDataUrl = sourceUrl.StartsWith(LucidaSession.BaseUrl, StringComparison.OrdinalIgnoreCase)
+            var baseUrl = _session.CurrentBaseUrl;
+            var pageDataUrl = sourceUrl.StartsWith(baseUrl, StringComparison.OrdinalIgnoreCase)
                 ? sourceUrl
-                : $"{LucidaSession.BaseUrl}/?url={Uri.EscapeDataString(sourceUrl)}";
+                : $"{baseUrl}/?url={Uri.EscapeDataString(sourceUrl)}";
             using var pageRequest = new HttpRequestMessage(HttpMethod.Get, pageDataUrl);
             pageRequest.Headers.UserAgent.ParseAdd(credentials.UserAgent);
             pageRequest.Headers.AcceptLanguage.ParseAdd("en-US,en;q=0.8");
@@ -139,7 +152,7 @@ public class LucidaDownloader : IDownloader
             });
 
             using var loadRequest = new HttpRequestMessage(HttpMethod.Post,
-                $"{LucidaSession.BaseUrl}/api/load?url=/api/fetch/stream/v2");
+                $"{baseUrl}/api/load?url=/api/fetch/stream/v2");
             loadRequest.Headers.UserAgent.ParseAdd(credentials.UserAgent);
             if (!string.IsNullOrWhiteSpace(credentials.CookieHeader))
                 loadRequest.Headers.Add("Cookie", credentials.CookieHeader);
@@ -164,7 +177,7 @@ public class LucidaDownloader : IDownloader
             // Poll until the rip is ready. A single failed poll (transient
             // 5xx, a solver hiccup) must not kill a long rip: a few
             // consecutive failures are tolerated before giving up.
-            var statusUrl = $"https://{server}.lucida.to/api/fetch/request/{handoff}";
+            var statusUrl = $"https://{server}.{_session.CurrentServerDomain}/api/fetch/request/{handoff}";
             var status = "unknown";
             var lastMessage = "";
             var lastStatusChange = DateTime.UtcNow;

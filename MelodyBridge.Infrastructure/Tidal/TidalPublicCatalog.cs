@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
+using MelodyBridge.Core;
 using Microsoft.Extensions.Logging;
 
 namespace MelodyBridge.Infrastructure.Tidal;
@@ -17,6 +18,7 @@ namespace MelodyBridge.Infrastructure.Tidal;
 public class TidalPublicCatalog
 {
     public const string DefaultTokenUrl = "https://auth.odskyler.workers.dev/token";
+    public const string TokenUrlKey = "token_url";
     private const string ApiBase = "https://api.tidal.com/v1";
 
     public enum SearchStatus
@@ -80,16 +82,24 @@ public class TidalPublicCatalog
 
     private readonly HttpClient _http;
     private readonly ILogger<TidalPublicCatalog> _logger;
+    private readonly IPluginConfig? _config;
+    private readonly IEndpointCatalog? _endpoints;
     private readonly ConcurrentDictionary<string, CachedSearch> _cache = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _tokenGate = new(1, 1);
 
     private string? _token;
     private DateTimeOffset _tokenExpiresAt;
 
-    public TidalPublicCatalog(HttpClient http, ILogger<TidalPublicCatalog> logger)
+    public TidalPublicCatalog(
+        HttpClient http,
+        ILogger<TidalPublicCatalog> logger,
+        IPluginConfig? config = null,
+        IEndpointCatalog? endpoints = null)
     {
         _http = http;
         _logger = logger;
+        _config = config;
+        _endpoints = endpoints;
     }
 
     /// <summary>
@@ -328,7 +338,9 @@ public class TidalPublicCatalog
             if (!forceRefresh && _token is { Length: > 0 } && _tokenExpiresAt > DateTimeOffset.UtcNow)
                 return _token;
 
-            using var response = await _http.GetAsync(DefaultTokenUrl, ct);
+            var tokenUrl = await EndpointResolver.ResolveAsync(
+                _config, _endpoints, "tidal-public", TokenUrlKey, DefaultTokenUrl, ct);
+            using var response = await _http.GetAsync(tokenUrl, ct);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogDebug("Tidal token endpoint answered {Status}", (int)response.StatusCode);

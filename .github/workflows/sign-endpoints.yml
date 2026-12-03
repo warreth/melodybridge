@@ -1,0 +1,42 @@
+name: Sign endpoint manifest
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - endpoints/endpoints.json
+      - scripts/sign-endpoints.mjs
+      - .github/workflows/sign-endpoints.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sign-endpoints
+  cancel-in-progress: true
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Sign the manifest
+        env:
+          ENDPOINTS_SIGNING_KEY: ${{ secrets.ENDPOINTS_SIGNING_KEY }}
+        run: node scripts/sign-endpoints.mjs
+
+      - name: Commit the signed manifest
+        run: |
+          if git diff --quiet -- endpoints/endpoints.signed.json; then
+            echo "Signed manifest is already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add endpoints/endpoints.signed.json
+          git commit -m "chore(endpoints): sign the manifest [skip ci]"
+          git push

@@ -62,15 +62,20 @@ public class RhythmaxDownloader : IDownloader, IPluginAvailabilityRefresh
 
     private readonly RhythmaxClient _client;
     private readonly IPluginConfig _config;
+    private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<RhythmaxDownloader> _logger;
     private readonly AvailabilityCache _availability = new();
 
     public RhythmaxDownloader(
-        RhythmaxClient client, IPluginConfig config, ILogger<RhythmaxDownloader> logger)
+        RhythmaxClient client,
+        IPluginConfig config,
+        ILogger<RhythmaxDownloader> logger,
+        IEndpointCatalog? endpoints = null)
     {
         _client = client;
         _config = config;
         _logger = logger;
+        _endpoints = endpoints;
     }
 
     public void RefreshAvailability() => _availability.Invalidate();
@@ -189,7 +194,8 @@ public class RhythmaxDownloader : IDownloader, IPluginAvailabilityRefresh
 
     private async Task<string> BaseUrlAsync(CancellationToken ct)
     {
-        var value = await _config.GetAsync(Id, BaseUrlKey, ct);
+        var value = await EndpointResolver.ResolveAsync(
+            _config, _endpoints, Id, BaseUrlKey, DefaultBaseUrl, ct);
         return string.IsNullOrWhiteSpace(value) ? DefaultBaseUrl : value.Trim();
     }
 

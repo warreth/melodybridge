@@ -72,6 +72,8 @@ public static class LogAreas
         ("IsrcResolver", "Sources"),
         ("ListenBrainz", "Sources"),
         ("SearchProvider", "Sources"),
+        // The signed endpoint manifest feeds every community source host.
+        ("Endpoint", "Sources"),
 
         // Downloads: the manager, coordinator, registry, every plugin,
         // the quality probes and the Cloudflare solver they share.

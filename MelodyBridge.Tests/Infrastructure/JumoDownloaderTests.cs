@@ -120,7 +120,7 @@ public class JumoDownloaderTests
         Assert.That(File.ReadAllBytes(result.FilePath!), Is.EqualTo(JumoFixtures.ExpectedFlac()),
             "the file on disk must be the exact decrypted stream");
 
-        var albumRequests = handler.Requests.Where(r => r.Contains("/xtkbpqjnrrhspkqgjp")).ToList();
+        var albumRequests = handler.Requests.Where(r => r.Contains(JumoClient.AlbumPath)).ToList();
         Assert.That(albumRequests, Has.Count.EqualTo(2),
             "the long album must be paged until the track is found");
         Assert.That(albumRequests[0], Does.Contain("track_offset=0"));
@@ -152,12 +152,13 @@ public class JumoDownloaderTests
                       { "id": 2, "title": "Other Two" }
                     ] } }
                     """);
+                var fetchUrl = JumoClient.Origin + JumoClient.FetchPath;
                 return Json("""
                 { "tracks": { "total": 60, "items": [
                   { "id": 9140024, "title": "One More Time",
-                    "fetchUrls": { "27": "https://jumo-dl.pages.dev/wydmcqpplrfjrstcj?p=test" } }
+                    "fetchUrls": { "27": "FETCH_URL?p=test" } }
                 ] } }
-                """);
+                """.Replace("FETCH_URL", fetchUrl));
             }
 
             if (url.Contains(JumoClient.FetchPath))

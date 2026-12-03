@@ -133,7 +133,7 @@ public sealed class LucidaSearchProvider : ISearchProvider
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get,
-                $"{LucidaSession.BaseUrl}/search?query={Uri.EscapeDataString(searchText)}"
+                $"{_session.CurrentBaseUrl}/search?query={Uri.EscapeDataString(searchText)}"
                 + $"&service={service}"
                 + (country.Length > 0 ? $"&country={country}" : string.Empty));
             request.Headers.UserAgent.ParseAdd(credentials.UserAgent);

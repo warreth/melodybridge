@@ -63,6 +63,10 @@ public class JumoDownloader : IDownloader
                 new("7", "24-bit up to 96 kHz"),
                 new("27", "24-bit above 96 kHz"),
             ]),
+        new(JumoSession.BaseUrlKey, "API base URL", JumoClient.Origin,
+            "Only for a mirror. Empty uses the signed endpoint manifest or the built-in service.",
+            Advanced: true,
+            DefaultValue: JumoClient.Origin),
     ];
 
     /// <inheritdoc />
@@ -280,10 +284,11 @@ public class JumoDownloader : IDownloader
         const int pageSize = 50;
         const int maxPages = 4;
 
+        var endpoints = await _session.EndpointsAsync(ct);
         var offset = 0;
         for (var page = 0; page < maxPages; page++)
         {
-            var url = JumoClient.Origin + JumoClient.AlbumPath
+            var url = endpoints.BaseUrl + endpoints.AlbumPath
                 + "?album_id=" + Uri.EscapeDataString(albumId)
                 + "&region=" + Uri.EscapeDataString(region)
                 + "&track_offset=" + offset + "&track_limit=" + pageSize
