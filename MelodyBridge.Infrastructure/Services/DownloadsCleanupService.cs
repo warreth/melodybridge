@@ -82,7 +82,7 @@ public sealed class DownloadsCleanupService
         {
             rows = await db.Tracks.AsNoTracking()
                 .Where(track => track.PlaylistEntityId == playlist.Id)
-                .OrderBy(track => track.AddedAt ?? track.LastSeenAt ?? DateTime.MaxValue)
+                .OrderBy(track => track.AddedAt ?? DateTime.MaxValue)
                 .ThenBy(track => track.Id)
                 .ToListAsync(ct);
             if (rows.Count == 0) return new DownloadsCleanupResult(0, 0, 0, false);
@@ -105,7 +105,7 @@ public sealed class DownloadsCleanupService
             foreach (var track in rows)
             {
                 if (IsActive(track.Id, track.DownloadStatus)) continue;
-                var stamp = track.AddedAt ?? track.LastSeenAt;
+                var stamp = track.AddedAt;
                 if (stamp is { } at && at < cutoff) candidates.Add(track.Id);
             }
         }
