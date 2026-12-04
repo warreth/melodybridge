@@ -1,0 +1,104 @@
+@using MelodyBridge.Core
+@using MelodyBridge.Infrastructure.Data
+@using MelodyBridge.Infrastructure.Services
+@inject LikedSongsMigrationService Migration
+@inject NavigationManager Navigation
+
+@if (candidates.Count > 0)
+{
+    <section class="settings-card liked-migration" aria-label="Merge liked playlists">
+        <div class="settings-head">
+            <div>
+                <span class="eyebrow">Migration</span>
+                <h2>Bring an older Liked playlist together</h2>
+            </div>
+        </div>
+        <p class="text-muted">
+            These playlists imported liked songs before the built-in Liked Songs
+            existed. Merging keeps every file and hard link; nothing is downloaded again.
+        </p>
+        @if (error is { Length: > 0 })
+        {
+            <div class="hint-box result-box error">@error</div>
+        }
+        @if (message is { Length: > 0 })
+        {
+            <div class="hint-box result-box ok">@message</div>
+        }
+        @foreach (var candidate in candidates)
+        {
+            <div class="liked-migration-row">
+                <div>
+                    <strong>@candidate.Name</strong>
+                    <small class="text-muted">
+                        @candidate.TrackCount track@(candidate.TrackCount == 1 ? "" : "s")
+                        · @candidate.SourceUrl
+                    </small>
+                </div>
+                @if (ShowAdvanced)
+                {
+                    <label class="toggle-switch wide">
+                        <input type="checkbox" @bind="keepCopy" />
+                        <span class="toggle-slider"></span>
+                        <span>Keep the old playlist as a normal copy</span>
+                    </label>
+                }
+                <button class="btn-modern primary" disabled="@busy"
+                        @onclick="() => Merge(candidate)">
+                    @(busy ? "Merging..." : "Merge into Liked Songs")
+                </button>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public string PlaylistId { get; set; } = string.Empty;
+    [Parameter] public bool ShowAdvanced { get; set; }
+
+    private List<PlaylistEntity> candidates = new();
+    private bool keepCopy = true;
+    private bool busy;
+    private string? error;
+    private string? message;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var all = await Migration.GetCandidatesAsync();
+        candidates = string.Equals(PlaylistId, SystemPlaylists.LikedId, StringComparison.Ordinal)
+            ? all
+            : all.Where(candidate =>
+                    string.Equals(candidate.Id, PlaylistId, StringComparison.Ordinal))
+                .ToList();
+    }
+
+    private async Task Merge(PlaylistEntity candidate)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        message = null;
+        try
+        {
+            var result = await Migration.MigrateAsync(candidate.Id, keepCopy);
+            message = $"{result.Migrated} moved, {result.Merged} merged, "
+                      + $"{result.FilesReused} file(s) reused without a download.";
+            if (!keepCopy)
+            {
+                Navigation.NavigateTo("/playlists/" + SystemPlaylists.LikedId);
+                return;
+            }
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

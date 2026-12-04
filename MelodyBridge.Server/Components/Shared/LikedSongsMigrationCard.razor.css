@@ -1,0 +1,18 @@
+.liked-migration {
+    margin-bottom: 1rem;
+}
+
+.liked-migration-row {
+    display: grid;
+    gap: 0.7rem;
+    padding: 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2, var(--card));
+    margin-bottom: 0.6rem;
+}
+
+.liked-migration-row small {
+    display: block;
+    margin-top: 0.15rem;
+}

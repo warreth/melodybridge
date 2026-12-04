@@ -5,6 +5,7 @@
 @using MelodyBridge.Core
 @using MelodyBridge.Infrastructure.Data
 @using MelodyBridge.Infrastructure.Services
+@using Microsoft.Extensions.DependencyInjection
 @inject PlaylistStore Store
 @inject SettingsStore Settings
 @inject IJSRuntime JS
@@ -16,6 +17,7 @@
 @inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
 @inject MediaServerProfileStore ServerProfiles
 @inject SyncRuleProfileStore RuleProfiles
+@inject IServiceProvider Services
 @inject MelodyBridge.Server.Services.NotificationService Notifications
 @implements IDisposable
 
@@ -195,7 +197,7 @@ else if (playlistsView == "rows")
                             @playlist.Name
                         </strong>
                         <small>
-                            @(playlist.IsSystemDownloads ? "Built-in" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
+                            @(playlist.IsSystem ? "Built-in" : playlist.IsMigratedCopy ? "Copy" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
                             · @playlist.TrackCount track@(playlist.TrackCount == 1 ? "" : "s")
                             @if (!string.IsNullOrEmpty(playlist.Owner))
                             {
@@ -314,7 +316,7 @@ else
                                 <Icon Name="pin" Size="12" Class="pin-mark" />
                                 <span class="visually-hidden">Pinned: </span>
                             }
-                            @(playlist.IsSystemDownloads ? "Built-in" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
+                            @(playlist.IsSystem ? "Built-in" : playlist.IsMigratedCopy ? "Copy" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
                         </span>
                         <h2>
                             <a href="@(selectionMode ? null : $"/playlists/{playlist.Id}")"
@@ -363,7 +365,7 @@ else
                     }
                 </div>
                 <small class="job-meta">
-                    @(playlist.IsManualImport ? "Imported" : "Last synced"): @(playlist.LastSyncAt?.ToLocalTime().ToString("g") ?? "never")
+                    @(playlist.IsMigratedCopy ? "Static copy" : playlist.IsManualImport ? "Imported" : "Last synced"): @(playlist.LastSyncAt?.ToLocalTime().ToString("g") ?? "never")
                     @if (!playlist.IsManualImport)
                     {
                         <span> · @ScheduleOf(playlist).Describe()</span>
@@ -503,6 +505,19 @@ else
 
                 @if (importTab == "accounts")
                 {
+                    <div class="hint-box liked-import-choice">
+                        <strong>Where should liked songs land?</strong>
+                        <label class="radio-row">
+                            <input type="radio" name="likedImport" checked="@likedImportMerge"
+                                   @onchange="() => likedImportMerge = true" />
+                            <span>Add to the built-in <strong>Liked Songs</strong> playlist (recommended). Overlapping songs from several services become one row.</span>
+                        </label>
+                        <label class="radio-row">
+                            <input type="radio" name="likedImport" checked="@(!likedImportMerge)"
+                                   @onchange="() => likedImportMerge = false" />
+                            <span>Import as a separate playlist. This does not touch your hearts or the built-in Liked Songs.</span>
+                        </label>
+                    </div>
                     <div class="account-grid import-account-grid">
                         @foreach (var entry in accountPanels)
                         {
@@ -772,7 +787,7 @@ else
                                         <span class="publish-option-body">
                                             <strong>@playlist.Name</strong>
                                             <small>
-                                                @(playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
+                                                @(playlist.IsMigratedCopy ? "Copy" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
                                                 · @playlist.TrackCount track@(playlist.TrackCount == 1 ? "" : "s")
                                                 @if (!string.IsNullOrEmpty(playlist.Owner))
                                                 {
@@ -905,6 +920,7 @@ else
     private bool busy;
     private bool showAddForm;
     private bool showAccountPanel;
+    private bool likedImportMerge = true;
 
     private string newUrl = string.Empty;
     private string newUrlPlaceholder = "https://open.spotify.com/playlist/…";
@@ -1237,16 +1253,19 @@ else
     private List<PlaylistEntity> sortedPlaylists => playlistSort switch
     {
         "name" => playlists
-            .OrderByDescending(p => p.IsPinned)
+            .OrderByDescending(p => p.IsSystem)
+            .ThenByDescending(p => p.IsPinned)
             .ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList(),
         "tracks" => playlists
-            .OrderByDescending(p => p.IsPinned)
+            .OrderByDescending(p => p.IsSystem)
+            .ThenByDescending(p => p.IsPinned)
             .ThenByDescending(p => p.TrackCount)
             .ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList(),
         _ => playlists
-            .OrderByDescending(p => p.IsPinned)
+            .OrderByDescending(p => p.IsSystem)
+            .ThenByDescending(p => p.IsPinned)
             .ThenByDescending(p => p.LastSyncAt ?? DateTime.MinValue)
             .ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList(),
@@ -1344,7 +1363,7 @@ else
         if (busy) return;
         if (e.Value is true)
         {
-            foreach (var playlist in visiblePlaylists.Where(p => !p.IsSystemDownloads))
+            foreach (var playlist in visiblePlaylists.Where(p => !p.IsSystem))
                 selectedPlaylistIds.Add(playlist.Id);
         }
         else
@@ -1360,8 +1379,8 @@ else
             <Icon Name="pin" Size="14" /> @(playlist.IsPinned ? "Unpin" : "Pin to top")
         </button>
         <div class="card-menu-sep"></div>
-        <button title="@(playlist.IsSystemDownloads ? "The built-in Downloads playlist has no source to refresh" : playlist.IsManualImport ? "Imported playlists update by re-uploading their file" : "Fetch the latest track list from the source")"
-                disabled="@(busy || playlist.IsManualImport || playlist.IsSystemDownloads)"
+        <button title="@(playlist.IsSystem ? "The built-in playlists have no source to refresh" : playlist.IsMigratedCopy ? "A static migration copy has no source to refresh" : playlist.IsManualImport ? "Imported playlists update by re-uploading their file" : "Fetch the latest track list from the source")"
+                disabled="@(busy || playlist.IsManualImport || playlist.IsSystem)"
                 @onclick="() => RefreshPlaylist(playlist)">
             <Icon Name="refresh" Size="14" /> Refresh
         </button>
@@ -1374,7 +1393,7 @@ else
             <Icon Name="file-down" Size="14" /> Export CSV
         </button>
         <div class="card-menu-sep"></div>
-        @if (!playlist.IsSystemDownloads)
+        @if (!playlist.IsSystem)
         {
             <button class="danger" title="Remove this playlist"
                     disabled="@busy" @onclick="() => AskDelete(playlist)">
@@ -1411,7 +1430,7 @@ else
 
     private async Task RefreshPlaylist(PlaylistEntity playlist)
     {
-        if (busy || playlist.IsManualImport || playlist.IsSystemDownloads) return;
+        if (busy || playlist.IsManualImport || playlist.IsSystem) return;
         if (Coordinator.IsActive(playlist.Id))
         {
             Notifications.Warn($"'{playlist.Name}' is downloading; refresh it after the run finishes.");
@@ -1499,7 +1518,7 @@ else
         {
             foreach (var playlist in selected)
             {
-                if (playlist.IsManualImport || playlist.IsSystemDownloads)
+                if (playlist.IsManualImport || playlist.IsSystem)
                 {
                     skipped++;
                     continue;
@@ -1628,7 +1647,7 @@ else
     {
         if (selectedPlaylistIds.Count == 0) return;
         bulkDeleteIds = playlists
-            .Where(p => selectedPlaylistIds.Contains(p.Id) && !p.IsSystemDownloads)
+            .Where(p => selectedPlaylistIds.Contains(p.Id) && !p.IsSystem)
             .Select(p => p.Id)
             .ToList();
         if (bulkDeleteIds.Count == 0) bulkDeleteIds = null;
@@ -1885,12 +1904,31 @@ else
         importFailures.Clear();
         try
         {
-            var wasSaved = LikedAlreadySaved(providerName);
-            var added = await Store.AddOrRefreshLikedAsync(providerName, TargetOrNull());
-            importResults =
-            [
-                new ImportedPlaylistResult(added.Id, added.Name, added.TrackCount, !wasSaved),
-            ];
+            if (likedImportMerge)
+            {
+                var likedSongs = Services.GetService<MelodyBridge.Infrastructure.Services.LikedSongsService>()
+                    ?? throw new InvalidOperationException(
+                        "The Liked Songs service is not available in this build.");
+                var result = await likedSongs.ImportLikedAsync(
+                    providerName, mergeIntoLiked: true, TargetOrNull());
+                importResults =
+                [
+                    new ImportedPlaylistResult(
+                        result.PlaylistId,
+                        result.PlaylistName
+                        + $" ({result.Added} new, {result.Merged} already there)",
+                        result.Tracks, result.Added > 0),
+                ];
+            }
+            else
+            {
+                var wasSaved = LikedAlreadySaved(providerName);
+                var added = await Store.AddOrRefreshLikedAsync(providerName, TargetOrNull());
+                importResults =
+                [
+                    new ImportedPlaylistResult(added.Id, added.Name, added.TrackCount, !wasSaved),
+                ];
+            }
             showAccountPanel = false;
             showImportResult = true;
             await Load(showSkeleton: false);

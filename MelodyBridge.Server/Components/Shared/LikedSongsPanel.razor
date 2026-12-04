@@ -1,0 +1,321 @@
+@using MelodyBridge.Core
+@using MelodyBridge.Infrastructure.MediaServers
+@using MelodyBridge.Infrastructure.Services
+@inject LikedPlaylistService Liked
+@inject LikedSongsService Songs
+@inject LikedFavoritesService Favorites
+@inject MediaServerProfileStore Profiles
+@inject IEnumerable<IAccountSourceProvider> Accounts
+@inject IEnumerable<IMediaServerFavoriteWriter> FavoriteWriters
+@inject IEnumerable<IMediaServerLibraryReader> LibraryReaders
+
+<section class="settings-card liked-sources" aria-label="Liked Songs sources">
+    <div class="settings-head">
+        <div>
+            <span class="eyebrow">Sources</span>
+            <h2>Where your hearts come from</h2>
+        </div>
+    </div>
+    <p class="text-muted">
+        Link several services at once. A song that appears in two of them is
+        stored once and keeps both source links.
+    </p>
+
+    @if (error is { Length: > 0 })
+    {
+        <div class="hint-box result-box error">@error</div>
+    }
+    @if (message is { Length: > 0 })
+    {
+        <div class="hint-box result-box ok">@message</div>
+    }
+
+    @if (sources.Count == 0)
+    {
+        <p class="text-muted">No liked source is linked yet.</p>
+    }
+    else
+    {
+        <div class="liked-source-list">
+            @foreach (var source in sources)
+            {
+                <div class="liked-source-row">
+                    <div>
+                        <strong>@source.DisplayName</strong>
+                        <small class="text-muted">
+                            @source.Provider
+                            @if (source.LastSyncedAt is { } at)
+                            {
+                                <span> · synced @at.ToLocalTime().ToString("g")</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(source.LastError))
+                            {
+                                <span class="sync-warn"> · @source.LastError</span>
+                            }
+                        </small>
+                    </div>
+                    <div class="flex-actions">
+                        <label class="toggle-switch wide source-auto">
+                            <input type="checkbox" checked="@source.AutoSyncEnabled"
+                                   @onchange="e => SetAutoSync(source.Id, (bool)e.Value!)" />
+                            <span class="toggle-slider"></span>
+                            <span>Auto</span>
+                        </label>
+                        <button class="btn-modern secondary small" disabled="@busy"
+                                @onclick="() => SyncSource(source.Id)">
+                            Sync now
+                        </button>
+                        <button class="btn-modern ghost small" disabled="@busy"
+                                @onclick="() => DetachSource(source.Id)">
+                            Disconnect
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+
+    <div class="flex-actions liked-source-add">
+        @foreach (var account in connectedAccounts)
+        {
+            var linked = sources.Any(source =>
+                string.Equals(source.Provider,
+                    LikedSongsService.ProviderKey(account.Name),
+                    StringComparison.OrdinalIgnoreCase));
+            if (linked) continue;
+            <button class="btn-modern secondary" disabled="@busy"
+                    @onclick="() => AddSource(account.Name)">
+                <Icon Name="plus" Size="14" /> Add @account.Name
+            </button>
+        }
+        @if (!connectedAccounts.Any())
+        {
+            <span class="text-muted">
+                Connect Spotify, YouTube or Apple Music in
+                <a href="/settings#accounts">Settings, Accounts</a> first.
+            </span>
+        }
+    </div>
+</section>
+
+@if (ShowAdvanced)
+{
+    <section class="settings-card liked-servers" aria-label="Media server favorites">
+        <div class="settings-head">
+            <div>
+                <span class="eyebrow">Media servers</span>
+                <h2>Server hearts</h2>
+            </div>
+        </div>
+        <p class="text-muted">
+            Push sends a heart to the server. Two-way also reads new hearts and
+            unlikes back. Neither creates a visible playlist called Liked Songs.
+            Heart sync is available for Jellyfin and Subsonic/Navidrome. Plex
+            playlists still publish through Sync jobs.
+        </p>
+        @if (mediaProfiles.Count == 0)
+        {
+            <p class="text-muted">
+                No supported media connection yet. Add Jellyfin or
+                Subsonic/Navidrome in
+                <a href="/settings#media">Settings, Media servers</a>.
+            </p>
+        }
+        else
+        {
+            <div class="liked-server-list">
+                @foreach (var profile in mediaProfiles)
+                {
+                    var connection = ConnectionFor(profile.Id);
+                    <div class="liked-server-row">
+                        <div>
+                            <strong>@profile.Name</strong>
+                            <small class="text-muted">@profile.Kind · @profile.BaseUrl</small>
+                        </div>
+                        <div class="liked-server-toggles">
+                            <label class="toggle-switch wide">
+                                <input type="checkbox" checked="@connection.PushFavorites"
+                                       @onchange="e => SetConnection(profile.Id, (bool)e.Value!, connection.TwoWaySyncEnabled)" />
+                                <span class="toggle-slider"></span>
+                                <span>Push hearts</span>
+                            </label>
+                            <label class="toggle-switch wide">
+                                <input type="checkbox" checked="@connection.TwoWaySyncEnabled"
+                                       @onchange="e => SetConnection(profile.Id, connection.PushFavorites, (bool)e.Value!)" />
+                                <span class="toggle-slider"></span>
+                                <span>Read hearts back</span>
+                            </label>
+                        </div>
+                    </div>
+                }
+            </div>
+            <div class="flex-actions">
+                <button class="btn-modern secondary" disabled="@busy" @onclick="PushNow">
+                    Push hearts now
+                </button>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public bool ShowAdvanced { get; set; }
+
+    private List<PlaylistSourceEntity> sources = new();
+    private List<LikedPlaylistConnectionEntity> connections = new();
+    private List<MediaServerProfile> mediaProfiles = new();
+    private List<IAccountSourceProvider> connectedAccounts = new();
+    private bool busy;
+    private string? error;
+    private string? message;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        sources = await Liked.GetSourcesAsync();
+        connections = await Liked.GetConnectionsAsync();
+        mediaProfiles = (await Profiles.GetAllAsync())
+            .Where(profile => SupportsHearts(profile.Kind))
+            .OrderBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        var connected = new List<IAccountSourceProvider>();
+        foreach (var account in Accounts)
+        {
+            if (await account.IsConnectedAsync()) connected.Add(account);
+        }
+        connectedAccounts = connected;
+    }
+
+    private LikedPlaylistConnectionEntity ConnectionFor(string profileId)
+        => connections.FirstOrDefault(connection =>
+               string.Equals(connection.MediaServerProfileId, profileId, StringComparison.Ordinal))
+           ?? new LikedPlaylistConnectionEntity { MediaServerProfileId = profileId };
+
+    private bool SupportsHearts(string kind)
+    {
+        var canonical = MediaServerKinds.Canonical(kind);
+        return FavoriteWriters.Any(writer =>
+                   string.Equals(writer.Kind, canonical, StringComparison.OrdinalIgnoreCase))
+               || LibraryReaders.Any(reader =>
+                   string.Equals(reader.Kind, canonical, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task SetAutoSync(string sourceId, bool enabled)
+    {
+        try
+        {
+            await Liked.SetSourceAutoSyncAsync(sourceId, enabled);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task AddSource(string providerName)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        message = null;
+        try
+        {
+            var result = await Songs.ImportLikedAsync(providerName, mergeIntoLiked: true);
+            message = $"{result.Added} new, {result.Merged} already there.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SyncSource(string sourceId)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        message = null;
+        try
+        {
+            var result = await Songs.SyncSourceAsync(sourceId);
+            message = result is null
+                ? "The account for this source is not connected."
+                : $"{result.Added} new, {result.Merged} already there.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task DetachSource(string sourceId)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        message = null;
+        try
+        {
+            var result = await Liked.DetachSourceAsync(sourceId);
+            message = result.TracksRemoved > 0
+                ? $"Source disconnected; {result.TracksRemoved} track(s) had no other source and left."
+                : "Source disconnected. Tracks another source still claims stay.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SetConnection(string profileId, bool push, bool twoWay)
+    {
+        try
+        {
+            await Liked.SetConnectionAsync(profileId, push, twoWay);
+            connections = await Liked.GetConnectionsAsync();
+            message = "Media server settings saved.";
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task PushNow()
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        message = null;
+        try
+        {
+            var pushed = await Favorites.PushAllAsync();
+            message = $"Pushed {pushed} heart(s).";
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

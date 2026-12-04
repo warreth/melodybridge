@@ -710,7 +710,7 @@ else
                                     <option value="">Select a playlist...</option>
                                     @foreach (var src in sources)
                                     {
-                                        <option value="@src.Id">@src.Name (@(src.IsManualImport ? "Imported" : PlatformNames.Display(src.SourcePlatform)))</option>
+                                        <option value="@src.Id">@src.Name (@(src.IsMigratedCopy ? "Copy" : src.IsManualImport ? "Imported" : PlatformNames.Display(src.SourcePlatform)))</option>
                                     }
                                 </select>
                             </label>

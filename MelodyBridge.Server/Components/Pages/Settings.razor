@@ -17,6 +17,7 @@
 @inject ArchiveProfileStore ArchiveProfiles
 @inject JellyfinLibraryService JellyfinLibrary
 @inject MelodyBridge.Infrastructure.Services.DownloadsPlaylistService Downloads
+@inject MelodyBridge.Infrastructure.Services.LikedPlaylistService Liked
 @inject LibraryPathMover PathMover
 @inject SettingsStore TourReset
 @inject SettingsStore AppSettings
@@ -2303,6 +2304,7 @@ else if (activeTab == "about")
             await TourReset.SetAsync("navidrome_user", profile.Username!);
         }
         await Downloads.AdoptDefaultConnectionAsync(profile.Id);
+        await Liked.AdoptDefaultConnectionAsync(profile.Id);
         await LoadInitSettingsAsync(); // refresh the default pill
         Notifications.Success($"'{profile.Name}' is now the app default.");
         StateHasChanged();

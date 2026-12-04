@@ -1,0 +1,47 @@
+.liked-sources,
+.liked-servers {
+    margin-bottom: 1rem;
+}
+
+.liked-source-list,
+.liked-server-list {
+    display: grid;
+    gap: 0.6rem;
+    margin-bottom: 0.85rem;
+}
+
+.liked-source-row,
+.liked-server-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.7rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2, var(--card));
+}
+
+.liked-source-row small,
+.liked-server-row small {
+    display: block;
+    margin-top: 0.15rem;
+}
+
+.liked-server-toggles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+}
+
+.liked-source-add {
+    margin-top: 0.35rem;
+}
+
+@media (max-width: 720px) {
+    .liked-source-row,
+    .liked-server-row {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+}

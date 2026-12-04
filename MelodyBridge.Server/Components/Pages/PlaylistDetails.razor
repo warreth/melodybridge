@@ -12,6 +12,7 @@
 @inject MediaServerProfileStore ServerProfiles
 @inject DownloadsPlaylistService Downloads
 @inject MelodyBridge.Server.Services.NotificationService Notifications
+@inject MelodyBridge.Server.Services.UiModeService Mode
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -37,7 +38,7 @@ else
     <PlaylistActionsHeader Eyebrow="@HeaderEyebrow"
                             Name="@playlist.Name"
                             CoverUrl="@playlist.CoverImageUrl"
-                            ShowRefresh="@(!playlist.IsManualImport && !playlist.IsSystemDownloads)"
+                            ShowRefresh="@(!playlist.IsManualImport && !playlist.IsSystem)"
                             ShowDownloadGroup="@DownloadGroupVisible"
                             DownloadState="@CurrentRunState"
                             Busy="@busy"
@@ -48,7 +49,7 @@ else
                             OnCancel="CancelDownload"
                             OnExport="ExportCsv"
                             OnDelete="AskDelete"
-                            ShowDelete="@(!playlist.IsSystemDownloads)"
+                            ShowDelete="@(!playlist.IsSystem)"
                             FailedCount="@FailedCount"
                             Retrying="@retryingFailed"
                             OnRetryFailed="() => RetryAllFailedAsync(avoidLastProvider: false)"
@@ -86,6 +87,18 @@ else
             Cleanup only removes files that no other playlist uses.
         </section>
     }
+    @if (playlist.IsSystemLiked)
+    {
+        <section class="hint-box liked-intro">
+            <Icon Name="heart" Size="16" class="inline-icon" />
+            <strong>All your favorites in one place.</strong>
+            Liked songs from streaming services and media servers come together here
+            in the quality you choose. A song that is already here is never downloaded twice.
+        </section>
+        <LikedSongsPanel ShowAdvanced="Mode.IsAdvanced" />
+    }
+    <LikedSongsMigrationCard PlaylistId="@playlist.Id"
+                             ShowAdvanced="Mode.IsAdvanced" />
 
     @if (retryingFailed)
     {
@@ -190,19 +203,19 @@ else
                 <label>
                     Name
                     <input value="@editName" @oninput="OnNameInput"
-                           readonly="@playlist.IsSystemDownloads" />
+                           readonly="@playlist.IsSystem" />
                 </label>
                 <label>
                     Download folder
                     <span class="path-field">
                         <input value="@editTargetDirectory" @oninput="OnFolderInput"
-                               readonly="@playlist.IsSystemDownloads"
+                               readonly="@playlist.IsSystem"
                                placeholder="@resolvedDefaultMusicPath" />
                         @if (playlistFolders && string.IsNullOrWhiteSpace(editTargetDirectory))
                         {
                             <span class="path-suffix" title="Added to the music path">{playlist name}</span>
                         }
-                        @if (!playlist.IsSystemDownloads)
+                        @if (!playlist.IsSystem)
                         {
                             <FolderBrowseButton Value="@editTargetDirectory" ValueChanged="@SetTargetDirectory" Label="the playlist download folder" />
                         }
@@ -357,7 +370,7 @@ else
             }
         </div>
 
-        @if (!playlist.IsSystemDownloads)
+        @if (!playlist.IsSystem)
         {
             <div class="settings-section">
                 <span class="eyebrow">Sync</span>
@@ -396,7 +409,11 @@ else
                         <HelpTip Path="concepts#two-way-sync" Text="Polls the connected server for this playlist. A new item is linked when its file fits, or upgraded once when it does not." />
                     </div>
                 }
-                @if (playlist.IsManualImport)
+                @if (playlist.IsMigratedCopy)
+                {
+                    <span class="text-muted">Static copy from the Liked Songs migration. It has no source to refresh.</span>
+                }
+                else if (playlist.IsManualImport)
                 {
                     <span class="text-muted">Imported snapshot: re-import the file to update the track list.</span>
                 }
@@ -666,11 +683,13 @@ else
     private Application.Services.DownloadRun? run => observedRun;
 
     /// <summary>Header label: imports are snapshots, everything else names its platform.</summary>
-    private string HeaderEyebrow => playlist!.IsSystemDownloads
+    private string HeaderEyebrow => playlist!.IsSystem
         ? "Built-in playlist"
-        : playlist.IsManualImport
-            ? "Imported"
-            : $"{PlatformNames.Display(playlist.SourcePlatform)} playlist";
+        : playlist.IsMigratedCopy
+            ? "Static copy"
+            : playlist.IsManualImport
+                ? "Imported"
+                : $"{PlatformNames.Display(playlist.SourcePlatform)} playlist";
 
     /// <summary>The Pause/Cancel pair replaces Download missing while a run is live.</summary>
     private bool DownloadGroupVisible => run is { State: not Application.Services.DownloadRunState.Finished };
@@ -680,6 +699,8 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        await Mode.EnsureLoadedAsync();
+        Mode.Changed += OnModeChanged;
         await Load();
 
         // Poll the coordinator for the progress bar and the store's write
@@ -1848,9 +1869,15 @@ else
         filteredCache = null;
     }
 
+    private void OnModeChanged() => _ = InvokeAsync(() =>
+    {
+        if (!disposed) StateHasChanged();
+    });
+
     public void Dispose()
     {
         disposed = true;
+        Mode.Changed -= OnModeChanged;
         refreshTimer?.Dispose();
         debounceCts?.Cancel();
         debounceCts?.Dispose();

@@ -6,6 +6,7 @@
 @inject ManualDownloadService Manual
 @inject PlaylistStore PlaylistStore
 @inject DownloadsPlaylistService Downloads
+@inject LikedPlaylistService Liked
 @inject SettingsStore Settings
 @inject NotificationService Notifications
 @inject UiModeService Mode
@@ -39,7 +40,7 @@
                 @foreach (var option in playlists)
                 {
                     <option value="@option.Id">
-                        @option.Name@(option.IsSystemDownloads ? " (temporary)" : "")
+                        @option.Name@(option.IsSystemDownloads ? " (temporary)" : option.IsSystemLiked ? " (favorites)" : "")
                     </option>
                 }
             </select>
@@ -47,6 +48,10 @@
                 @if (SelectedPlaylist?.IsSystemDownloads == true)
                 {
                     <span>Downloads is the temporary home for loose and external downloads. Like a song or add it to a playlist to keep it; cleanup only touches files no other playlist uses.</span>
+                }
+                else if (SelectedPlaylist?.IsSystemLiked == true)
+                {
+                    <span>The file joins your permanent favorites, in the quality Liked Songs is set to. A heart is sent to a linked media server when one is set up.</span>
                 }
                 else
                 {
@@ -218,11 +223,13 @@
     protected override async Task OnInitializedAsync()
     {
         await Downloads.EnsureAsync();
+        await Liked.EnsureAsync();
         var settings = await Settings.GetManyAsync(new[] { "music_path", "playlist_folders" });
         musicPath = settings.GetValueOrDefault("music_path", "/music");
         playlistFolders = SettingsStore.ParseBool(settings.GetValueOrDefault("playlist_folders"), true);
         playlists = (await PlaylistStore.GetAllAsync())
             .OrderByDescending(playlist => playlist.IsSystemDownloads)
+            .ThenByDescending(playlist => playlist.IsSystemLiked)
             .ThenBy(playlist => playlist.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
         selectedPlaylistId = playlists.Any(playlist => playlist.IsSystemDownloads)
@@ -244,7 +251,9 @@
             ? playlist.PreferredFormat
             : (playlist?.IsSystemDownloads == true
                 ? SystemPlaylists.DownloadsQuality
-                : "auto");
+                : playlist?.IsSystemLiked == true
+                    ? SystemPlaylists.LikedQuality
+                    : "auto");
     }
 
     /// <summary>
