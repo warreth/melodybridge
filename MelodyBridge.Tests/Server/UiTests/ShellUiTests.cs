@@ -125,10 +125,26 @@ public class ShellUiTests
         {
             var href = link.GetAttribute("href");
             var target = string.IsNullOrEmpty(href) ? "/" : href;
-            var isTemplate = target.Contains('{');
-            Assert.That(isTemplate || routes.Contains(target), Is.True,
+            Assert.That(routes.Any(route => RouteMatches(route, target)), Is.True,
                 $"nav target {target} must exist in the route table");
         }
+    }
+
+    /// <summary>Matches a literal nav target against a route template such
+    /// as /playlists/{PlaylistId}. Parameter segments accept any value.</summary>
+    private static bool RouteMatches(string template, string target)
+    {
+        if (template.Equals(target, StringComparison.OrdinalIgnoreCase)) return true;
+        var templateParts = template.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var targetParts = target.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (templateParts.Length != targetParts.Length) return false;
+        for (var index = 0; index < templateParts.Length; index++)
+        {
+            var part = templateParts[index];
+            if (part.StartsWith('{') && part.EndsWith('}')) continue;
+            if (!part.Equals(targetParts[index], StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
     }
 
     [Test]

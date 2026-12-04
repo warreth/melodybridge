@@ -662,6 +662,30 @@ public class TwoWaySyncTests
     }
 
     [Test]
+    public async Task LegacyLikedPlaylist_StillPollsAfterTheBuiltInRowExists()
+    {
+        var legacy = await _rig.AddPlaylistAsync(
+            "Liked Songs", sourceUrl: "spotify:liked", quality: "auto", twoWay: true);
+        await _rig.Liked.EnsureAsync();
+        _rig.Reader.Favorites.Add(new MediaServerLibraryTrack(
+            "legacy-liked-item", "Legacy Favorite", "Artist", null,
+            TimeSpan.FromSeconds(3), null, null, null, true));
+
+        await _rig.TwoWay.PollAsync();
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(db.Tracks.CountAsync(track =>
+                track.PlaylistEntityId == legacy.Id).Result, Is.EqualTo(1),
+                "a pre-v1.15 Liked playlist keeps working until it is migrated");
+            Assert.That(db.Tracks.CountAsync(track =>
+                track.PlaylistEntityId == SystemPlaylists.LikedId).Result, Is.Zero,
+                "the built-in row has no connection toggled on");
+        });
+    }
+
+    [Test]
     public async Task ManualImport_IsNotPolled()
     {
         var manual = await _rig.AddPlaylistAsync(

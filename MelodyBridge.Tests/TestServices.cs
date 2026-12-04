@@ -46,6 +46,36 @@ public static class TestServices
         services.AddSingleton(sp => new DownloadsPlaylistService(
             dbFactory, sp.GetRequiredService<MediaServerProfileStore>(), settingsStore,
             NullLogger<DownloadsPlaylistService>.Instance, changes));
+        services.AddSingleton(sp => new MelodyBridge.Infrastructure.Services.LikedPlaylistService(
+            dbFactory, sp.GetRequiredService<MediaServerProfileStore>(), settingsStore,
+            NullLogger<MelodyBridge.Infrastructure.Services.LikedPlaylistService>.Instance,
+            changes));
+        var claims = new MelodyBridge.Infrastructure.Services.LiveTrackClaims();
+        services.AddSingleton(claims);
+        services.AddSingleton(sp => new MelodyBridge.Infrastructure.Services.TrackLinker(
+            dbFactory, settingsStore,
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Files.HardLinkService>(),
+            NullLogger<MelodyBridge.Infrastructure.Services.TrackLinker>.Instance,
+            changes, claims,
+            archiveCopies: sp.GetRequiredService<ArchiveCopyService>()));
+        services.AddSingleton(sp => new MelodyBridge.Infrastructure.Services.LikedFavoritesService(
+            dbFactory, sp.GetRequiredService<MediaServerProfileStore>(),
+            Array.Empty<MelodyBridge.Core.IMediaServerFavoriteWriter>(),
+            NullLogger<MelodyBridge.Infrastructure.Services.LikedFavoritesService>.Instance));
+        services.AddScoped(sp => new MelodyBridge.Infrastructure.Services.LikedSongsService(
+            dbFactory,
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Services.LikedPlaylistService>(),
+            sp.GetRequiredService<PlaylistStore>(),
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Services.TrackLinker>(),
+            sp.GetServices<MelodyBridge.Core.IAccountSourceProvider>(),
+            NullLogger<MelodyBridge.Infrastructure.Services.LikedSongsService>.Instance,
+            changes: changes));
+        services.AddScoped(sp => new MelodyBridge.Infrastructure.Services.LikedSongsMigrationService(
+            dbFactory,
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Services.LikedPlaylistService>(),
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Services.TrackLinker>(),
+            sp.GetRequiredService<MediaServerProfileStore>(),
+            NullLogger<MelodyBridge.Infrastructure.Services.LikedSongsMigrationService>.Instance));
         services.AddSingleton(new SyncRuleProfileStore(dbFactory));
         services.AddSingleton(new FolderBrowser(dbFactory));
         services.AddSingleton(new ArchiveProfileStore(dbFactory));

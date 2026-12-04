@@ -111,6 +111,50 @@ public class ApiV1TrackFlowTests
     }
 
     [Test]
+    public async Task Request_IntoSystemLiked_WritesTheManagedLinkAndHeart()
+    {
+        await _rig.Liked.EnsureAsync();
+        await _rig.Liked.SetConnectionAsync(
+            _rig.Connection.Id, pushFavorites: true, twoWaySync: false);
+        var source = _rig.AudioFile("api-liked-source", "flac");
+        _rig.DownloadManager.Producer = (_, directory, melodyId) =>
+            DownloadsTestRig.Place(
+                source, directory, (melodyId ?? "track") + ".flac", melodyId!);
+
+        var queued = await _rig.Api.RequestAsync(new ApiTrackRequest
+        {
+            Isrc = "USLIKEDAPI01",
+            Artist = "Artist",
+            Title = "API Favorite",
+            DurationSeconds = 3,
+            Format = "flac",
+            TargetPlaylist = SystemPlaylists.LikedId,
+        });
+        Assert.That(queued.StatusCode, Is.EqualTo(202));
+        await _rig.Api.ProcessJobAsync(queued.JobId!);
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        var row = await db.Tracks.AsNoTracking()
+            .SingleAsync(track => track.PlaylistEntityId == SystemPlaylists.LikedId);
+        var copy = await db.TrackArchiveCopies.AsNoTracking()
+            .SingleAsync(candidate => candidate.TrackId == row.Id
+                && candidate.ProfileId == _rig.ManagedProfile.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(row.DownloadStatus, Is.EqualTo("downloaded"));
+            Assert.That(row.CurrentPath, Is.Not.Null);
+            Assert.That(File.Exists(row.CurrentPath), Is.True);
+            Assert.That(copy.Path, Is.Not.Null);
+            Assert.That(File.Exists(copy.Path), Is.True,
+                "a Liked download gets its managed Jellyfin link");
+            Assert.That(_rig.FavoriteWriter.Calls, Is.GreaterThan(0),
+                "a Liked download sends its heart");
+            Assert.That(_rig.JobRunner.Runs, Is.Zero,
+                "the heart does not create a visible playlist");
+        });
+    }
+
+    [Test]
     public async Task Request_WithUnknownTargetPlaylist_IsRejected()
     {
         var outcome = await _rig.Api.RequestAsync(new ApiTrackRequest
@@ -589,6 +633,35 @@ public class ApiV1TrackFlowTests
     }
 
     [Test]
+    public async Task HealthAndPlaylists_ExposeTheBuiltInLikedPlaylist()
+    {
+        var controller = NewController();
+
+        var health = await controller.Health(CancellationToken.None);
+        using var healthJson = JsonDocument.Parse(
+            JsonSerializer.Serialize(((OkObjectResult)health).Value));
+        Assert.Multiple(() =>
+        {
+            Assert.That(healthJson.RootElement.GetProperty("liked_playlist_id").GetString(),
+                Is.EqualTo(SystemPlaylists.LikedId));
+            Assert.That(healthJson.RootElement.GetProperty("features").EnumerateArray()
+                .Select(feature => feature.GetString()), Does.Contain("liked_songs"));
+        });
+
+        var playlists = await controller.Playlists(CancellationToken.None);
+        using var playlistsJson = JsonDocument.Parse(
+            JsonSerializer.Serialize(((OkObjectResult)playlists).Value));
+        var liked = playlistsJson.RootElement.EnumerateArray()
+            .First(entry => entry.GetProperty("id").GetString() == SystemPlaylists.LikedId);
+        Assert.Multiple(() =>
+        {
+            Assert.That(liked.GetProperty("is_system_liked").GetBoolean(), Is.True);
+            Assert.That(liked.GetProperty("is_system_downloads").GetBoolean(), Is.False);
+            Assert.That(liked.GetProperty("name").GetString(), Is.EqualTo("Liked Songs"));
+        });
+    }
+
+    [Test]
     public async Task DefaultConnection_GetAndPostSubsonic()
     {
         var controller = NewController();
@@ -636,7 +709,8 @@ public class ApiV1TrackFlowTests
         return new ApiV1Controller(
             _rig.Api, _rig.Store, _rig.Downloads, connections, _rig.Profiles,
             _rig.Settings, _rig.DbFactory,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<ApiV1Controller>.Instance)
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ApiV1Controller>.Instance,
+            _rig.Liked)
         {
             ControllerContext = new ControllerContext
             {

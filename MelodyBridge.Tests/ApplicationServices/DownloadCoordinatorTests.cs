@@ -1,3 +1,4 @@
+using System.Reflection;
 using MelodyBridge.Application.Services;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
@@ -131,11 +132,12 @@ public class DownloadCoordinatorTests
             try { File.Delete(_dbPath + suffix); } catch { }
     }
 
-    private async Task<string> SeedPlaylistAsync(int trackCount)
+    private async Task<string> SeedPlaylistAsync(int trackCount, string? playlistId = null)
     {
         await using var db = _factory.CreateDbContext();
         var playlist = new PlaylistEntity
         {
+            Id = playlistId ?? Guid.NewGuid().ToString("N"),
             Name = "Coord Test",
             SourceUrl = "https://example.com/pl",
             SourcePlatform = Platform.Spotify,
@@ -556,6 +558,80 @@ public class DownloadCoordinatorTests
         coordinator.Start(id); // resume path
         await WaitForAsync(() => coordinator.RunFor(id)?.State == DownloadRunState.Finished, TimeSpan.FromSeconds(20));
         Assert.That(coordinator.RunFor(id)!.Done, Is.EqualTo(4));
+    }
+
+    [Test]
+    public async Task Cancel_WhileWaitingForLikedMerge_FinishesAndCanRestart()
+    {
+        var id = await SeedPlaylistAsync(1, SystemPlaylists.LikedId);
+        var mergeState = typeof(LikedSongsService).GetField(
+            "_activeMerges", BindingFlags.NonPublic | BindingFlags.Static)!;
+        mergeState.SetValue(null, 1);
+        try
+        {
+            var downloader = new SlowDownloader();
+            var coordinator = MakeCoordinator(MakeServices(downloader));
+            coordinator.Start(id);
+            await WaitForAsync(() => coordinator.RunFor(id)?.State
+                == DownloadRunState.Running, TimeSpan.FromSeconds(5));
+
+            coordinator.Cancel(id);
+            await WaitForAsync(() => coordinator.RunFor(id)?.State
+                == DownloadRunState.Finished, TimeSpan.FromSeconds(5));
+            Assert.That(coordinator.RunFor(id)!.State,
+                Is.EqualTo(DownloadRunState.Finished),
+                "a cancel during the merge wait still reaches the final snapshot");
+
+            mergeState.SetValue(null, 0);
+            coordinator.Start(id);
+            await WaitForAsync(() => coordinator.RunFor(id)?.State
+                    == DownloadRunState.Finished
+                && coordinator.RunFor(id)?.Done == 1, TimeSpan.FromSeconds(20));
+            Assert.That(coordinator.RunFor(id)!.Done, Is.EqualTo(1),
+                "a finished run can start again after the wait was cancelled");
+        }
+        finally
+        {
+            mergeState.SetValue(null, 0);
+        }
+    }
+
+    [Test]
+    public async Task Pause_WhileWaitingForLikedMerge_StaysPausedThenResumes()
+    {
+        var id = await SeedPlaylistAsync(1, SystemPlaylists.LikedId);
+        var mergeState = typeof(LikedSongsService).GetField(
+            "_activeMerges", BindingFlags.NonPublic | BindingFlags.Static)!;
+        mergeState.SetValue(null, 1);
+        try
+        {
+            var downloader = new SlowDownloader();
+            var coordinator = MakeCoordinator(MakeServices(downloader));
+            coordinator.Start(id);
+            await WaitForAsync(() => coordinator.RunFor(id)?.State
+                == DownloadRunState.Running, TimeSpan.FromSeconds(5));
+
+            coordinator.Pause(id);
+            mergeState.SetValue(null, 0);
+            await Task.Delay(300);
+            Assert.Multiple(() =>
+            {
+                Assert.That(coordinator.RunFor(id)!.State,
+                    Is.EqualTo(DownloadRunState.Paused),
+                    "the merge wait must not overwrite a pause with Running");
+                Assert.That(downloader.Started, Is.Zero,
+                    "the pause gate still holds the workers");
+            });
+
+            coordinator.Start(id);
+            await WaitForAsync(() => coordinator.RunFor(id)?.State
+                == DownloadRunState.Finished, TimeSpan.FromSeconds(20));
+            Assert.That(coordinator.RunFor(id)!.Done, Is.EqualTo(1));
+        }
+        finally
+        {
+            mergeState.SetValue(null, 0);
+        }
     }
 
     [Test]

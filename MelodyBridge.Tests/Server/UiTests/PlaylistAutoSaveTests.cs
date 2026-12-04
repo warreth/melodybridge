@@ -197,6 +197,131 @@ public class PlaylistAutoSaveTests
     }
 
     [Test]
+    public void MigratedLikedCopy_IsAManualSnapshotWithoutRefresh()
+    {
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-copy",
+                Name = "Liked Songs (old copy)",
+                SourceUrl = "migrated:copy:liked",
+                TargetDirectory = "/tmp",
+                PreferredFormat = "auto",
+            });
+            db.SaveChanges();
+        }
+
+        var cut = _ctx.Render<PlaylistDetails>(p => p.Add(x => x.PlaylistId, "pl-copy"));
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Static copy from the Liked Songs migration")),
+            TimeSpan.FromSeconds(3));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cut.Markup, Does.Not.Contain("re-import the file"),
+                "a kept copy has no file to re-import");
+            Assert.That(cut.FindAll("button").Any(button =>
+                    button.TextContent.Trim() == "Refresh"), Is.False,
+                "a kept copy has no source to refresh");
+            Assert.That(cut.Markup, Does.Not.Contain("Download new tracks after auto-sync"),
+                "a kept copy has no live source to schedule");
+        });
+    }
+
+    [Test]
+    public void LikedPage_ServerHeartPanelIsAdvancedOnly()
+    {
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.LikedId,
+                Name = "Liked Songs",
+                SourceUrl = SystemPlaylists.LikedSourceUrl,
+                PreferredFormat = "preset:high",
+                IsSystemLiked = true,
+            });
+            db.SaveChanges();
+        }
+        _ctx.Services.GetRequiredService<SettingsStore>()
+            .SetAsync(MelodyBridge.Server.Services.UiModeService.SettingKey,
+                MelodyBridge.Server.Services.UiModeService.Simple)
+            .GetAwaiter().GetResult();
+
+        var cut = _ctx.Render<PlaylistDetails>(
+            p => p.Add(x => x.PlaylistId, SystemPlaylists.LikedId));
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("All your favorites")),
+            TimeSpan.FromSeconds(3));
+
+        Assert.That(cut.Markup, Does.Not.Contain("Server hearts"),
+            "the media-server toggles live in Advanced mode");
+    }
+
+    [Test]
+    public void LikedPage_ServerHeartPanelShowsInAdvancedMode()
+    {
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.LikedId,
+                Name = "Liked Songs",
+                SourceUrl = SystemPlaylists.LikedSourceUrl,
+                PreferredFormat = "preset:high",
+                IsSystemLiked = true,
+            });
+            db.SaveChanges();
+        }
+        _ctx.Services.GetRequiredService<SettingsStore>()
+            .SetAsync(MelodyBridge.Server.Services.UiModeService.SettingKey,
+                MelodyBridge.Server.Services.UiModeService.Advanced)
+            .GetAwaiter().GetResult();
+
+        var cut = _ctx.Render<PlaylistDetails>(
+            p => p.Add(x => x.PlaylistId, SystemPlaylists.LikedId));
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Server hearts")),
+            TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public async Task LikedPage_ReactsWhenModeChanges()
+    {
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.LikedId,
+                Name = "Liked Songs",
+                SourceUrl = SystemPlaylists.LikedSourceUrl,
+                PreferredFormat = "preset:high",
+                IsSystemLiked = true,
+            });
+            db.SaveChanges();
+        }
+        _ctx.Services.GetRequiredService<SettingsStore>()
+            .SetAsync(MelodyBridge.Server.Services.UiModeService.SettingKey,
+                MelodyBridge.Server.Services.UiModeService.Advanced)
+            .GetAwaiter().GetResult();
+
+        var cut = _ctx.Render<PlaylistDetails>(
+            p => p.Add(x => x.PlaylistId, SystemPlaylists.LikedId));
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Server hearts")),
+            TimeSpan.FromSeconds(3));
+
+        var mode = _ctx.Services.GetRequiredService<
+            MelodyBridge.Server.Services.UiModeService>();
+        await cut.InvokeAsync(() => mode.SetAsync(false));
+
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Not.Contain("Server hearts")),
+            TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
     public async Task FailedSave_RollsBackAndShowsThePill()
     {
         // A real store whose first UpdateScheduleAsync throws once:

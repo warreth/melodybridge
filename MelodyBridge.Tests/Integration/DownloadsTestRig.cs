@@ -45,11 +45,17 @@ internal sealed class DownloadsTestRig : IAsyncDisposable
     public DownloadsCleanupService Cleanup { get; }
     public FakeSyncJobRunner JobRunner { get; }
     public FakeFavoriteWriter FavoriteWriter { get; }
+    public LikedPlaylistService Liked { get; }
+    public LikedSongsService Songs { get; }
+    public LikedSongsMigrationService Migration { get; }
+    public LikedFavoritesService LikedFavorites { get; }
+    public IReadOnlyList<IAccountSourceProvider> Accounts { get; }
 
     private readonly ServiceProvider _provider;
 
-    private DownloadsTestRig(string root)
+    private DownloadsTestRig(string root, IReadOnlyList<IAccountSourceProvider> accounts)
     {
+        Accounts = accounts;
         Root = root;
         MusicPath = Path.Combine(root, "music");
         ManagedPath = Path.Combine(root, "jellyfin-library");
@@ -115,9 +121,13 @@ internal sealed class DownloadsTestRig : IAsyncDisposable
 
         Reader = new FakeMediaServerReader();
         Readers = new FakeReaderFactory(Reader);
+        FavoriteWriter = new FakeFavoriteWriter();
+        LikedFavorites = new LikedFavoritesService(
+            DbFactory, Profiles, new[] { FavoriteWriter },
+            NullLogger<LikedFavoritesService>.Instance);
         Library = new DownloadsLibraryService(
             DbFactory, Downloads, Profiles, ArchiveProfiles, ArchiveCopies, Readers,
-            NullLogger<DownloadsLibraryService>.Instance);
+            NullLogger<DownloadsLibraryService>.Instance, LikedFavorites);
         DownloadManager = new FakeDownloadManager();
         Store = new PlaylistStore(
             DbFactory, Array.Empty<ISourceProvider>(), DownloadManager,
@@ -129,22 +139,30 @@ internal sealed class DownloadsTestRig : IAsyncDisposable
             DbFactory, Store, Downloads, Library, Queue, DownloadManager,
             NullLogger<ApiTrackService>.Instance);
         JobRunner = new FakeSyncJobRunner();
-        FavoriteWriter = new FakeFavoriteWriter();
+        Liked = new LikedPlaylistService(
+            DbFactory, Profiles, Settings,
+            NullLogger<LikedPlaylistService>.Instance, changes);
+        Songs = new LikedSongsService(
+            DbFactory, Liked, Store, Linker, accounts,
+            NullLogger<LikedSongsService>.Instance, Library, Changes);
+        Migration = new LikedSongsMigrationService(
+            DbFactory, Liked, Linker, Profiles,
+            NullLogger<LikedSongsMigrationService>.Instance);
         TwoWay = new TwoWaySyncService(
             DbFactory, Settings, Profiles, new SyncRuleProfileStore(DbFactory),
             Readers, Array.Empty<IMediaServerSync>(), ArchiveProfiles, ArchiveCopies,
             Linker, Store, NullLogger<TwoWaySyncService>.Instance, JobRunner,
-            new[] { FavoriteWriter });
+            new[] { FavoriteWriter }, Library);
         Cleanup = new DownloadsCleanupService(
             DbFactory, Downloads, ArchiveProfiles, Profiles, Readers, Settings,
             NullLogger<DownloadsCleanupService>.Instance, claims);
     }
 
-    public static DownloadsTestRig Create()
+    public static DownloadsTestRig Create(params IAccountSourceProvider[] accounts)
     {
         var root = Path.Combine(Path.GetTempPath(), $"mb-downloads-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
-        return new DownloadsTestRig(root);
+        return new DownloadsTestRig(root, accounts);
     }
 
     public async Task<PlaylistEntity> AddPlaylistAsync(
