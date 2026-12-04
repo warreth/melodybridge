@@ -110,6 +110,35 @@ When a connection is chosen, every finished Downloads track is hardlinked into
 that connection's managed Jellyfin library and a scan follows. The playlist
 itself is not published unless you create a normal sync job for it.
 
+## The Liked Songs playlist
+
+**Liked Songs** is the permanent counterpart of Downloads. It is built in,
+cannot be removed or renamed, and starts at **High Quality**, or the app's
+default quality when one is set. Liked songs from Spotify, YouTube, Apple Music
+and media servers meet here.
+
+A source is linked on the playlist page. Several sources can be linked at once,
+and a song that two of them know is stored once: the merge matches on
+`MELODY_ID`, normalised ISRC, recording MBID, or artist and title with a short
+duration tolerance. The second source adds a claim to the existing row, so a
+file is never downloaded twice. Removing or mirroring one source removes only
+that source's claim; the row leaves when no other source and no local pin still
+claims it. **Auto** refreshes that source on the hourly background pass.
+
+The same page links Jellyfin and Subsonic/Navidrome connections. **Push
+hearts** sends the local favorites to that server. **Read hearts back** also
+polls the server, adds new hearts here and removes a heart that is no longer on
+the server. A server heart on a song that another source still claims only
+removes the server claim. A new track gets its managed Jellyfin hardlink when a
+Jellyfin connection is linked. Plex has no favorite reader or writer yet;
+Plex playlists still publish through normal sync jobs.
+
+An older playlist that imported liked songs can be merged with one click. The
+merge moves or copies the existing rows, keeps their files and hard links, and
+transfers the source. It downloads nothing that is already on disk. The old
+playlist can be kept as a plain manual copy or removed; a publish job for the
+old playlist follows the merged one when it is removed.
+
 ### Two-way sync
 
 A connected Jellyfin or Subsonic/Navidrome server can also send changes back.
@@ -132,12 +161,13 @@ Liked Songs moves just the changed heart through the favorite writer. A failed
 upgrade keeps the old link and lands in **Needs attention** instead of retrying
 on every poll.
 
-Server favorites only have a target when a local **Liked Songs** playlist
-already exists. A server-only setup with no liked playlist leaves them alone.
-When a complete server read no longer lists a row that the poller created, the
-row is removed locally and remembered, so a later refresh does not bring it
-back. A missing playlist or a failed read counts as incomplete and never
-removes local rows.
+Server favorites land in the built-in **Liked Songs** playlist when the
+connection has **Read hearts back** enabled. The old behavior, polling an
+imported Liked playlist, still works for playlists created before the built-in
+row existed. A complete server read no longer listing a track removes the
+server claim and, when no other source or local pin keeps it, the row itself;
+a `SyncTombstones` row stops the next refresh from bringing it back. A missing
+playlist or a failed read counts as incomplete and never removes local rows.
 
 ## The waterfall
 

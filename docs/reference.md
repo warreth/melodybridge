@@ -565,6 +565,33 @@ a validated managed root or a configured archive root; a custom path outside
 those roots is refused and logged. A row is marked `deleting` before its files
 are touched, so a failed delete is retried instead of being re-downloaded.
 
+### The Liked Songs playlist
+
+**Liked Songs** is the second built-in playlist. It cannot be removed or
+renamed and starts at **High Quality**, or the app's default quality when one is
+set. Its page holds the permanent favorites:
+
+- **Liked sources**: Spotify, YouTube and Apple Music accounts can be linked at
+  the same time. Each row shows its last sync, an **Auto** switch, a
+  **Sync now** button and a **Disconnect** button. A song that appears in two
+  sources is stored once and keeps both source claims.
+- **Media servers**: Jellyfin and Subsonic/Navidrome connections have
+  **Push hearts** and **Read hearts back** switches. Neither creates a visible
+  playlist called Liked Songs. Plex heart sync is not available; Plex playlists
+  still publish through sync jobs.
+- **Migration**: an older playlist that imported liked songs shows a merge card.
+  **Merge into Liked Songs** reuses its files and hard links, transfers the
+  source and can keep or remove the old playlist. A kept copy becomes manual;
+  a publish job for a removed old playlist follows the merged one.
+
+When a song is imported or linked, a Jellyfin connection that is linked to
+Liked Songs receives its managed hard link and a scan. A song in Liked Songs is
+never treated as unused by Downloads cleanup.
+
+Liked songs imported through an account can also be saved as a separate
+playlist. The import dialog offers **Add to the built-in Liked Songs playlist**
+(default) and **Import as a separate playlist**.
+
 ## The v1 API
 
 The app exposes a small REST surface on the same port as the UI, under
@@ -575,8 +602,8 @@ API access**. Without a key every call answers `401 Unauthorized`.
 
 | Method and path | What it does |
 |---|---|
-| `GET /api/v1/health` | App name, version, Downloads playlist id and feature list |
-| `GET /api/v1/playlists` | Id, name, system flag and quality name per playlist |
+| `GET /api/v1/health` | App name, version, Downloads and Liked Songs playlist ids and feature list |
+| `GET /api/v1/playlists` | Id, name, system flags, `is_system_liked` and quality name per playlist |
 | `POST /api/v1/tracks/request` | Request one track by ISRC, MusicBrainz id, or artist and title |
 | `GET /api/v1/tracks/status/{job_id}` | Current job state, path, `MELODY_ID`, format and error |
 | `GET /api/v1/tracks/jobs?limit=50` | The newest jobs, at most 200 |

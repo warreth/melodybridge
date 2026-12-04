@@ -46,6 +46,12 @@ page:
   uploading the loose JSON files works too. This route is always manual,
   never automatic.
 
+When an account imports liked songs, choose **Add to the built-in Liked Songs
+playlist** (default) or **Import as a separate playlist**. The built-in target
+merges several services, so the same song from Spotify and YouTube becomes one
+row with both source claims. The separate option behaves like any other
+imported playlist and does not touch the built-in favorites.
+
 Uploads are read file by file, and a zip is unpacked in memory: one CSV in an
 archive becomes one playlist. Each CSV becomes its own playlist, named after
 the file, so different exports stay apart. Re-uploading a file refreshes that
