@@ -515,16 +515,99 @@ it:
   empty, MelodyBridge reads them from the source. The plugin delivers the file,
   then MelodyBridge writes the tags and stamps the `MELODY_ID`.
 
-**Save to** defaults to the music path and accepts any absolute folder. The file
-is named by the **Downloaded file names** pattern on the Advanced page (default
-`Artist - Title`), keeps its source tags, and joins the library on the next
-scan. The saved card shows the path, the plugin that delivered it and any
-warning, with **Copy path** and **Open Library** actions. A container that
-cannot carry the `MELODY_ID` tag shows a warning on that card, because the
-scanner matches on that tag and would otherwise leave the file out.
+**Save to** is replaced by a **Playlist** picker. The built-in **Downloads**
+playlist is the default: it is the temporary home for loose and external
+downloads until a song is liked or added to a fixed playlist. Choose any other
+playlist to download straight into it. The quality picker starts from the chosen
+playlist's quality and can be overridden for this one download. Advanced mode
+still offers a custom folder below the picker; the playlist row still records
+the track.
+
+The file is named by the **Downloaded file names** pattern on the Advanced page
+(default `Artist - Title`), keeps its source tags, and joins the chosen playlist
+and the library at once. The saved card shows the path, the plugin that
+delivered it and any warning, with **Copy path** and **Open Library** actions.
+A container that cannot carry the `MELODY_ID` tag shows a warning on that card,
+because the scanner matches on that tag and would otherwise leave the file out.
 
 The quality picker applies to search picks. A direct link downloads the source's
 own stream, then tags and verifies the file.
+
+### The Downloads playlist
+
+**Downloads** is a system playlist: it always exists and cannot be removed or
+renamed. It is not a source playlist and has no special lock on the Sync jobs
+page. No publish job is created for it by default; a user who wants to publish
+it can add a normal job and Publish Profile like any other playlist. If an
+existing user playlist already uses the name **Downloads**, it is renamed to
+**Downloads (user)** so the built-in row keeps the name.
+
+Its page holds the policy that keeps the temporary folder from growing:
+
+- **Keep downloads for (days)**: 14 by default, `0` turns the rule off.
+- **Maximum Downloads size (GB)**: 10 by default, `0` turns the rule off; the
+  oldest files go first.
+- **Media connection for the Jellyfin link**: the app-default Jellyfin
+  connection or **None**.
+
+A finished download is tagged, then hardlinked into that connection's managed
+Jellyfin library. Jellyfin is asked to scan, but the Downloads playlist itself is
+not published. Only the managed profile receives the link; normal archive
+profiles and the global archive path stay out unless you select them on the
+playlist page. Cleanup measures age from `AddedAt`, not from a scanner visit.
+It checks every candidate by the file's `MELODY_ID`, normalised ISRC, recording
+MBID, path and hardlink identity. A file no other playlist uses loses its
+Downloads file, its legacy archive copy and its managed Jellyfin link. A file
+that another playlist still uses keeps its managed link, which is transferred
+to the other playlist, and loses only the Downloads row and its own unreferenced
+file names. Deleted files must sit inside the Downloads folder, the music root,
+a validated managed root or a configured archive root; a custom path outside
+those roots is refused and logged. A row is marked `deleting` before its files
+are touched, so a failed delete is retried instead of being re-downloaded.
+
+## The v1 API
+
+The app exposes a small REST surface on the same port as the UI, under
+`/api/v1`, for trusted discovery tools such as MelodyFlow and MelodyBrain. Every
+call needs a key in `X-Api-Key` or `Authorization: Bearer`. The key comes from
+`MELODYBRIDGE_API_KEY` when set, otherwise from the stored key on **Advanced,
+API access**. Without a key every call answers `401 Unauthorized`.
+
+| Method and path | What it does |
+|---|---|
+| `GET /api/v1/health` | App name, version, Downloads playlist id and feature list |
+| `GET /api/v1/playlists` | Id, name, system flag and quality name per playlist |
+| `POST /api/v1/tracks/request` | Request one track by ISRC, MusicBrainz id, or artist and title |
+| `GET /api/v1/tracks/status/{job_id}` | Current job state, path, `MELODY_ID`, format and error |
+| `GET /api/v1/tracks/jobs?limit=50` | The newest jobs, at most 200 |
+| `GET /api/v1/downloads-playlist/settings` | Retention, size cap, quality and managed connection |
+| `PUT /api/v1/downloads-playlist/settings` | Update those settings |
+| `GET /api/v1/connections/default` | The app-default media connection, including its credential |
+| `POST /api/v1/connections/default` | Create or update that connection and, for Jellyfin, its managed library |
+
+A track request body:
+
+```json
+{
+  "isrc": "USUG11904206",
+  "recording_mbid": "optional-uuid",
+  "artist": "The Weeknd",
+  "title": "Blinding Lights",
+  "duration_seconds": 200,
+  "format": "default|mp3|opus|flac",
+  "target_playlist": "downloads"
+}
+```
+
+`target_playlist` defaults to `downloads`; any playlist id or name works. The
+app first looks for the song in matching quality. A match returns `200 OK` with
+`already_exists: true` and links it to the target playlist when needed.
+Otherwise it records a persistent job and returns `202 Accepted` with the job
+id. The worker downloads through the normal waterfall, writes the `MELODY_ID`
+and any supplied ISRC and `MUSICBRAINZ_TRACKID` tags, links a Downloads result
+into the managed Jellyfin library, and reports `completed` or `failed` through
+the status endpoints. An unknown `/api/v1` path or an unhandled API error
+returns a JSON error body with a 404 or 500 status, never the Blazor shell.
 
 ## The Plugins page
 

@@ -89,6 +89,56 @@ Two things worth knowing:
 Private playlists, collaborative playlists and your liked songs need an
 account connection or a file import. See [Accounts and imports](/accounts).
 
+## The Downloads playlist
+
+**Downloads** is built in and always present. Use it as the temporary home for
+one-off downloads and for songs an external tool requests through the v1 API. It
+cannot be removed or renamed, and it starts with the compact **Space Saver**
+quality in non-strict mode, so a missing level can step down instead of failing.
+
+Open the playlist to change its quality, its cleanup policy and its media
+connection. **Keep downloads for** (14 days by default) and **Maximum Downloads
+size** (10 GB by default) remove the oldest files first, measured from the day
+the track entered Downloads. A cleanup only deletes a file when no other
+playlist uses its `MELODY_ID`, ISRC, recording id, path or hardlink; a song you
+liked or added to a fixed playlist keeps its managed Jellyfin link, which moves
+to that playlist. Files outside the music root, the Downloads folder, the
+managed library or a configured archive root are never deleted. Zero turns
+either rule off.
+
+When a connection is chosen, every finished Downloads track is hardlinked into
+that connection's managed Jellyfin library and a scan follows. The playlist
+itself is not published unless you create a normal sync job for it.
+
+### Two-way sync
+
+A connected Jellyfin or Subsonic/Navidrome server can also send changes back.
+A small poller checks favorites and the playlists that have a publish job on
+that server (every 5 minutes by default). A new server item is added to the
+matching local playlist with **PinnedLocal** set, so a later Mirror refresh never
+deletes it. An existing source row that a server favorite touches is pinned too,
+but keeps its source origin; the server removal pass only removes rows the
+poller created.
+
+If the file already exists in matching quality, MelodyBridge hardlinks it into
+the target playlist without downloading, even when dedup is switched off. Server
+paths use the connection's `library_path_in_server` and publish remap, so a
+different container mount does not cause a duplicate download. If the file is
+lossy and the target wants lossless, one automatic upgrade is allowed. The new
+managed Jellyfin link is written and verified first; the old one is removed only
+after that. MelodyBridge waits briefly for Jellyfin to index the new file,
+refreshes its library cache, and republishes only the jobs for that connection.
+Liked Songs moves just the changed heart through the favorite writer. A failed
+upgrade keeps the old link and lands in **Needs attention** instead of retrying
+on every poll.
+
+Server favorites only have a target when a local **Liked Songs** playlist
+already exists. A server-only setup with no liked playlist leaves them alone.
+When a complete server read no longer lists a row that the poller created, the
+row is removed locally and remembered, so a later refresh does not bring it
+back. A missing playlist or a failed read counts as incomplete and never
+removes local rows.
+
 ## The waterfall
 
 Every download runs through a waterfall of plugins. MelodyBridge does not throw

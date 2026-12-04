@@ -77,10 +77,13 @@ skipped and reported, never replaced by the primary file.
 ## One song at a time
 
 Need a single track rather than a playlist? Open **Downloads** and press
-**Download a song**. Search by artist and title and pick the exact recording in
-the source picker, or paste a YouTube, SoundCloud or Bandcamp link. The file
-lands in your music folder with the same tags and `MELODY_ID` as a playlist
-download, and the scanner adds it to your library on its next run.
+**Download a song**. Pick the built-in **Downloads** playlist or any playlist,
+search by artist and title, then pick the exact recording in the source picker,
+or paste a YouTube, SoundCloud or Bandcamp link. The file lands in the chosen
+playlist with the same tags and `MELODY_ID` as a playlist download and joins the
+library at once. Songs in Downloads stay there until you like them or add them
+to a fixed playlist; the playlist's cleanup policy keeps the temporary folder
+under control.
 
 ::: tip Paths inside the container
 MelodyBridge only sees the container side of your volumes, so every path you type
