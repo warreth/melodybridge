@@ -68,6 +68,7 @@ public sealed class MediaServerProfile
 public sealed class MediaServerProfileStore(SettingsStore settings)
 {
     private const string StorageKey = "media_server_profiles";
+    private static readonly SemaphoreSlim WriteGate = new(1, 1);
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -95,23 +96,43 @@ public sealed class MediaServerProfileStore(SettingsStore settings)
     /// <summary>Inserts or updates by Id. Returns the stored profile.</summary>
     public async Task<MediaServerProfile> SaveAsync(MediaServerProfile profile, CancellationToken ct = default)
     {
-        var all = (await GetAllAsync(ct)).ToList();
-        var existing = all.FindIndex(p => p.Id == profile.Id);
-        if (existing >= 0) all[existing] = profile;
-        else all.Add(profile);
-        await WriteAsync(all, ct);
-        return profile;
+        await WriteGate.WaitAsync(ct);
+        try
+        {
+            var all = (await GetAllAsync(ct)).ToList();
+            var existing = all.FindIndex(p => p.Id == profile.Id);
+            if (existing >= 0) all[existing] = profile;
+            else all.Add(profile);
+            await WriteAsync(all, ct);
+            return profile;
+        }
+        finally
+        {
+            WriteGate.Release();
+        }
     }
 
     public async Task<bool> DeleteAsync(string id, CancellationToken ct = default)
     {
-        var all = (await GetAllAsync(ct)).ToList();
-        var removed = all.RemoveAll(p => p.Id == id);
-        if (removed == 0) return false;
-        await WriteAsync(all, ct);
-        return true;
+        await WriteGate.WaitAsync(ct);
+        try
+        {
+            var all = (await GetAllAsync(ct)).ToList();
+            var removed = all.RemoveAll(p => p.Id == id);
+            if (removed == 0) return false;
+            await WriteAsync(all, ct);
+            return true;
+        }
+        finally
+        {
+            WriteGate.Release();
+        }
     }
 
     private Task WriteAsync(List<MediaServerProfile> profiles, CancellationToken ct)
-        => settings.SetAsync(StorageKey, JsonSerializer.Serialize(profiles, Json), ct);
+        => SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await settings.SetAsync(StorageKey, JsonSerializer.Serialize(profiles, Json), ct);
+            return true;
+        }, ct: ct);
 }

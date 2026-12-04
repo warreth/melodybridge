@@ -183,6 +183,11 @@
                 <code>/api/v1</code> surface on this port. Every call needs the key
                 in <code>X-Api-Key</code> or as a bearer token.
             </p>
+            <div class="hint-box">
+                Treat this key like an admin password. It can start downloads,
+                change playlist and Downloads settings, and read or replace the
+                shared media server connection. Only give it to tools you trust.
+            </div>
             @if (ApiKeyStore.EnvironmentKeyConfigured)
             {
                 <div class="hint-box">
@@ -219,6 +224,26 @@
                     }
                 </div>
             }
+            <div class="toggle-with-help">
+                <label class="toggle-switch wide">
+                    <input type="checkbox" @bind="allowCredentialExport"
+                           @bind:after="MarkDirty"
+                           disabled="@ApiCredentialExport.EnvironmentAllows" />
+                    <span class="toggle-slider"></span>
+                    <span>Allow trusted API clients to read the media connection credentials</span>
+                </label>
+                <HelpTip Path="reference#the-v1-api" Text="Adds ?include_secrets=true to GET /api/v1/connections/default. Off by default; only enable it for a tool that really needs the server key or password." />
+            </div>
+            <div class="hint-box">
+                @if (ApiCredentialExport.EnvironmentAllows)
+                {
+                    <span>Enabled by <code>MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT</code>.</span>
+                }
+                else
+                {
+                    <span>Credential export is off. The API otherwise returns masked values and a boolean that a credential exists.</span>
+                }
+            </div>
         </div>
 
         <div class="settings-card">
@@ -474,6 +499,7 @@
     private DuplicateFileReport? duplicateReport;
     private bool apiKeyConfigured;
     private bool apiKeyBusy;
+    private bool allowCredentialExport;
     private string? generatedApiKey;
     /// <summary>The key store is one settings row; build it from the page's
     /// existing settings service so the page has no extra DI requirement.</summary>
@@ -501,6 +527,8 @@
         advancedMode = await Settings.GetBoolAsync(AdvancedMode.SettingKey, false);
         fileNamePattern = await Settings.GetAsync(FileNamePattern.SettingKey, FileNamePattern.Default);
         apiKeyConfigured = await ApiKeys.IsConfiguredAsync();
+        allowCredentialExport = await Settings.GetBoolAsync(
+            ApiCredentialExport.SettingKey, false);
     }
 
     private async Task GenerateApiKey()
@@ -647,6 +675,8 @@
             await Settings.SetAsync("two_way_sync_enabled", twoWaySyncEnabled ? "true" : "false");
             await Settings.SetAsync("two_way_sync_interval_minutes",
                 Math.Clamp(twoWaySyncIntervalMinutes, 1, 120).ToString());
+            await Settings.SetAsync(ApiCredentialExport.SettingKey,
+                allowCredentialExport ? "true" : "false");
             await Settings.SetAsync(DatabaseLogSwitch.SettingKey, logDatabaseActivity ? "true" : "false");
             await Settings.SetAsync(AdvancedMode.SettingKey, advancedMode ? "true" : "false");
             await Settings.SetAsync(FileNamePattern.SettingKey, fileNamePattern.Trim());

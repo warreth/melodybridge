@@ -25,7 +25,9 @@ public sealed class ApiV1Controller : ControllerBase
     private readonly DownloadsPlaylistService _downloads;
     private readonly DefaultConnectionService _connections;
     private readonly MediaServerProfileStore _profiles;
+    private readonly SettingsStore _settings;
     private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
+    private readonly ILogger<ApiV1Controller> _logger;
 
     public ApiV1Controller(
         ApiTrackService tracks,
@@ -33,14 +35,18 @@ public sealed class ApiV1Controller : ControllerBase
         DownloadsPlaylistService downloads,
         DefaultConnectionService connections,
         MediaServerProfileStore profiles,
-        IDbContextFactory<MelodyBridgeDbContext> dbFactory)
+        SettingsStore settings,
+        IDbContextFactory<MelodyBridgeDbContext> dbFactory,
+        ILogger<ApiV1Controller> logger)
     {
         _tracks = tracks;
         _store = store;
         _downloads = downloads;
         _connections = connections;
         _profiles = profiles;
+        _settings = settings;
         _dbFactory = dbFactory;
+        _logger = logger;
     }
 
     [HttpGet("health")]
@@ -165,26 +171,48 @@ public sealed class ApiV1Controller : ControllerBase
     }
 
     [HttpGet("connections/default")]
-    public async Task<IActionResult> DefaultConnection(CancellationToken ct)
+    public async Task<IActionResult> DefaultConnection(
+        [FromQuery] bool includeSecrets, CancellationToken ct)
     {
+        var include = await ResolveSecretExportAsync(includeSecrets, ct);
+        if (include is null)
+            return StatusCode(403, new { error = "credential export is disabled" });
+
         var view = await _connections.GetAsync(ct);
         return view is null ? NotFound(new { error = "no default media connection is configured" })
-            : Ok(ConnectionBody(view));
+            : Ok(ConnectionBody(view, include.Value));
     }
 
     [HttpPost("connections/default")]
     public async Task<IActionResult> SaveDefaultConnection(
-        [FromBody] DefaultConnectionRequest request, CancellationToken ct)
+        [FromBody] DefaultConnectionRequest request,
+        [FromQuery] bool includeSecrets, CancellationToken ct)
     {
+        var include = await ResolveSecretExportAsync(includeSecrets, ct);
+        if (include is null)
+            return StatusCode(403, new { error = "credential export is disabled" });
+
         try
         {
             var view = await _connections.SaveAsync(request, ct);
-            return Ok(ConnectionBody(view));
+            return Ok(ConnectionBody(view, include.Value));
         }
-        catch (Exception ex)
+        catch (ArgumentException ex)
         {
             return BadRequest(new { error = ex.Message });
         }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Saving the default media connection failed");
+            return StatusCode(500, new { error = "internal server error" });
+        }
+    }
+
+    private async Task<bool?> ResolveSecretExportAsync(
+        bool requested, CancellationToken ct)
+    {
+        if (!requested) return false;
+        return await ApiCredentialExport.IsAllowedAsync(_settings, ct) ? true : null;
     }
 
     private static object SettingsBody(PlaylistEntity playlist) => new
@@ -200,15 +228,18 @@ public sealed class ApiV1Controller : ControllerBase
         managed_connection_id = playlist.DownloadsManagedConnectionId,
     };
 
-    private static object ConnectionBody(DefaultConnectionView view) => new
+    private static object ConnectionBody(
+        DefaultConnectionView view, bool includeSecrets) => new
     {
         id = view.Id,
         name = view.Name,
         kind = view.Kind.ToLowerInvariant(),
         url = view.Url,
         username = view.Username,
-        api_key = view.ApiKey,
-        token = view.ApiKey,
+        has_api_key = !string.IsNullOrWhiteSpace(view.ApiKey),
+        has_token = !string.IsNullOrWhiteSpace(view.ApiKey),
+        api_key = includeSecrets ? view.ApiKey : null,
+        token = includeSecrets ? view.ApiKey : null,
         user_id = view.UserId,
         has_managed_library = view.HasManagedLibrary,
         library_path = view.LibraryPath,

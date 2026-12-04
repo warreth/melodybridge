@@ -644,7 +644,7 @@ internal sealed class PlaylistSnapshots
                     ? 0
                     : playlist.Tracks.Max(track => track.Position ?? 0) + 1,
                 DownloadStatus = "pending",
-                CurrentPath = sourcePath,
+                CurrentPath = null,
                 Bitrate = bitrate,
                 Platform = metadata.SourcePlatform.ToString(),
                 PlaylistEntityId = playlist.Id,
@@ -661,9 +661,8 @@ internal sealed class PlaylistSnapshots
         }
         else
         {
-            // A failed or pending target row must not hide the file that
-            // was just found elsewhere. Reuse the row and let the linker
-            // replace its missing or low-quality path.
+            // A pending or low-quality target row is reused, but it does
+            // not claim the source path until a real link succeeds.
             row.Title = metadata.Title ?? row.Title;
             row.Artist = metadata.Artist ?? row.Artist;
             row.Album = metadata.Album ?? row.Album;
@@ -674,13 +673,10 @@ internal sealed class PlaylistSnapshots
             row.DurationMs = (long?)metadata.Duration?.TotalMilliseconds ?? row.DurationMs;
             row.MediaType = format;
             row.Bitrate = bitrate;
-            row.CurrentPath = sourcePath;
-            row.DownloadStatus = "pending";
             row.DownloadError = null;
             row.Warning = null;
             row.ReviewKind = null;
             row.ReviewText = null;
-            row.IsHardLink = false;
             if (pinRow)
             {
                 row.PinnedLocal = true;
@@ -690,7 +686,6 @@ internal sealed class PlaylistSnapshots
             row.LastSeenAt = DateTime.UtcNow;
             row.IsLiked |= metadata.IsLiked;
         }
-        AudioProbe.Fill(row, sourcePath);
         await db.SaveChangesAsync(ct);
 
         if (!string.IsNullOrWhiteSpace(metadata.Isrc) || !string.IsNullOrWhiteSpace(metadata.RecordingMbid))
@@ -717,16 +712,11 @@ internal sealed class PlaylistSnapshots
             }
         }
 
-        // The target playlist still gets the row when a hard link is
-        // impossible; it points at the existing file instead of a copy.
-        row.CurrentPath = sourcePath;
-        row.DownloadStatus = "downloaded";
+        // No link was made. Leave the row pending and let the normal API
+        // worker download a file the target playlist actually owns.
+        row.DownloadStatus = "pending";
         row.IsHardLink = false;
-        row.MediaType = format;
-        row.Bitrate = bitrate;
-        AudioProbe.Fill(row, sourcePath);
         await db.SaveChangesAsync(ct);
-
         _changes.Bump();
         return row;
     }

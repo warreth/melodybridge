@@ -17,9 +17,17 @@ namespace MelodyBridge.Application.Services;
 /// </summary>
 public sealed class ApiJobQueue
 {
-    private readonly Channel<string> _channel = Channel.CreateUnbounded<string>();
+    public const int Capacity = 100;
 
-    public void Enqueue(string jobId) => _channel.Writer.TryWrite(jobId);
+    private readonly Channel<string> _channel = Channel.CreateBounded<string>(
+        new BoundedChannelOptions(Capacity)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false,
+        });
+
+    public bool TryEnqueue(string jobId) => _channel.Writer.TryWrite(jobId);
 
     public ValueTask<string> DequeueAsync(CancellationToken ct)
         => _channel.Reader.ReadAsync(ct);
@@ -128,70 +136,160 @@ public sealed class ApiTrackService
             var row = await _store.ImportExistingFileAsync(
                 playlist.Id, ToTrack(match), match.MelodyId!, match.CurrentPath!,
                 requested, TrackOrigins.Api, ct);
-            if (playlist.IsSystemDownloads)
+            if (playlist.IsSystemDownloads && HasUsablePath(row))
                 await _library.PublishTrackAsync(row.Id, ct);
-            var completed = new ApiJobEntity
+            if (HasUsablePath(row))
             {
-                Status = "completed",
-                AlreadyExists = true,
-                Path = row.CurrentPath,
-                MelodyId = row.MelodyId,
-                Format = row.MediaType,
-                Bitrate = row.Bitrate,
+                var completed = new ApiJobEntity
+                {
+                    Status = "completed",
+                    AlreadyExists = true,
+                    Path = row.CurrentPath,
+                    MelodyId = row.MelodyId,
+                    Format = row.MediaType,
+                    Bitrate = row.Bitrate,
+                    Artist = request.Artist,
+                    Title = request.Title,
+                    Isrc = request.Isrc,
+                    RecordingMbid = request.RecordingMbid,
+                    RecordingKey = RecordingKey(request),
+                    DurationSeconds = request.DurationSeconds,
+                    TargetPlaylistId = playlist.Id,
+                    RequestJson = null,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow,
+                    CompletedAt = DateTime.UtcNow,
+                };
+                await using (var completedDb = await _dbFactory.CreateDbContextAsync(ct))
+                {
+                    completedDb.ApiJobs.Add(completed);
+                    await completedDb.SaveChangesAsync(ct);
+                }
+                return new ApiTrackOutcome(200, true, completed.Id, "completed",
+                    row.CurrentPath, row.MelodyId);
+            }
+        }
+
+        var (job, created) = await CreateOrFindOpenJobAsync(playlist, request, ct);
+        if (!created)
+        {
+            return new ApiTrackOutcome(202, false, job.Id, job.Status, null, null);
+        }
+        if (!_queue.TryEnqueue(job.Id))
+        {
+            await MarkQueueFullAsync(job.Id, ct);
+            return new ApiTrackOutcome(
+                429, false, job.Id, "failed", null, null,
+                "The API download queue is full; retry later.");
+        }
+        return new ApiTrackOutcome(202, false, job.Id, "queued", null, null);
+    }
+
+    private async Task<(ApiJobEntity Job, bool Created)> CreateOrFindOpenJobAsync(
+        PlaylistEntity playlist, ApiTrackRequest request, CancellationToken ct)
+    {
+        var key = RecordingKey(request);
+        return await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var existing = await db.ApiJobs.AsNoTracking().FirstOrDefaultAsync(job =>
+                job.TargetPlaylistId == playlist.Id
+                && job.RecordingKey == key
+                && (job.Status == "queued" || job.Status == "downloading"), ct);
+            if (existing is not null)
+            {
+                await transaction.CommitAsync(ct);
+                return (existing, false);
+            }
+            var job = new ApiJobEntity
+            {
+                Status = "queued",
+                AlreadyExists = false,
                 Artist = request.Artist,
                 Title = request.Title,
                 Isrc = request.Isrc,
                 RecordingMbid = request.RecordingMbid,
+                RecordingKey = key,
                 DurationSeconds = request.DurationSeconds,
+                Format = NormalizeFormat(request.Format),
                 TargetPlaylistId = playlist.Id,
                 RequestJson = JsonSerializer.Serialize(request),
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CompletedAt = DateTime.UtcNow,
             };
-            await using (var completedDb = await _dbFactory.CreateDbContextAsync(ct))
-            {
-                completedDb.ApiJobs.Add(completed);
-                await completedDb.SaveChangesAsync(ct);
-            }
-            return new ApiTrackOutcome(200, true, completed.Id, "completed",
-                row.CurrentPath, row.MelodyId);
-        }
-
-        var job = new ApiJobEntity
-        {
-            Status = "queued",
-            AlreadyExists = false,
-            Artist = request.Artist,
-            Title = request.Title,
-            Isrc = request.Isrc,
-            RecordingMbid = request.RecordingMbid,
-            DurationSeconds = request.DurationSeconds,
-            Format = NormalizeFormat(request.Format),
-            TargetPlaylistId = playlist.Id,
-            RequestJson = JsonSerializer.Serialize(request),
-        };
-        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
-        {
             db.ApiJobs.Add(job);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException)
+            {
+                // Another request won the unique open-job key. Return its
+                // row instead of surfacing a 500 or a duplicate job.
+                try { await transaction.RollbackAsync(ct); } catch { }
+                var winner = await db.ApiJobs.AsNoTracking().FirstOrDefaultAsync(existingJob =>
+                    existingJob.TargetPlaylistId == playlist.Id
+                    && existingJob.RecordingKey == key
+                    && (existingJob.Status == "queued"
+                        || existingJob.Status == "downloading"), ct);
+                if (winner is not null) return (winner, false);
+                throw;
+            }
+            await transaction.CommitAsync(ct);
+            return (job, true);
+        }, ct: ct);
+    }
+
+    private async Task MarkQueueFullAsync(string jobId, CancellationToken ct)
+    {
+        try
+        {
+            await SqliteDatabase.RetryBusyAsync(async () =>
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(ct);
+                var job = await db.ApiJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct);
+                if (job is not null)
+                {
+                    job.Status = "failed";
+                    job.Error = "The API download queue is full; retry later.";
+                    job.UpdatedAt = DateTime.UtcNow;
+                    job.CompletedAt = DateTime.UtcNow;
+                    job.RequestJson = null;
+                    await db.SaveChangesAsync(ct);
+                }
+                return true;
+            }, ct: ct);
         }
-        _queue.Enqueue(job.Id);
-        return new ApiTrackOutcome(202, false, job.Id, "queued", null, null);
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not mark API job {JobId} as queue-full", jobId);
+        }
     }
 
     /// <summary>Runs one stored job. The controller never waits for a download.</summary>
     public async Task ProcessJobAsync(string jobId, CancellationToken ct = default)
     {
         ApiJobEntity? job;
-        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        try
         {
-            job = await db.ApiJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct);
-            if (job is null || job.Status is "completed" or "failed") return;
-            job.Status = "downloading";
-            job.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync(ct);
+            job = await SqliteDatabase.RetryBusyAsync(async () =>
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(ct);
+                var row = await db.ApiJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct);
+                if (row is null || row.Status is "completed" or "failed") return null;
+                row.Status = "downloading";
+                row.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesAsync(ct);
+                return row;
+            }, ct: ct);
         }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "API job {JobId} could not move from queued to downloading", jobId);
+            await FailAsync(jobId, "could not start the download job", ct);
+            return;
+        }
+        if (job is null) return;
         Report(job.Id, job.Artist, job.Title, "searching", null, null, null);
 
         try
@@ -220,10 +318,13 @@ public sealed class ApiTrackService
                 var linked = await _store.ImportExistingFileAsync(
                     playlist.Id, ToTrack(match), match.MelodyId!, match.CurrentPath!,
                     requested, TrackOrigins.Api, ct);
-                if (playlist.IsSystemDownloads)
-                    await _library.PublishTrackAsync(linked.Id, ct);
-                await CompleteAsync(job.Id, linked, alreadyExists: true, ct);
-                return;
+                if (HasUsablePath(linked))
+                {
+                    if (playlist.IsSystemDownloads)
+                        await _library.PublishTrackAsync(linked.Id, ct);
+                    await CompleteAsync(job.Id, linked, alreadyExists: true, ct);
+                    return;
+                }
             }
 
             var melodyId = MelodyIds.ForExternal(
@@ -234,8 +335,10 @@ public sealed class ApiTrackService
             var row = await AddRequestedRowAsync(playlist, job, melodyId, ct);
             var explicitFormat = !string.IsNullOrWhiteSpace(job.Format)
                 && !string.Equals(job.Format, "default", StringComparison.OrdinalIgnoreCase);
+            bool? strictOverride = explicitFormat ? true : null;
             Report(job.Id, job.Artist, job.Title, "downloading", null, null, null);
-            var result = await _store.DownloadTrackAsync(row.Id, requested, explicitFormat, ct);
+            var result = await _store.DownloadTrackAsync(
+                row.Id, requested, strictOverride, ct);
             if (result != "downloaded")
             {
                 await using var failedDb = await _dbFactory.CreateDbContextAsync(ct);
@@ -250,6 +353,7 @@ public sealed class ApiTrackService
                     failed.MelodyId = rowNow?.MelodyId;
                     failed.UpdatedAt = DateTime.UtcNow;
                     failed.CompletedAt = DateTime.UtcNow;
+                    failed.RequestJson = null;
                     await failedDb.SaveChangesAsync(ct);
                 }
                 Report(job.Id, job.Artist, job.Title, "failed",
@@ -263,6 +367,11 @@ public sealed class ApiTrackService
             {
                 var rowNow = await doneDb.Tracks.AsNoTracking()
                     .FirstOrDefaultAsync(t => t.Id == row.Id, ct);
+                if (!HasUsablePath(rowNow))
+                {
+                    await FailAsync(jobId, "the download completed without a readable file", ct);
+                    return;
+                }
                 // The pipeline already linked a Downloads result into the
                 // managed library and requested its scan.
                 await CompleteAsync(jobId, rowNow, alreadyExists: false, ct);
@@ -286,8 +395,31 @@ public sealed class ApiTrackService
         PlaylistEntity playlist, ApiJobEntity job, string melodyId, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var row = await db.Tracks.FirstOrDefaultAsync(t =>
-            t.PlaylistEntityId == playlist.Id && t.MelodyId == melodyId, ct);
+        var title = Normalize(job.Title);
+        var artist = Normalize(job.Artist);
+        var candidates = await db.Tracks
+            .Where(t => t.PlaylistEntityId == playlist.Id
+                && (t.MelodyId == melodyId
+                    || (!string.IsNullOrWhiteSpace(job.Isrc) && t.Isrc == job.Isrc)
+                    || (!string.IsNullOrWhiteSpace(job.RecordingMbid)
+                        && t.RecordingMbid == job.RecordingMbid)
+                    || (t.Title != null && t.Artist != null
+                        && t.Title.ToLower() == title
+                        && t.Artist.ToLower() == artist)))
+            .ToListAsync(ct);
+        var row = candidates.FirstOrDefault(t =>
+            string.Equals(t.MelodyId, melodyId, StringComparison.Ordinal)
+            || (!string.IsNullOrWhiteSpace(job.Isrc)
+                && string.Equals(MelodyIds.NormalizeIsrc(t.Isrc),
+                    MelodyIds.NormalizeIsrc(job.Isrc), StringComparison.Ordinal))
+            || (!string.IsNullOrWhiteSpace(job.RecordingMbid)
+                && string.Equals(t.RecordingMbid, job.RecordingMbid,
+                    StringComparison.OrdinalIgnoreCase))
+            || (Normalize(t.Title) == title && Normalize(t.Artist) == artist
+                && DurationsClose(t.DurationMs,
+                    job.DurationSeconds is > 0
+                        ? TimeSpan.FromSeconds(job.DurationSeconds.Value)
+                        : null)));
         if (row is not null)
         {
             // The existing row did not satisfy this request's quality (it
@@ -296,6 +428,7 @@ public sealed class ApiTrackService
             row.SkipDedup = true;
             row.DownloadStatus = "pending";
             row.DownloadError = null;
+            row.Warning = null;
             await db.SaveChangesAsync(ct);
             return row;
         }
@@ -344,6 +477,7 @@ public sealed class ApiTrackService
         job.Error = null;
         job.UpdatedAt = DateTime.UtcNow;
         job.CompletedAt = DateTime.UtcNow;
+        job.RequestJson = null;
         await db.SaveChangesAsync(ct);
     }
 
@@ -351,14 +485,22 @@ public sealed class ApiTrackService
     {
         try
         {
-            await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
-            var job = await db.ApiJobs.FirstOrDefaultAsync(j => j.Id == jobId, CancellationToken.None);
-            if (job is null) return;
-            job.Status = "failed";
-            job.Error = error.Length <= 2000 ? error : error[..2000];
-            job.UpdatedAt = DateTime.UtcNow;
-            job.CompletedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync(CancellationToken.None);
+            await SqliteDatabase.RetryBusyAsync(async () =>
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
+                var job = await db.ApiJobs.FirstOrDefaultAsync(
+                    j => j.Id == jobId, CancellationToken.None);
+                if (job is not null)
+                {
+                    job.Status = "failed";
+                    job.Error = error.Length <= 2000 ? error : error[..2000];
+                    job.UpdatedAt = DateTime.UtcNow;
+                    job.CompletedAt = DateTime.UtcNow;
+                    job.RequestJson = null;
+                    await db.SaveChangesAsync(CancellationToken.None);
+                }
+                return true;
+            }, ct: CancellationToken.None);
         }
         catch
         {
@@ -386,6 +528,29 @@ public sealed class ApiTrackService
             job.CompletedAt = DateTime.UtcNow;
         }
         if (stale.Count > 0) await db.SaveChangesAsync(ct);
+
+        // Keep the job log useful instead of growing forever. Finished
+        // jobs older than 30 days and everything beyond the newest 5000
+        // rows are removed; open jobs are never touched here.
+        var cutoff = DateTime.UtcNow.AddDays(-30);
+        var old = await db.ApiJobs
+            .Where(job => (job.Status == "completed" || job.Status == "failed")
+                && job.UpdatedAt < cutoff)
+            .ToListAsync(ct);
+        if (old.Count > 0) db.ApiJobs.RemoveRange(old);
+
+        var finished = await db.ApiJobs.AsNoTracking()
+            .Where(job => job.Status == "completed" || job.Status == "failed")
+            .OrderByDescending(job => job.CreatedAt)
+            .Skip(5000)
+            .Select(job => job.Id)
+            .ToListAsync(ct);
+        if (finished.Count > 0)
+        {
+            var extra = await db.ApiJobs.Where(job => finished.Contains(job.Id)).ToListAsync(ct);
+            db.ApiJobs.RemoveRange(extra);
+        }
+        if (old.Count > 0 || finished.Count > 0) await db.SaveChangesAsync(ct);
         return stale.Count;
     }
 
@@ -421,6 +586,16 @@ public sealed class ApiTrackService
         var rows = await db.Tracks.AsNoTracking()
             .Where(track => track.CurrentPath != null && track.DownloadStatus == "downloaded"
                 && track.ReviewKind == null)
+            .Where(track =>
+                track.MelodyId == melodyId
+                || (!string.IsNullOrWhiteSpace(request.Isrc)
+                    && (track.Isrc == request.Isrc
+                        || track.Isrc == MelodyIds.NormalizeIsrc(request.Isrc)))
+                || (!string.IsNullOrWhiteSpace(request.RecordingMbid)
+                    && track.RecordingMbid == request.RecordingMbid)
+                || (track.Title != null && track.Artist != null
+                    && track.Title.ToLower() == title
+                    && track.Artist.ToLower() == artist))
             .ToListAsync(ct);
         var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
         return rows
@@ -471,6 +646,33 @@ public sealed class ApiTrackService
             return "artist and title are required.";
         if (request.DurationSeconds is < 0)
             return "duration_seconds cannot be negative.";
+        if (request.Title.Length > 512)
+            return "title must be at most 512 characters.";
+        if (request.Artist.Length > 256)
+            return "artist must be at most 256 characters.";
+        if (request.Isrc is { Length: > 32 })
+            return "isrc must be at most 32 characters.";
+        if (request.RecordingMbid is { Length: > 64 })
+            return "recording_mbid must be at most 64 characters.";
+        if (request.TargetPlaylist is { Length: > 64 })
+            return "target_playlist must be at most 64 characters.";
+        if (HasControlCharacters(request.Title)
+            || HasControlCharacters(request.Artist)
+            || HasControlCharacters(request.Isrc)
+            || HasControlCharacters(request.RecordingMbid)
+            || HasControlCharacters(request.TargetPlaylist))
+        {
+            return "metadata fields cannot contain control characters or newlines.";
+        }
+        if (!string.IsNullOrWhiteSpace(request.Isrc))
+        {
+            var normalized = MelodyIds.NormalizeIsrc(request.Isrc);
+            if (normalized.Length != 12
+                || !normalized.All(char.IsAsciiLetterOrDigit))
+            {
+                return "isrc must contain 12 letters or digits after stripping separators.";
+            }
+        }
         if (!string.IsNullOrWhiteSpace(request.RecordingMbid)
             && !Guid.TryParse(request.RecordingMbid, out _))
         {
@@ -478,6 +680,19 @@ public sealed class ApiTrackService
         }
         return null;
     }
+
+    private static bool HasControlCharacters(string? value)
+        => !string.IsNullOrEmpty(value) && value.Any(char.IsControl);
+
+    private static bool HasUsablePath(TrackEntity? row)
+        => row?.CurrentPath is { Length: > 0 } path && File.Exists(path);
+
+    private static string RecordingKey(ApiTrackRequest request)
+        => MelodyIds.ForExternal(
+            request.RecordingMbid, request.Isrc, request.Artist, request.Title,
+            request.DurationSeconds is > 0
+                ? TimeSpan.FromSeconds(request.DurationSeconds.Value)
+                : null);
 
     private static Track ToTrack(TrackEntity row) => new()
     {

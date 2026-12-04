@@ -263,8 +263,12 @@ app.MapBlazorHub();
 app.MapControllers();
 
 // ── Log export endpoint ──────────────────────────────────
-app.MapGet("/api/logs/export", (LogExporter exporter) =>
+app.MapGet("/api/logs/export", async (
+    HttpContext context, LogExporter exporter, ApiKeyStore keys) =>
 {
+    var expected = await keys.GetKeyAsync(context.RequestAborted);
+    if (!ApiKeyStore.IsValid(expected, ApiKeyAuthAttribute.ReadKey(context.Request)))
+        return Results.Unauthorized();
     var bytes = exporter.ExportToBytes();
     return Results.File(
         bytes,
@@ -272,15 +276,39 @@ app.MapGet("/api/logs/export", (LogExporter exporter) =>
         $"melodybridge-logs-{DateTime.UtcNow:yyyy-MM-dd-HHmmss}.txt");
 });
 
-app.MapFallback("/api/{**path}", async context =>
-{
-    context.Response.StatusCode = StatusCodes.Status404NotFound;
-    context.Response.ContentType = "application/json";
-    await context.Response.WriteAsJsonAsync(new { error = "not found" });
-});
+app.MapFallback("/api/{**path}", ApiFallback);
+app.MapFallback("/api", ApiFallback);
 app.MapFallbackToPage("/_Host");
 
 app.Run();
+
+static async Task ApiFallback(HttpContext context)
+{
+    if (IsKnownApiPath(context.Request.Path))
+    {
+        context.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
+        context.Response.Headers.Allow = "GET, POST, PUT";
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsJsonAsync(new { error = "method not allowed" });
+        return;
+    }
+    context.Response.StatusCode = StatusCodes.Status404NotFound;
+    context.Response.ContentType = "application/json";
+    await context.Response.WriteAsJsonAsync(new { error = "not found" });
+}
+
+static bool IsKnownApiPath(PathString path)
+{
+    var value = path.Value?.TrimEnd('/') ?? string.Empty;
+    return value.Equals("/api/logs/export", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/health", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/playlists", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/tracks/request", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/tracks/jobs", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/downloads-playlist/settings", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/connections/default", StringComparison.OrdinalIgnoreCase)
+        || value.StartsWith("/api/v1/tracks/status/", StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>
 /// True when configuration adds an HTTPS listener: the URLS setting
@@ -298,3 +326,5 @@ static bool HasHttpsEndpoint(IConfiguration configuration)
         .Any(endpoint => endpoint["Url"] is { } url
             && url.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
 }
+
+public partial class Program { }

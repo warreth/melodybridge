@@ -205,18 +205,18 @@ public class ApiV1TrackFlowTests
         var source = _rig.AudioFile("api-source-row", "flac");
         var sourcePath = DownloadsTestRig.Place(
             source, Path.Combine(_rig.MusicPath, "Downloads"), "Source Song.flac",
-            "isrc:USSOURCE02", "USSOURCE02");
+            "isrc:USSOURCE0002", "USSOURCE0002");
         await _rig.AddTrackAsync(
-            SystemPlaylists.DownloadsId, "Artist", "Source Song", "isrc:USSOURCE02",
-            sourcePath, isrc: "USSOURCE02");
+            SystemPlaylists.DownloadsId, "Artist", "Source Song", "isrc:USSOURCE0002",
+            sourcePath, isrc: "USSOURCE0002");
         var sourceRow = await _rig.AddTrackAsync(
-            keep.Id, "Artist", "Source Song", "isrc:USSOURCE02",
-            Path.Combine(_rig.Root, "missing-source.flac"), isrc: "USSOURCE02",
+            keep.Id, "Artist", "Source Song", "isrc:USSOURCE0002",
+            Path.Combine(_rig.Root, "missing-source.flac"), isrc: "USSOURCE0002",
             origin: TrackOrigins.Source, pinned: false, downloadStatus: "failed");
 
         var outcome = await _rig.Api.RequestAsync(new ApiTrackRequest
         {
-            Isrc = "USSOURCE02",
+            Isrc = "USSOURCE0002",
             Artist = "Artist",
             Title = "Source Song",
             DurationSeconds = 3,
@@ -233,6 +233,319 @@ public class ApiV1TrackFlowTests
             Assert.That(row.PinnedLocal, Is.False,
                 "an API request into a source row must not turn it into a pinned row");
             Assert.That(row.Origin, Is.EqualTo(TrackOrigins.Source));
+        });
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task DefaultConnection_MasksSecrets_UnlessOptedIn()
+    {
+        var previous = Environment.GetEnvironmentVariable(ApiCredentialExport.EnvironmentVariable);
+        Environment.SetEnvironmentVariable(ApiCredentialExport.EnvironmentVariable, null);
+        try
+        {
+            await _rig.Settings.SetAsync(ApiCredentialExport.SettingKey, "");
+            var controller = NewController();
+
+            var masked = await controller.DefaultConnection(
+                includeSecrets: false, CancellationToken.None);
+            using var maskedJson = JsonDocument.Parse(
+                JsonSerializer.Serialize(((OkObjectResult)masked).Value));
+            Assert.Multiple(() =>
+            {
+                Assert.That(maskedJson.RootElement.GetProperty("api_key").ValueKind,
+                    Is.EqualTo(JsonValueKind.Null));
+                Assert.That(maskedJson.RootElement.GetProperty("token").ValueKind,
+                    Is.EqualTo(JsonValueKind.Null));
+                Assert.That(maskedJson.RootElement.GetProperty("has_api_key").GetBoolean(),
+                    Is.True);
+                Assert.That(maskedJson.RootElement.GetProperty("has_token").GetBoolean(),
+                    Is.True);
+            });
+
+            var blocked = await controller.DefaultConnection(
+                includeSecrets: true, CancellationToken.None);
+            Assert.That(blocked, Is.InstanceOf<ObjectResult>());
+            Assert.That(((ObjectResult)blocked).StatusCode, Is.EqualTo(403));
+
+            await _rig.Settings.SetAsync(ApiCredentialExport.SettingKey, "true");
+            var full = await controller.DefaultConnection(
+                includeSecrets: true, CancellationToken.None);
+            using var fullJson = JsonDocument.Parse(
+                JsonSerializer.Serialize(((OkObjectResult)full).Value));
+            Assert.That(fullJson.RootElement.GetProperty("api_key").GetString(),
+                Is.EqualTo(_rig.Connection.ApiKey));
+        }
+        finally
+        {
+            await _rig.Settings.SetAsync(ApiCredentialExport.SettingKey, "");
+            Environment.SetEnvironmentVariable(
+                ApiCredentialExport.EnvironmentVariable, previous);
+        }
+    }
+
+    [Test]
+    public async Task DefaultConnection_PostValidatesAndRequiresExplicitUpdate()
+    {
+        var controller = NewController();
+        var original = _rig.Connection.Name;
+
+        var badUrl = await controller.SaveDefaultConnection(
+            new DefaultConnectionRequest
+            {
+                Id = _rig.Connection.Id,
+                Kind = "jellyfin",
+                Url = "file:///tmp/not-a-server",
+                UpdateExisting = true,
+            }, includeSecrets: false, CancellationToken.None);
+        Assert.That(badUrl, Is.InstanceOf<BadRequestObjectResult>());
+
+        var badPath = await controller.SaveDefaultConnection(
+            new DefaultConnectionRequest
+            {
+                Id = _rig.Connection.Id,
+                Kind = "jellyfin",
+                Url = _rig.Connection.BaseUrl,
+                LibraryPath = "/etc",
+                UpdateExisting = true,
+            }, includeSecrets: false, CancellationToken.None);
+        Assert.That(badPath, Is.InstanceOf<BadRequestObjectResult>());
+
+        var readOnly = await controller.SaveDefaultConnection(
+            new DefaultConnectionRequest
+            {
+                Id = _rig.Connection.Id,
+                Kind = "jellyfin",
+                Name = "Changed without opt-in",
+                UpdateExisting = false,
+            }, includeSecrets: false, CancellationToken.None);
+        Assert.That(readOnly, Is.InstanceOf<OkObjectResult>());
+        Assert.That((await _rig.Profiles.FindAsync(_rig.Connection.Id))!.Name,
+            Is.EqualTo(original), "a read-only POST must not update the connection");
+
+        var updated = await controller.SaveDefaultConnection(
+            new DefaultConnectionRequest
+            {
+                Id = _rig.Connection.Id,
+                Kind = "jellyfin",
+                Name = "Changed with opt-in",
+                Url = _rig.Connection.BaseUrl,
+                UpdateExisting = true,
+            }, includeSecrets: false, CancellationToken.None);
+        Assert.That(updated, Is.InstanceOf<OkObjectResult>());
+        Assert.That((await _rig.Profiles.FindAsync(_rig.Connection.Id))!.Name,
+            Is.EqualTo("Changed with opt-in"));
+    }
+
+    [Test]
+    public async Task Request_RejectsOverlongAndInjectedMetadata()
+    {
+        var longTitle = await _rig.Api.RequestAsync(new ApiTrackRequest
+        {
+            Artist = "Artist",
+            Title = new string('x', 600),
+        });
+        var injected = await _rig.Api.RequestAsync(new ApiTrackRequest
+        {
+            Artist = "Artist",
+            Title = "Song",
+            Isrc = "USRC12345678\nMELODY_ID=fake",
+        });
+        var shortIsrc = await _rig.Api.RequestAsync(new ApiTrackRequest
+        {
+            Artist = "Artist",
+            Title = "Song",
+            Isrc = "USRC123",
+        });
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(longTitle.StatusCode, Is.EqualTo(400));
+            Assert.That(injected.StatusCode, Is.EqualTo(400));
+            Assert.That(shortIsrc.StatusCode, Is.EqualTo(400));
+            Assert.That(db.ApiJobs.CountAsync().Result, Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task Request_TwoConcurrentIdenticalJobs_AreDeduplicated()
+    {
+        var request = new ApiTrackRequest
+        {
+            Artist = "Artist",
+            Title = "Concurrent Song",
+            Isrc = "USCONC000001",
+            TargetPlaylist = "downloads",
+        };
+        var first = _rig.Api.RequestAsync(request);
+        var second = _rig.Api.RequestAsync(request);
+        var results = await Task.WhenAll(first, second);
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(results.All(result => result.StatusCode == 202), Is.True);
+            Assert.That(results[0].JobId, Is.EqualTo(results[1].JobId));
+            Assert.That(db.ApiJobs.CountAsync(job => job.Status == "queued").Result,
+                Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task Request_IntoAPendingTargetRow_WithAFailedLink_DoesNotReturn200()
+    {
+        var playlist = await _rig.AddPlaylistAsync("Keep", quality: "preset:lossless");
+        var badFolder = Path.Combine(_rig.Root, "not-a-folder");
+        await File.WriteAllTextAsync(badFolder, "x");
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var stored = await db.Playlists.FirstAsync(p => p.Id == playlist.Id);
+            stored.TargetDirectory = badFolder;
+            await db.SaveChangesAsync();
+        }
+        var source = _rig.AudioFile("failed-link-source", "flac");
+        var sourcePath = DownloadsTestRig.Place(
+            source, Path.Combine(_rig.MusicPath, "Downloads"), "Source.flac",
+            "isrc:USPEND000001", "USPEND000001");
+        await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Source", "isrc:USPEND000001",
+            sourcePath, isrc: "USPEND000001");
+
+        var outcome = await _rig.Api.RequestAsync(new ApiTrackRequest
+        {
+            Artist = "Artist",
+            Title = "Source",
+            Isrc = "USPEND000001",
+            Format = "flac",
+            TargetPlaylist = "Keep",
+        });
+
+        await using var check = await _rig.DbFactory.CreateDbContextAsync();
+        var row = await check.Tracks.AsNoTracking()
+            .FirstOrDefaultAsync(t => t.PlaylistEntityId == playlist.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.StatusCode, Is.Not.EqualTo(200),
+                "a failed link must not claim the file is already in the target");
+            Assert.That(row, Is.Not.Null);
+            Assert.That(row!.CurrentPath, Is.Null,
+                "the source path is not claimed until the link succeeds");
+        });
+    }
+
+    [Test]
+    public async Task Request_DefaultFormat_RespectsStrictQuality()
+    {
+        var playlist = await _rig.AddPlaylistAsync("Strict", quality: "preset:lossless");
+        _rig.DownloadManager.FailWithoutFallback = true;
+        var outcome = await _rig.Api.RequestAsync(new ApiTrackRequest
+        {
+            Artist = "Artist",
+            Title = "Strict Song",
+            Isrc = "USSTRICT0001",
+            TargetPlaylist = "Strict",
+        });
+        await _rig.Api.ProcessJobAsync(outcome.JobId!);
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        var job = await db.ApiJobs.AsNoTracking().SingleAsync(j => j.Id == outcome.JobId);
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.StatusCode, Is.EqualTo(202));
+            Assert.That(job.Status, Is.EqualTo("failed"),
+                "the playlist's StrictQuality must survive an omitted format");
+        });
+    }
+
+    [Test]
+    public async Task ProcessJob_InitialStatusUpdate_RecoversFromADatabaseLock()
+    {
+        await _rig.Downloads.EnsureAsync();
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            db.ApiJobs.Add(new ApiJobEntity
+            {
+                Id = "locked-job",
+                Status = "queued",
+                Artist = "Artist",
+                Title = "Locked",
+                TargetPlaylistId = SystemPlaylists.DownloadsId,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var blocker = new Microsoft.Data.Sqlite.SqliteConnection(
+            $"Data Source={_rig.DbPath};Pooling=False");
+        await blocker.OpenAsync();
+        await using (var begin = blocker.CreateCommand())
+        {
+            begin.CommandText = "BEGIN IMMEDIATE;";
+            await begin.ExecuteNonQueryAsync();
+        }
+
+        var processing = _rig.Api.ProcessJobAsync("locked-job");
+        await Task.Delay(300);
+        await using (var commit = blocker.CreateCommand())
+        {
+            commit.CommandText = "COMMIT;";
+            await commit.ExecuteNonQueryAsync();
+        }
+        await processing;
+
+        await using var check = await _rig.DbFactory.CreateDbContextAsync();
+        var job = await check.ApiJobs.AsNoTracking().SingleAsync(j => j.Id == "locked-job");
+        Assert.That(job.Status, Is.Not.EqualTo("queued"),
+            "a blocked first status update must not leave the job queued forever");
+    }
+
+    [Test]
+    public async Task Cleanup_PrunesOldAndExcessFinishedJobs()
+    {
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            db.ApiJobs.Add(new ApiJobEntity
+            {
+                Id = "old-finished",
+                Status = "completed",
+                TargetPlaylistId = SystemPlaylists.DownloadsId,
+                CreatedAt = DateTime.UtcNow.AddDays(-40),
+                UpdatedAt = DateTime.UtcNow.AddDays(-31),
+            });
+            db.ApiJobs.AddRange(Enumerable.Range(0, 5001).Select(index => new ApiJobEntity
+            {
+                Id = $"recent-{index}",
+                Status = "completed",
+                TargetPlaylistId = SystemPlaylists.DownloadsId,
+                CreatedAt = DateTime.UtcNow.AddSeconds(-index),
+                UpdatedAt = DateTime.UtcNow.AddSeconds(-index),
+            }));
+            db.ApiJobs.Add(new ApiJobEntity
+            {
+                Id = "interrupted",
+                Status = "queued",
+                TargetPlaylistId = SystemPlaylists.DownloadsId,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var stale = await ApiTrackService.CleanupStaleAsync(_rig.DbFactory);
+
+        await using var check = await _rig.DbFactory.CreateDbContextAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(stale, Is.EqualTo(1));
+            Assert.That(check.ApiJobs.CountAsync(job => job.Id == "old-finished").Result,
+                Is.Zero, "finished jobs older than 30 days are removed");
+            Assert.That(check.ApiJobs.CountAsync(job =>
+                    job.Status == "completed" || job.Status == "failed").Result,
+                Is.EqualTo(5000), "finished history keeps the newest 5000 rows");
+            Assert.That(check.ApiJobs.CountAsync(job => job.Id == "recent-0").Result,
+                Is.EqualTo(1), "the newest finished job stays");
+            Assert.That(check.ApiJobs.SingleAsync(job => job.Id == "interrupted").Result.Status,
+                Is.EqualTo("failed"), "an open job is failed, never pruned as history");
         });
     }
 
@@ -279,18 +592,20 @@ public class ApiV1TrackFlowTests
     public async Task DefaultConnection_GetAndPostSubsonic()
     {
         var controller = NewController();
-        var get = await controller.DefaultConnection(CancellationToken.None);
+        var get = await controller.DefaultConnection(
+            includeSecrets: false, CancellationToken.None);
         Assert.That(get, Is.InstanceOf<OkObjectResult>());
 
         var post = await controller.SaveDefaultConnection(
             new DefaultConnectionRequest
             {
+                Id = "nav-test",
                 Kind = "subsonic",
                 Name = "Navidrome",
                 Url = "http://navidrome.test:4533",
                 Username = "listener",
                 ApiKey = "nav-password",
-            }, CancellationToken.None);
+            }, includeSecrets: false, CancellationToken.None);
         Assert.That(post, Is.InstanceOf<OkObjectResult>());
 
         var stored = await _rig.Profiles.GetAllAsync();
@@ -319,7 +634,9 @@ public class ApiV1TrackFlowTests
             _rig.Profiles, _rig.Downloads, _rig.ArchiveProfiles, jellyfinLibrary, _rig.Settings,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DefaultConnectionService>.Instance);
         return new ApiV1Controller(
-            _rig.Api, _rig.Store, _rig.Downloads, connections, _rig.Profiles, _rig.DbFactory)
+            _rig.Api, _rig.Store, _rig.Downloads, connections, _rig.Profiles,
+            _rig.Settings, _rig.DbFactory,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ApiV1Controller>.Instance)
         {
             ControllerContext = new ControllerContext
             {

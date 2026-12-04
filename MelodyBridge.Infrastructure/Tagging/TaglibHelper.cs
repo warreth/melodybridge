@@ -82,6 +82,8 @@ public static class TaglibHelper
     /// </summary>
     public static void WriteExternalIds(string filePath, string? isrc, string? recordingMbid)
     {
+        isrc = CleanId(isrc);
+        recordingMbid = CleanId(recordingMbid);
         if (string.IsNullOrWhiteSpace(isrc) && string.IsNullOrWhiteSpace(recordingMbid)) return;
         try
         {
@@ -138,6 +140,13 @@ public static class TaglibHelper
         {
             // Non-fatal: tagging failure
         }
+    }
+
+    private static string? CleanId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var cleaned = new string(value.Where(character => !char.IsControl(character)).ToArray());
+        return cleaned.Trim();
     }
 
     /// <summary>The ISRC or MusicBrainz field an external tool wrote, read back.</summary>

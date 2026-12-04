@@ -175,10 +175,15 @@ public class MelodyBridgeDbContext : DbContext
             e.Property(j => j.Title).HasMaxLength(512);
             e.Property(j => j.Isrc).HasMaxLength(32);
             e.Property(j => j.RecordingMbid).HasMaxLength(64);
+            e.Property(j => j.RecordingKey).HasMaxLength(128);
             e.Property(j => j.TargetPlaylistId).HasMaxLength(64);
             e.Property(j => j.RequestJson).HasMaxLength(4096);
             e.HasIndex(j => j.CreatedAt);
             e.HasIndex(j => j.Status);
+            e.HasIndex(j => new { j.TargetPlaylistId, j.RecordingKey })
+                .HasDatabaseName("IX_ApiJobs_OpenRecording")
+                .IsUnique()
+                .HasFilter("Status IN ('queued', 'downloading')");
         });
 
         // A local unlikes or playlist removal must survive the next pull.
@@ -668,6 +673,8 @@ public class ApiJobEntity
     public string? Title { get; set; }
     public string? Isrc { get; set; }
     public string? RecordingMbid { get; set; }
+    /// <summary>Stable key for open-job deduplication.</summary>
+    public string? RecordingKey { get; set; }
     public int? DurationSeconds { get; set; }
     /// <summary>The original request body, for support and repeats.</summary>
     public string? RequestJson { get; set; }

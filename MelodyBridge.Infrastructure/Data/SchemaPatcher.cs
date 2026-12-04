@@ -132,6 +132,7 @@ public static class SchemaPatcher
         ("Tracks", "PinnedLocal", "INTEGER NOT NULL DEFAULT 0"),
         ("Tracks", "AutoUpgradeAttempted", "INTEGER NOT NULL DEFAULT 0"),
         ("Tracks", "AddedAt", "TEXT NULL"),
+        ("ApiJobs", "RecordingKey", "TEXT NULL"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -207,6 +208,7 @@ public static class SchemaPatcher
                 Title TEXT NULL,
                 Isrc TEXT NULL,
                 RecordingMbid TEXT NULL,
+                RecordingKey TEXT NULL,
                 DurationSeconds INTEGER NULL,
                 RequestJson TEXT NULL,
                 CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00',
@@ -233,6 +235,25 @@ public static class SchemaPatcher
                 continue;
             await db.Database.ExecuteSqlRawAsync($"ALTER TABLE {table} ADD COLUMN {column} {definition}", ct);
         }
+
+        // The open-job key is added after the columns loop above, so the
+        // index can safely be created on upgraded databases too.
+        await db.Database.ExecuteSqlRawAsync("""
+            UPDATE ApiJobs
+               SET Status = 'failed',
+                   Error = 'duplicate open job after upgrade'
+             WHERE RecordingKey IS NOT NULL
+               AND Status IN ('queued', 'downloading')
+               AND Id NOT IN (
+                   SELECT MIN(Id) FROM ApiJobs
+                    WHERE RecordingKey IS NOT NULL
+                      AND Status IN ('queued', 'downloading')
+                    GROUP BY TargetPlaylistId, RecordingKey
+               );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_ApiJobs_OpenRecording
+                ON ApiJobs (TargetPlaylistId, RecordingKey)
+                WHERE Status IN ('queued', 'downloading');
+            """, ct);
 
         // One-time backfill: playlists used to store auto-sync as a boolean
         // plus a minutes column; schedules are one cron string now. A row

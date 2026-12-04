@@ -101,6 +101,7 @@ public static class LogAreas
         // The external API request log: downloads by another name.
         ("ApiJob", "Downloads"),
         ("ApiTrack", "Downloads"),
+        ("ApiV1", "Downloads"),
 
         // Library: scanning the disk, watching folders, the metadata
         // passes and the file links a playlist folder holds.

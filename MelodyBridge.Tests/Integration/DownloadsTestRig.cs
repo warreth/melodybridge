@@ -375,6 +375,7 @@ internal sealed class FakeDownloadManager : IDownloadManager
     public int DownloadCalls { get; private set; }
     public Func<TrackQuery, string, string?, string?>? Producer { get; set; }
     public string? Failure { get; set; }
+    public bool FailWithoutFallback { get; set; }
 
     public Task<string?> DownloadAsync(
         string sourceUrl, string outputDirectory, string melodyId, CancellationToken ct = default)
@@ -390,6 +391,11 @@ internal sealed class FakeDownloadManager : IDownloadManager
         CancellationToken ct = default, DownloadJournal? journal = null)
     {
         DownloadCalls++;
+        if (FailWithoutFallback && fallback is null)
+        {
+            Failure = "strict quality misses the only source";
+            return Task.FromResult<string?>(null);
+        }
         if (journal is not null) journal.ProducingPluginId = "fake";
         return Task.FromResult(Producer?.Invoke(query, outputDirectory, melodyId));
     }

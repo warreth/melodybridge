@@ -37,7 +37,7 @@ public sealed class DefaultConnectionRequest
     public bool AllowCopies { get; set; }
     /// <summary>False makes POST a read-only "create if missing".</summary>
     [System.Text.Json.Serialization.JsonPropertyName("update_existing")]
-    public bool UpdateExisting { get; set; } = true;
+    public bool UpdateExisting { get; set; }
 }
 
 /// <summary>What GET and POST /connections/default answer.</summary>
@@ -101,7 +101,7 @@ public sealed class DefaultConnectionService
     {
         var kind = NormalizeKind(request.Kind);
         if (kind is null)
-            throw new InvalidOperationException("kind must be jellyfin, subsonic or plex.");
+            throw new ArgumentException("kind must be jellyfin, subsonic or plex.");
 
         var existingDefault = await _downloads.ResolveDefaultConnectionIdAsync(ct);
         var profile = !string.IsNullOrWhiteSpace(request.Id)
@@ -109,6 +109,10 @@ public sealed class DefaultConnectionService
             : existingDefault is { Length: > 0 } id
                 ? await _profiles.FindAsync(id, ct)
                 : null;
+
+        ValidateUrl(request.Url, profile is null);
+        if (!string.IsNullOrWhiteSpace(request.LibraryPath))
+            await ValidateLibraryPathAsync(request.LibraryPath, ct);
 
         if (profile is not null && !request.UpdateExisting)
             return await ToViewAsync(profile, warning: null, ct);
@@ -157,7 +161,7 @@ public sealed class DefaultConnectionService
             catch (Exception ex)
             {
                 warning = "The connection is saved, but the managed Jellyfin library "
-                          + "could not be configured: " + ex.Message;
+                          + "could not be configured.";
                 _logger.LogInformation(ex,
                     "Managed Jellyfin library for default connection {Name} failed", profile.Name);
             }
@@ -207,6 +211,42 @@ public sealed class DefaultConnectionService
         else if (!string.IsNullOrWhiteSpace(userId))
         {
             await _settings.SetAsync("jellyfin_user", userId, ct);
+        }
+    }
+
+    private static void ValidateUrl(string? url, bool required)
+    {
+        var value = url?.Trim();
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            if (required)
+                throw new ArgumentException("url is required for a new connection.");
+            return;
+        }
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            || string.IsNullOrWhiteSpace(uri.Host))
+        {
+            throw new ArgumentException("url must be an absolute http:// or https:// URL.");
+        }
+    }
+
+    private async Task ValidateLibraryPathAsync(string path, CancellationToken ct)
+    {
+        var music = await _settings.GetAsync("music_path", "/music", ct);
+        string full;
+        try
+        {
+            full = Path.GetFullPath(path.Trim());
+        }
+        catch (Exception)
+        {
+            throw new ArgumentException("library_path is not a valid folder path.");
+        }
+        if (!Path.IsPathFullyQualified(path.Trim())
+            || !PlaylistRules.PathIsUnder(full, new[] { music }))
+        {
+            throw new ArgumentException("library_path must be a folder inside music_path.");
         }
     }
 

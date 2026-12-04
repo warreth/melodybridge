@@ -152,7 +152,7 @@ public partial class PlaylistStore
     /// API uses it when the caller names a format, so the format is a
     /// promise rather than a suggestion the playlist can soften.</summary>
     public Task<string> DownloadTrackAsync(
-        int trackId, DownloadQuality quality, bool strict, CancellationToken ct = default)
+        int trackId, DownloadQuality quality, bool? strict, CancellationToken ct = default)
         => _pipeline.DownloadTrackAsync(
             trackId, ct, avoidLastProvider: false, qualityOverride: quality,
             strictOverride: strict);

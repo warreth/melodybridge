@@ -22,7 +22,7 @@ public sealed class ApiKeyAuthAttribute : Attribute, IAsyncAuthorizationFilter
             context.Result = new UnauthorizedResult();
     }
 
-    private static string? ReadKey(HttpRequest request)
+    public static string? ReadKey(HttpRequest request)
     {
         if (request.Headers.TryGetValue("X-Api-Key", out var header)
             && !string.IsNullOrWhiteSpace(header))
