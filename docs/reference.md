@@ -582,8 +582,8 @@ API access**. Without a key every call answers `401 Unauthorized`.
 | `GET /api/v1/tracks/jobs?limit=50` | The newest jobs, at most 200 |
 | `GET /api/v1/downloads-playlist/settings` | Retention, size cap, quality and managed connection |
 | `PUT /api/v1/downloads-playlist/settings` | Update those settings |
-| `GET /api/v1/connections/default` | The app-default media connection, including its credential |
-| `POST /api/v1/connections/default` | Create or update that connection and, for Jellyfin, its managed library |
+| `GET /api/v1/connections/default` | The app-default media connection with masked credentials by default |
+| `POST /api/v1/connections/default` | Create or deliberately update that connection and, for Jellyfin, its managed library |
 
 A track request body:
 
@@ -599,15 +599,38 @@ A track request body:
 }
 ```
 
-`target_playlist` defaults to `downloads`; any playlist id or name works. The
-app first looks for the song in matching quality. A match returns `200 OK` with
-`already_exists: true` and links it to the target playlist when needed.
-Otherwise it records a persistent job and returns `202 Accepted` with the job
-id. The worker downloads through the normal waterfall, writes the `MELODY_ID`
-and any supplied ISRC and `MUSICBRAINZ_TRACKID` tags, links a Downloads result
-into the managed Jellyfin library, and reports `completed` or `failed` through
-the status endpoints. An unknown `/api/v1` path or an unhandled API error
-returns a JSON error body with a 404 or 500 status, never the Blazor shell.
+`target_playlist` defaults to `downloads`; any playlist id or name works.
+`format` defaults to the playlist quality, including its strictness; `mp3`,
+`opus` and `flac` are explicit promises. Titles, artists and identifiers have
+bounded lengths, control characters are rejected, and a non-empty `isrc` must
+be 12 letters or digits after separators are stripped. The app first looks for
+the song in matching quality. A match returns `200 OK` with
+`already_exists: true` and a real file path; a pending target row or a failed
+link does not produce a false success. Otherwise it records a persistent job
+and returns `202 Accepted` with the job id. Identical open jobs for the same
+target playlist and recording key are deduplicated; a full queue answers
+`429`. The worker downloads through the normal waterfall, writes the
+`MELODY_ID` and any supplied ISRC and `MUSICBRAINZ_TRACKID` tags, links a
+Downloads result into the managed Jellyfin library, and reports `completed` or
+`failed` through the status endpoints. An unknown `/api/v1` path returns JSON
+`404`, a wrong method on a known path returns JSON `405`, and an unhandled API
+error returns a generic JSON `500`; none fall through to the Blazor shell.
+`GET /api/logs/export` uses the same API key as `/api/v1`.
+
+`GET /api/v1/connections/default` returns `has_api_key` and `has_token` and
+leaves `api_key` and `token` null by default. Add `?include_secrets=true` only
+when the Advanced switch **Allow trusted API clients to read the media
+connection credentials** is on, or when the Docker environment variable
+`MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true` is set; otherwise the request
+answers `403`. The API key can start downloads, change settings and read or
+replace the shared connection, so the Advanced card warns to treat it like an
+admin password.
+
+`POST /api/v1/connections/default` defaults `update_existing` to `false`. A
+request without that explicit opt-in answers the existing connection unchanged.
+`url` must be an absolute `http://` or `https://` address and `library_path`
+must be a folder inside `music_path`; both are `400` validation errors.
+Unexpected failures are logged and returned as a generic JSON `500`.
 
 ## The Plugins page
 
