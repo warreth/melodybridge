@@ -331,6 +331,27 @@ public class SubsonicSyncTests
             "t must be md5(password + salt) with the same salt sent as s");
     }
 
+    [Test]
+    public async Task SetFavoriteAsync_StarFailure_ReturnsFalse()
+    {
+        var handler = new ScriptedHandler();
+        handler.On("/rest/search3", ScriptedHandler.Json(
+            """{"subsonic-response":{"status":"ok","searchResult3":{"song":[""" +
+            """{"id":"sg-1","title":"song","artist":"Artist"}]}}}"""));
+        handler.On("/rest/star", ScriptedHandler.Json(
+            """{"subsonic-response":{"status":"failed","error":{"message":"star refused"}}}"""));
+        var sync = NewSync(handler);
+
+        var ok = await sync.SetFavoriteAsync(
+            new MediaServerConnection("http://navidrome:4533", "secret", "admin"),
+            "/media/artist/album/song.mp3",
+            Track("song", "/media/artist/album/song.mp3", artist: "Artist"),
+            new Dictionary<string, string>());
+
+        Assert.That(ok, Is.False,
+            "a failed star response is not reported as a successful favorite");
+    }
+
     private static string ExtractParam(string url, string prefix)
     {
         var at = url.IndexOf("&" + prefix, StringComparison.Ordinal) + 1;

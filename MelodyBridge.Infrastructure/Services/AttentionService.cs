@@ -193,10 +193,15 @@ public static class AttentionClassifier
             || text.Contains("already owns the archive file", StringComparison.OrdinalIgnoreCase))
             return AttentionKinds.Archive;
         if (text.Contains("file missing on disk", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("the file lived in the archive folder", StringComparison.OrdinalIgnoreCase))
+            || text.Contains("the file lived in the archive folder", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("cleanup could not delete", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("cleanup skipped", StringComparison.OrdinalIgnoreCase))
             return AttentionKinds.FileMissing;
         if (text.Contains("could not verify the download", StringComparison.OrdinalIgnoreCase))
             return AttentionKinds.Unverified;
+        if (text.Contains("managed Jellyfin link failed", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("managed Jellyfin republish failed", StringComparison.OrdinalIgnoreCase))
+            return AttentionKinds.Archive;
         return null;
     }
 
@@ -256,7 +261,11 @@ public sealed class AttentionService
                                     || track.Warning.Contains("already owns the archive file")
                                     || track.Warning.Contains("file missing on disk")
                                     || track.Warning.Contains("the file lived in the archive folder")
-                                    || track.Warning.Contains("could not verify the download")))))))
+                                    || track.Warning.Contains("could not verify the download")
+                                    || track.Warning.Contains("managed Jellyfin link failed")
+                                    || track.Warning.Contains("managed Jellyfin republish failed")
+                                    || track.Warning.Contains("cleanup could not delete")
+                                    || track.Warning.Contains("cleanup skipped")))))))
             .Join(db.Playlists.AsNoTracking(),
                 track => track.PlaylistEntityId,
                 playlist => playlist.Id,

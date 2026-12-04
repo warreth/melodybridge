@@ -110,7 +110,8 @@ public class ManualDownloadUiTests
             sp.GetRequiredService<IDownloadManager>(),
             sp.GetRequiredService<IDownloaderRegistry>(),
             sp.GetRequiredService<IUrlMetadataResolver>(),
-            NullLogger<ManualDownloadService>.Instance));
+            NullLogger<ManualDownloadService>.Instance,
+            scopes: sp.GetRequiredService<IServiceScopeFactory>()));
 
         var cut = _ctx.Render<ManualDownload>();
         cut.WaitForAssertion(() => Assert.That(
@@ -148,7 +149,7 @@ public class ManualDownloadUiTests
             Assert.That(cut.Markup, Does.Contain("The Artist - The Real Song.mp3"));
         }, TimeSpan.FromSeconds(10));
 
-        var path = Path.Combine(_dir, "The Artist - The Real Song.mp3");
+        var path = Path.Combine(_dir, "Downloads", "The Artist - The Real Song.mp3");
         Assert.Multiple(() =>
         {
             Assert.That(plugin.DownloadCalls, Is.EqualTo(1));
@@ -161,6 +162,16 @@ public class ManualDownloadUiTests
         {
             Assert.That(tags.Tag.Title, Is.EqualTo("The Real Song"));
             Assert.That(tags.Tag.Performers, Does.Contain("The Artist"));
+        });
+
+        using var db = new TestSqliteFactory(_dbPath).CreateDbContext();
+        var row = db.Tracks.Single(t => t.PlaylistEntityId == SystemPlaylists.DownloadsId);
+        Assert.Multiple(() =>
+        {
+            Assert.That(row.CurrentPath, Is.EqualTo(path));
+            Assert.That(row.Origin, Is.EqualTo(TrackOrigins.Local));
+            Assert.That(row.PinnedLocal, Is.True);
+            Assert.That(row.DownloadStatus, Is.EqualTo("downloaded"));
         });
     }
 
@@ -182,7 +193,7 @@ public class ManualDownloadUiTests
             Assert.That(cut.Markup, Does.Contain("Link Artist - Link Title.mp3"));
         }, TimeSpan.FromSeconds(10));
 
-        var path = Path.Combine(_dir, "Link Artist - Link Title.mp3");
+        var path = Path.Combine(_dir, "Downloads", "Link Artist - Link Title.mp3");
         Assert.Multiple(() =>
         {
             Assert.That(plugin.DownloadCalls, Is.EqualTo(1));
@@ -214,7 +225,7 @@ public class ManualDownloadUiTests
                 Assert.That(cut.Markup, Does.Contain("Link Artist - Link Title.webm"));
                 Assert.That(cut.Markup, Does.Contain("library id"),
                     "the warning names the reason the scanner will skip the file");
-                Assert.That(cut.Markup, Does.Not.Contain("The scanner adds the file to your library"),
+                Assert.That(cut.Markup, Does.Not.Contain("The file is in the chosen playlist and library now"),
                     "a file without its id must not be promised a library entry");
             });
         }, TimeSpan.FromSeconds(10));
@@ -241,7 +252,7 @@ public class ManualDownloadUiTests
                 Assert.That(cut.Markup, Does.Contain("Saved"));
                 Assert.That(cut.Markup, Does.Contain("differs"),
                     "the length warning is still shown");
-                Assert.That(cut.Markup, Does.Contain("The scanner adds the file to your library"),
+                Assert.That(cut.Markup, Does.Contain("The file is in the chosen playlist and library now"),
                     "a warning about the length must not hide the library promise");
             });
         }, TimeSpan.FromSeconds(10));

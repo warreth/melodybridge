@@ -260,6 +260,7 @@ internal static class PlaylistRules
             MediaType = track.MediaType.ToString(),
             SourceUrl = track.CurrentTrackLocation?.Path,
             Platform = platform.ToString(),
+            Origin = TrackOrigins.Source,
             Position = position,
             DownloadStatus = "pending",
             PlaylistSnapshotId = null,

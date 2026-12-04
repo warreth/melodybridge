@@ -118,6 +118,20 @@ public static class SchemaPatcher
         // Which archive source a managed copy mirrors, so a source change
         // with the same extension still rebuilds.
         ("TrackArchiveCopies", "SourceProfileId", "TEXT NULL"),
+        // Built-in Downloads playlist and its cleanup policy.
+        ("Playlists", "IsSystemDownloads", "INTEGER NOT NULL DEFAULT 0"),
+        ("Playlists", "DownloadsRetentionDays", "INTEGER NULL"),
+        ("Playlists", "DownloadsMaxSizeBytes", "INTEGER NULL"),
+        ("Playlists", "DownloadsManagedConnectionId", "TEXT NULL"),
+        // Two-way sync opt-in. Old databases start with the poller off;
+        // a new playlist gets the model default when it is created.
+        ("Playlists", "TwoWaySyncEnabled", "INTEGER NOT NULL DEFAULT 0"),
+        // Pinned rows, their origin and the one-shot upgrade marker.
+        ("Tracks", "RecordingMbid", "TEXT NULL"),
+        ("Tracks", "Origin", "TEXT NULL"),
+        ("Tracks", "PinnedLocal", "INTEGER NOT NULL DEFAULT 0"),
+        ("Tracks", "AutoUpgradeAttempted", "INTEGER NOT NULL DEFAULT 0"),
+        ("Tracks", "AddedAt", "TEXT NULL"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -179,6 +193,37 @@ public static class SchemaPatcher
                 ON TrackArchiveCopies (Path);
             CREATE INDEX IF NOT EXISTS IX_ArchiveProfiles_Priority
                 ON ArchiveProfiles (Priority);
+            CREATE TABLE IF NOT EXISTS ApiJobs (
+                Id TEXT NOT NULL PRIMARY KEY,
+                Status TEXT NOT NULL DEFAULT 'queued',
+                AlreadyExists INTEGER NOT NULL DEFAULT 0,
+                Path TEXT NULL,
+                MelodyId TEXT NULL,
+                Format TEXT NULL,
+                Bitrate INTEGER NULL,
+                Error TEXT NULL,
+                TargetPlaylistId TEXT NULL,
+                Artist TEXT NULL,
+                Title TEXT NULL,
+                Isrc TEXT NULL,
+                RecordingMbid TEXT NULL,
+                DurationSeconds INTEGER NULL,
+                RequestJson TEXT NULL,
+                CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00',
+                UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00',
+                CompletedAt TEXT NULL
+            );
+            CREATE INDEX IF NOT EXISTS IX_ApiJobs_CreatedAt ON ApiJobs (CreatedAt);
+            CREATE INDEX IF NOT EXISTS IX_ApiJobs_Status ON ApiJobs (Status);
+            CREATE TABLE IF NOT EXISTS SyncTombstones (
+                Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                PlaylistEntityId TEXT NOT NULL DEFAULT '',
+                RecordingKey TEXT NOT NULL DEFAULT '',
+                ServerItemId TEXT NULL,
+                CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_SyncTombstones_Playlist_Recording
+                ON SyncTombstones (PlaylistEntityId, RecordingKey);
             """, ct);
 
         foreach (var (table, column, definition) in Columns)

@@ -8,6 +8,7 @@
 @inject FileNameRenamer Renamer
 @inject IDownloadCoordinator Coordinator
 @inject NotificationService Notifications
+@inject IJSRuntime JS
 
 <PageTitle>Advanced - MelodyBridge</PageTitle>
 
@@ -95,6 +96,27 @@
             </label>
             <HelpTip Path="concepts#finding-the-right-recording" Text="Official Qobuz, Tidal and Deezer targets run first. Lucida, Jumo and Monochrome follow; YouTube, SoundCloud and the other self-search sources stay last." />
         </div>
+        <div class="toggle-with-help">
+            <label class="toggle-switch wide">
+                <input type="checkbox" @bind="twoWaySyncEnabled" @bind:after="MarkDirty" />
+                <span class="toggle-slider"></span>
+                <span>Read favorites and playlist additions back from media servers</span>
+            </label>
+            <HelpTip Path="concepts#two-way-sync" Text="Polls Jellyfin and Subsonic/Navidrome every five minutes. New server items become local rows; one automatic quality upgrade is allowed." />
+        </div>
+        <div class="hint-box">
+            Turns the whole 2-way poller on or off. A single playlist can still
+            opt out on its own page. New rows are pinned, so a Mirror refresh
+            never removes them.
+        </div>
+        <div class="field-with-help">
+            <label>
+                Media server poll interval (minutes)
+                <input @bind="twoWaySyncIntervalMinutes" @bind:after="MarkDirty"
+                       type="number" min="1" max="120" step="1" />
+            </label>
+            <HelpTip Path="concepts#two-way-sync" Text="How often favorites and published playlists are checked. Five minutes keeps the two sides close without hammering the server." />
+        </div>
         <div class="hint-box">
             Official catalogue targets run before rippers and community mirrors.
             The per-source order still decides inside a tier; a FLAC request
@@ -147,6 +169,56 @@
             <div class="hint-box">
                 Shows the file behind each track, archive copies included.
             </div>
+        </div>
+
+        <div class="settings-card">
+            <div class="settings-head">
+                <div>
+                    <span class="eyebrow">Integrations</span>
+                    <h2>API access</h2>
+                </div>
+            </div>
+            <p class="text-muted">
+                Discovery tools such as MelodyFlow and MelodyBrain use the
+                <code>/api/v1</code> surface on this port. Every call needs the key
+                in <code>X-Api-Key</code> or as a bearer token.
+            </p>
+            @if (ApiKeyStore.EnvironmentKeyConfigured)
+            {
+                <div class="hint-box">
+                    The key comes from the <code>MELODYBRIDGE_API_KEY</code>
+                    environment variable. That value wins over the stored key.
+                </div>
+            }
+            else
+            {
+                <div class="hint-box">
+                    @if (apiKeyConfigured)
+                    {
+                        <span>A key is configured. Rotating it invalidates the old key at once.</span>
+                    }
+                    else
+                    {
+                        <span>No key is set: every API call is refused until you create one.</span>
+                    }
+                </div>
+                @if (generatedApiKey is { Length: > 0 })
+                {
+                    <p class="manual-path"><code>@generatedApiKey</code></p>
+                    <p class="text-muted">Copy it now; it is not shown again after a reload.</p>
+                }
+                <div class="flex-actions">
+                    <button class="btn-modern primary" disabled="@apiKeyBusy" @onclick="GenerateApiKey">
+                        @(apiKeyBusy ? "Working..." : apiKeyConfigured ? "Rotate key" : "Generate key")
+                    </button>
+                    @if (apiKeyConfigured)
+                    {
+                        <button class="btn-modern secondary" disabled="@apiKeyBusy" @onclick="CopyApiKey">
+                            <Icon Name="copy" Size="14" /> Copy key
+                        </button>
+                    }
+                </div>
+            }
         </div>
 
         <div class="settings-card">
@@ -382,6 +454,8 @@
     private bool showFilename;
     private bool dedupEnabled = true;
     private bool officialFirst = true;
+    private bool twoWaySyncEnabled = true;
+    private int twoWaySyncIntervalMinutes = 5;
     private bool logDatabaseActivity;
     private bool advancedMode;
     private bool recomputing;
@@ -398,6 +472,12 @@
     private bool removingDuplicates;
     private string? fileRepairResult;
     private DuplicateFileReport? duplicateReport;
+    private bool apiKeyConfigured;
+    private bool apiKeyBusy;
+    private string? generatedApiKey;
+    /// <summary>The key store is one settings row; build it from the page's
+    /// existing settings service so the page has no extra DI requirement.</summary>
+    private ApiKeyStore ApiKeys => new(Settings);
 
     // Unsaved-changes state for the floating save bar.
     private bool dirty;
@@ -414,9 +494,57 @@
         showFilename = await Settings.GetBoolAsync("show_filename", false);
         dedupEnabled = await Settings.GetBoolAsync(PlaylistStore.DedupSettingKey, true);
         officialFirst = await Settings.GetBoolAsync(DownloadManager.OfficialFirstSettingKey, true);
+        twoWaySyncEnabled = await Settings.GetBoolAsync("two_way_sync_enabled", true);
+        if (int.TryParse(await Settings.GetAsync("two_way_sync_interval_minutes", "5"), out var pollMinutes))
+            twoWaySyncIntervalMinutes = Math.Clamp(pollMinutes, 1, 120);
         logDatabaseActivity = await Settings.GetBoolAsync(DatabaseLogSwitch.SettingKey, false);
         advancedMode = await Settings.GetBoolAsync(AdvancedMode.SettingKey, false);
         fileNamePattern = await Settings.GetAsync(FileNamePattern.SettingKey, FileNamePattern.Default);
+        apiKeyConfigured = await ApiKeys.IsConfiguredAsync();
+    }
+
+    private async Task GenerateApiKey()
+    {
+        apiKeyBusy = true;
+        try
+        {
+            generatedApiKey = await ApiKeys.GenerateAsync();
+            apiKeyConfigured = true;
+            Notifications.Success("API key generated. Copy it now.");
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not generate an API key: {ex.Message}");
+        }
+        finally
+        {
+            apiKeyBusy = false;
+        }
+    }
+
+    private async Task CopyApiKey()
+    {
+        apiKeyBusy = true;
+        try
+        {
+            var key = generatedApiKey ?? await ApiKeys.GetKeyAsync();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                Notifications.Warn("No API key is configured.");
+                return;
+            }
+            var copied = await JS.InvokeAsync<bool>("melody.copyText", key);
+            if (copied) Notifications.Success("API key copied.");
+            else Notifications.Warn("The browser would not let the page copy the key.");
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not copy the API key: {ex.Message}");
+        }
+        finally
+        {
+            apiKeyBusy = false;
+        }
     }
 
     private async Task RepairFileLinks()
@@ -516,6 +644,9 @@
             await Settings.SetAsync("show_filename", showFilename ? "true" : "false");
             await Settings.SetAsync(PlaylistStore.DedupSettingKey, dedupEnabled ? "true" : "false");
             await Settings.SetAsync(DownloadManager.OfficialFirstSettingKey, officialFirst ? "true" : "false");
+            await Settings.SetAsync("two_way_sync_enabled", twoWaySyncEnabled ? "true" : "false");
+            await Settings.SetAsync("two_way_sync_interval_minutes",
+                Math.Clamp(twoWaySyncIntervalMinutes, 1, 120).ToString());
             await Settings.SetAsync(DatabaseLogSwitch.SettingKey, logDatabaseActivity ? "true" : "false");
             await Settings.SetAsync(AdvancedMode.SettingKey, advancedMode ? "true" : "false");
             await Settings.SetAsync(FileNamePattern.SettingKey, fileNamePattern.Trim());

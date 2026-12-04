@@ -60,6 +60,13 @@ builder.Logging.AddLogCollector(logCollector);
 builder.Services.AddMelodyBridge();
 builder.Services.AddSingleton<MelodyBridge.Server.Services.UiModeService>();
 builder.Services.AddMediaServerSyncs();
+// External API: the key store, the persistent job queue and the default
+// media connection helper.
+builder.Services.AddSingleton<MelodyBridge.Server.Services.ApiKeyStore>();
+builder.Services.AddSingleton<MelodyBridge.Application.Services.ApiJobQueue>();
+builder.Services.AddScoped<MelodyBridge.Application.Services.ApiTrackService>();
+builder.Services.AddHostedService<MelodyBridge.Application.Services.ApiJobWorker>();
+builder.Services.AddSingleton<MelodyBridge.Infrastructure.Services.DefaultConnectionService>();
 
 // Update check: dedicated client because GitHub requires a User-Agent
 // header and we never want to share the app's own BaseAddress client.
@@ -158,6 +165,24 @@ using (var scope = app.Services.CreateScope())
     await db.SaveChangesAsync();
 }
 
+// The built-in Downloads playlist exists before any page or poll asks for
+// it. A crash-interrupted API job becomes failed, not queued forever.
+{
+    var downloads = app.Services.GetRequiredService<DownloadsPlaylistService>();
+    await downloads.EnsureAsync();
+    var staleJobs = await MelodyBridge.Application.Services.ApiTrackService.CleanupStaleAsync(
+        app.Services.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>());
+    if (staleJobs > 0)
+        app.Logger.LogInformation(
+            "Marked {Count} interrupted API job(s) as failed", staleJobs);
+}
+
+// A database from v1.14.0 or earlier did not know about 2-way polling.
+// Do not start adding or downloading server items until the user turns it
+// on, either globally or for one playlist.
+await DownloadsPlaylistService.ApplyUpgradeDefaultsAsync(
+    app.Services.GetRequiredService<SettingsStore>(), databaseExistedAtStartup);
+
 // Reconcile playlist tracks with files on disk: relink what still
 // exists, queue re-downloads for what vanished while the app was down.
 {
@@ -193,6 +218,16 @@ using (var db = app.Services.GetRequiredService<IDbContextFactory<MelodyBridgeDb
 }
 
 // Configure pipeline
+// API errors stay JSON, also in Development where the browser routes use
+// the developer exception page.
+app.UseWhen(
+    context => context.Request.Path.StartsWithSegments("/api"),
+    api => api.UseExceptionHandler(errorApp => errorApp.Run(async context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsJsonAsync(new { error = "internal server error" });
+    })));
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error");
@@ -200,7 +235,11 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseResponseCompression();
-app.UseStatusCodePagesWithReExecute("/not-found");
+// The status-page rewrite is for browser routes. An API call must keep its
+// own 401/404/500 status and body instead of being turned into an HTML page.
+app.UseWhen(
+    context => !context.Request.Path.StartsWithSegments("/api"),
+    branch => branch.UseStatusCodePagesWithReExecute("/not-found"));
 // HTTPS redirection only makes sense when the app itself has an HTTPS
 // listener (a direct certificate setup). Behind a reverse proxy the
 // container speaks HTTP only: the middleware would log "Failed to
@@ -233,6 +272,12 @@ app.MapGet("/api/logs/export", (LogExporter exporter) =>
         $"melodybridge-logs-{DateTime.UtcNow:yyyy-MM-dd-HHmmss}.txt");
 });
 
+app.MapFallback("/api/{**path}", async context =>
+{
+    context.Response.StatusCode = StatusCodes.Status404NotFound;
+    context.Response.ContentType = "application/json";
+    await context.Response.WriteAsJsonAsync(new { error = "not found" });
+});
 app.MapFallbackToPage("/_Host");
 
 app.Run();

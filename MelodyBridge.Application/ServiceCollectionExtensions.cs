@@ -511,6 +511,15 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ArchiveCopyService>();
         services.AddSingleton<ArchiveBackfillService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.JellyfinLibraryService>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.DownloadsPlaylistService>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.DownloadsLibraryService>();
+        // The reader registry is empty until AddMediaServerSyncs adds the
+        // Jellyfin and Subsonic readers; the service itself is resolvable
+        // for hosts that only call AddMelodyBridge (tests, desktop).
+        services.AddSingleton<IMediaServerLibraryReaderFactory>(sp =>
+            new MediaServerLibraryReaderFactory(sp.GetServices<IMediaServerLibraryReader>()));
+        services.AddScoped<MelodyBridge.Infrastructure.Services.DownloadsCleanupService>();
+        services.AddScoped<MelodyBridge.Infrastructure.Services.TwoWaySyncService>();
         services.AddSingleton<AttentionService>();
 
         // Background services
@@ -519,6 +528,8 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<ScanSchedulingBackgroundService>();
         services.AddHostedService<FileSystemMonitoringBackgroundService>();
         services.AddHostedService<SyncJobSchedulingBackgroundService>();
+        services.AddHostedService<TwoWaySyncBackgroundService>();
+        services.AddHostedService<DownloadsCleanupBackgroundService>();
 
         // File system monitor
         services.AddSingleton<IFileSystemMonitor, FileSystemMonitor>();
@@ -548,6 +559,8 @@ public static class ServiceCollectionExtensions
             return new JellyfinSync(http, logger, sp.GetRequiredService<IJellyfinSettings>());
         });
         services.AddSingleton<IMediaServerSync>(sp =>
+            sp.GetRequiredService<JellyfinSync>());
+        services.AddSingleton<IMediaServerFavoriteWriter>(sp =>
             sp.GetRequiredService<JellyfinSync>());
 
         // User picker for the wizard: per-request token, own short-timeout
@@ -590,7 +603,22 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<INavidromeSettings>());
         });
         services.AddSingleton<IMediaServerSync>(sp => sp.GetRequiredService<SubsonicSync>());
+        services.AddSingleton<IMediaServerFavoriteWriter>(sp =>
+            sp.GetRequiredService<SubsonicSync>());
         services.AddSingleton<IMediaServerDirectory, SubsonicDirectory>();
+
+        // 2-way sync readers: favorites, playlists and a scan trigger per
+        // protocol. Read-only except for the scan request.
+        services.AddHttpClient(nameof(JellyfinLibraryReader), c => c.Timeout = TimeSpan.FromSeconds(30));
+        services.AddSingleton<IMediaServerLibraryReader>(sp =>
+            new JellyfinLibraryReader(
+                sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(JellyfinLibraryReader)),
+                sp.GetRequiredService<ILogger<JellyfinLibraryReader>>()));
+        services.AddHttpClient(nameof(SubsonicLibraryReader), c => c.Timeout = TimeSpan.FromSeconds(30));
+        services.AddSingleton<IMediaServerLibraryReader>(sp =>
+            new SubsonicLibraryReader(
+                sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(SubsonicLibraryReader)),
+                sp.GetRequiredService<ILogger<SubsonicLibraryReader>>()));
 
         // Kind-based directory lookup: three directories are registered and
         // a single IMediaServerDirectory resolve would silently return the

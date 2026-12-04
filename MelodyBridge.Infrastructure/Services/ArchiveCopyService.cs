@@ -88,6 +88,27 @@ public sealed class ArchiveCopyService
             .OrderBy(profile => profile.Priority)
             .ThenBy(profile => profile.Name)
             .ToListAsync(ct);
+        // Downloads writes links for exactly one chosen media connection.
+        // Without an explicit archive selection it must not pick up the
+        // global archive path or a normal archive profile: a temporary
+        // download is not a library copy. An explicit profile selection
+        // still wins, because the user asked for that destination.
+        if (playlist is { IsSystemDownloads: true })
+        {
+            var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
+                ? "jellyfin:" + connectionId
+                : null;
+            enabledProfiles = selection is null
+                ? enabledProfiles
+                    .Where(profile => wantedOwner is not null
+                        && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
+                    .ToList()
+                : enabledProfiles
+                    .Where(profile => profile.ManagedBy is null
+                        || (wantedOwner is not null
+                            && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal)))
+                    .ToList();
+        }
         var profiles = onlyProfileId is null
             ? enabledProfiles.ToList()
             : enabledProfiles.Where(profile => profile.Id == onlyProfileId).ToList();
@@ -715,6 +736,8 @@ public sealed class ArchiveCopyService
                 playlist.Name,
                 playlist.ArchiveProfileIds,
                 playlist.ArchiveEnabled,
+                playlist.IsSystemDownloads,
+                playlist.DownloadsManagedConnectionId,
             })
             .ToListAsync(ct);
         var playlists = playlistRows.ToDictionary(playlist => playlist.Id, StringComparer.Ordinal);
@@ -743,7 +766,34 @@ public sealed class ArchiveCopyService
         foreach (var track in tracks)
         {
             playlists.TryGetValue(track.PlaylistEntityId ?? "", out var playlist);
+            // The managed library of a connection other than Downloads'
+            // target is not this playlist's destination.
+            if (playlist is { IsSystemDownloads: true } && profile.ManagedBy is not null)
+            {
+                var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
+                    ? "jellyfin:" + connectionId
+                    : null;
+                if (wantedOwner is null
+                    || !string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+            }
             var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
+            if (playlist is { IsSystemDownloads: true } && selection is null)
+            {
+                // The managed library is the only default destination for
+                // Downloads. Normal archive profiles stay out unless the
+                // user selected one explicitly.
+                var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
+                    ? "jellyfin:" + connectionId
+                    : null;
+                if (profile.ManagedBy is null || wantedOwner is null
+                    || !string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+            }
             if (selection is null)
             {
                 if (playlist is { ArchiveEnabled: false } && !profile.AlwaysInclude)

@@ -1,0 +1,1529 @@
+using MelodyBridge.Core;
+using MelodyBridge.Infrastructure.Audio;
+using MelodyBridge.Infrastructure.Data;
+using MelodyBridge.Infrastructure.Files;
+using MelodyBridge.Infrastructure.MediaServers;
+using MelodyBridge.Infrastructure.Tagging;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+
+namespace MelodyBridge.Infrastructure.Services;
+
+/// <summary>
+/// The 2-way half of a published playlist: reads favorites and playlist
+/// items from a media server, adds unseen tracks locally with
+/// PinnedLocal, and promotes an existing file by linking it or, when its
+/// quality is too low, by one automatic upgrade download.
+/// </summary>
+public sealed class TwoWaySyncService
+{
+    private static readonly SemaphoreSlim PollGate = new(1, 1);
+
+    private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
+    private readonly SettingsStore _settings;
+    private readonly MediaServerProfileStore _profiles;
+    private readonly SyncRuleProfileStore _publishProfiles;
+    private readonly IMediaServerLibraryReaderFactory _readers;
+    private readonly IEnumerable<IMediaServerSync> _mediaSyncs;
+    private readonly IEnumerable<IMediaServerFavoriteWriter> _favoriteWriters;
+    private readonly ArchiveProfileStore _archiveProfiles;
+    private readonly ArchiveCopyService _archiveCopies;
+    private readonly TrackLinker _linker;
+    private readonly PlaylistStore _store;
+    private readonly ISyncJobRunner? _jobs;
+    private readonly ILogger<TwoWaySyncService> _logger;
+
+    /// <summary>How long an upgrade waits for Jellyfin to index the new
+    /// file before the republish is marked for attention. Tests shorten it.</summary>
+    public static TimeSpan ScanWaitTimeout { get; set; } = TimeSpan.FromSeconds(25);
+
+    public TwoWaySyncService(
+        IDbContextFactory<MelodyBridgeDbContext> dbFactory,
+        SettingsStore settings,
+        MediaServerProfileStore profiles,
+        SyncRuleProfileStore publishProfiles,
+        IMediaServerLibraryReaderFactory readers,
+        IEnumerable<IMediaServerSync> mediaSyncs,
+        ArchiveProfileStore archiveProfiles,
+        ArchiveCopyService archiveCopies,
+        TrackLinker linker,
+        PlaylistStore store,
+        ILogger<TwoWaySyncService> logger,
+        ISyncJobRunner? jobs = null,
+        IEnumerable<IMediaServerFavoriteWriter>? favoriteWriters = null)
+    {
+        _dbFactory = dbFactory;
+        _settings = settings;
+        _profiles = profiles;
+        _publishProfiles = publishProfiles;
+        _readers = readers;
+        _mediaSyncs = mediaSyncs;
+        _favoriteWriters = favoriteWriters ?? Array.Empty<IMediaServerFavoriteWriter>();
+        _archiveProfiles = archiveProfiles;
+        _archiveCopies = archiveCopies;
+        _linker = linker;
+        _store = store;
+        _jobs = jobs;
+        _logger = logger;
+    }
+
+    /// <summary>One poll over every enabled connection and playlist.</summary>
+    public async Task PollAsync(CancellationToken ct = default)
+    {
+        if (!await _settings.GetBoolAsync("two_way_sync_enabled", true, ct)) return;
+        if (!await PollGate.WaitAsync(0, ct)) return;
+        try
+        {
+            await PollCoreAsync(ct);
+        }
+        finally
+        {
+            PollGate.Release();
+        }
+    }
+
+    private async Task PollCoreAsync(CancellationToken ct)
+    {
+        List<PlaylistEntity> playlists;
+        List<MediaServerProfile> connections;
+        List<(PlaylistEntity Playlist, string ConnectionId, string ServerPlaylistName)> published;
+        Dictionary<string, ServerPathMap> pathMaps;
+        LocalLibraryIndex library;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            playlists = (await db.Playlists.AsNoTracking()
+                    .Where(p => p.TwoWaySyncEnabled && !p.IsSystemDownloads)
+                    .ToListAsync(ct))
+                .Where(p => !p.IsManualImport)
+                .ToList();
+            if (playlists.Count == 0) return;
+
+            var profiles = await _profiles.GetAllAsync(ct);
+            var jobs = await db.SyncJobs.AsNoTracking().ToListAsync(ct);
+            var publishProfiles = await _publishProfiles.GetAllAsync(ct);
+            connections = BuildConnections(profiles, jobs);
+            if (connections.Count == 0) return;
+
+            pathMaps = BuildPathMaps(connections, publishProfiles);
+            published = new();
+            foreach (var job in jobs)
+            {
+                if (job.SourceId is not { Length: > 0 } playlistId) continue;
+                var playlist = playlists.FirstOrDefault(p =>
+                    string.Equals(p.Id, playlistId, StringComparison.Ordinal));
+                if (playlist is null) continue;
+                var domain = SyncJobMapping.MapToDomain(job, publishProfiles);
+                foreach (var target in domain.Targets)
+                {
+                    if (target.Kind is not (OutputTargetType.JellyfinApi or OutputTargetType.SubsonicApi))
+                        continue;
+                    var kind = target.Kind == OutputTargetType.JellyfinApi
+                        ? MediaServerKinds.Jellyfin
+                        : MediaServerKinds.Subsonic;
+                    var connection = FindConnection(target.ProfileId, job, kind, connections);
+                    if (connection is null) continue;
+                    var name = string.IsNullOrWhiteSpace(target.PlaylistName)
+                        ? job.Name
+                        : target.PlaylistName;
+                    if (!string.IsNullOrWhiteSpace(name))
+                        published.Add((playlist, connection.Id, name));
+                }
+            }
+
+            library = await BuildLibraryIndexAsync(db, ct);
+        }
+
+        var states = new Dictionary<string, PlaylistPollState>(StringComparer.Ordinal);
+        var liked = playlists.FirstOrDefault(IsLikedPlaylist);
+        foreach (var connection in connections)
+        {
+            ct.ThrowIfCancellationRequested();
+            var reader = _readers.For(connection.Kind);
+            if (reader is null) continue;
+            var userId = await UserIdForAsync(connection, ct);
+            var mediaConnection = new MediaServerConnection(
+                connection.BaseUrl, connection.ApiKey, userId);
+            var pathMap = pathMaps.TryGetValue(connection.Id, out var map)
+                ? map
+                : ServerPathMap.Empty;
+
+            if (liked is not null)
+            {
+                try
+                {
+                    var read = await reader.ReadFavoritesAsync(mediaConnection, ct);
+                    if (read.Complete)
+                        await RemoveMissingAsync(
+                            liked, connection, read.Tracks, pathMap, states, ct);
+                    foreach (var track in read.Tracks)
+                    {
+                        await PromoteAsync(
+                            liked, connection, track, isLiked: true, library, pathMap, states, ct);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogInformation(ex,
+                        "Reading favorites from {Name} failed; the next poll retries", connection.Name);
+                }
+            }
+
+            foreach (var (playlist, connectionId, serverName) in published
+                         .Where(entry => string.Equals(entry.ConnectionId, connection.Id,
+                             StringComparison.Ordinal))
+                         .DistinctBy(entry => (entry.Playlist.Id, entry.ServerPlaylistName)))
+            {
+                try
+                {
+                    var read = await reader.ReadPlaylistAsync(mediaConnection, serverName, ct);
+                    if (read.Complete)
+                        await RemoveMissingAsync(
+                            playlist, connection, read.Tracks, pathMap, states, ct);
+                    foreach (var track in read.Tracks)
+                        await PromoteAsync(
+                            playlist, connection, track, isLiked: false, library, pathMap, states, ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogInformation(ex,
+                        "Reading playlist '{Playlist}' from {Name} failed; the next poll retries",
+                        serverName, connection.Name);
+                }
+            }
+        }
+    }
+
+    /// <summary>True for the Liked Songs row regardless of which account source made it.</summary>
+    public static bool IsLikedPlaylist(PlaylistEntity playlist)
+    {
+        var source = playlist.SourceUrl ?? string.Empty;
+        return source.Equals("spotify:liked", StringComparison.OrdinalIgnoreCase)
+               || source.Equals("spotify:web-liked", StringComparison.OrdinalIgnoreCase)
+               || source.Equals("youtube:liked", StringComparison.OrdinalIgnoreCase)
+               || source.Equals("applemusic:library-songs", StringComparison.OrdinalIgnoreCase)
+               || source.Contains(":liked", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<string?> UserIdForAsync(
+        MediaServerProfile connection, CancellationToken ct)
+    {
+        if (MediaServerKinds.IsSubsonic(connection.Kind)) return connection.Username;
+        if (!string.IsNullOrWhiteSpace(connection.UserId)) return connection.UserId;
+        var user = await _settings.GetAsync("jellyfin_user", "", ct);
+        return string.IsNullOrWhiteSpace(user) ? null : user;
+    }
+
+    /// <summary>
+    /// Adds or promotes one server track in one local playlist.
+    /// </summary>
+    private async Task PromoteAsync(
+        PlaylistEntity playlist, MediaServerProfile connection,
+        MediaServerLibraryTrack external, bool isLiked,
+        LocalLibraryIndex library, ServerPathMap pathMap,
+        Dictionary<string, PlaylistPollState> states, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(external.Title)) return;
+
+        var requested = PlaylistStore.ParseQuality(
+            string.IsNullOrWhiteSpace(playlist.PreferredFormat) ? "auto" : playlist.PreferredFormat);
+        var state = await GetStateAsync(playlist, states, ct);
+        if (state is null) return;
+
+        var externalMelodyId = MelodyIds.ForExternal(
+            external.RecordingMbid, external.Isrc, external.Artist, external.Title,
+            external.Duration);
+        var recordingKey = RecordingKey(external);
+
+        // The server listed the item again, so this is a deliberate re-add,
+        // not the stale pull a tombstone protects against.
+        if (state.HasTombstone(recordingKey, external.ItemId))
+        {
+            await ClearTombstoneAsync(playlist.Id, recordingKey, external.ItemId, ct);
+            state.RemoveTombstone(recordingKey, external.ItemId);
+        }
+
+        var existing = state.Find(
+            external, externalMelodyId, pathMap.ToApp(external.Path));
+        var found = FindLocalFile(library, external, pathMap, requested);
+        var melodyId = existing?.MelodyId
+            ?? found.Row?.MelodyId
+            ?? (found.Path is not null ? TaglibHelper.ReadMelodyId(found.Path) : null)
+            ?? externalMelodyId;
+
+        TrackEntity row;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            if (existing is not null)
+            {
+                row = await db.Tracks.FirstAsync(track => track.Id == existing.Id, ct);
+                row.PinnedLocal = true;
+                // A legacy source row predates the Origin column. Null is
+                // a source row, not a server-created one; giving it the
+                // server origin would let RemoveMissingAsync delete it.
+                row.Origin ??= TrackOrigins.Source;
+                row.ExternalId ??= external.ItemId;
+                row.IsLiked |= isLiked;
+                row.AddedAt ??= DateTime.UtcNow;
+                row.DownloadError = null;
+                row.Title = external.Title;
+                row.Artist = external.Artist;
+                row.Album = external.Album ?? row.Album;
+                row.DurationMs = (long?)external.Duration?.TotalMilliseconds ?? row.DurationMs;
+                row.Isrc = external.Isrc ?? row.Isrc;
+                row.RecordingMbid = external.RecordingMbid ?? row.RecordingMbid;
+            }
+            else
+            {
+                row = new TrackEntity
+                {
+                    MelodyId = melodyId,
+                    Title = external.Title,
+                    Artist = external.Artist,
+                    Album = external.Album,
+                    DurationMs = (long?)external.Duration?.TotalMilliseconds,
+                    MediaType = found.Format,
+                    Position = state.NextPosition,
+                    DownloadStatus = "pending",
+                    PlaylistEntityId = playlist.Id,
+                    Isrc = external.Isrc,
+                    RecordingMbid = external.RecordingMbid,
+                    ExternalId = external.ItemId,
+                    ExternalPlatform = connection.Kind,
+                    SourceUrl = external.Path,
+                    Platform = connection.Kind,
+                    Origin = TrackOrigins.MediaServer,
+                    PinnedLocal = true,
+                    IsLiked = isLiked,
+                    AddedAt = DateTime.UtcNow,
+                };
+                db.Tracks.Add(row);
+            }
+            await SaveAsync(db, ct);
+            if (existing is null)
+            {
+                var playlistRow = await db.Playlists.FirstAsync(p => p.Id == playlist.Id, ct);
+                playlistRow.TrackCount = state.Rows.Count + 1;
+                await SaveAsync(db, ct);
+                state.Add(row);
+            }
+            else
+            {
+                state.Refresh(row);
+            }
+        }
+
+        if (RowSatisfies(row, requested))
+            return;
+
+        // A previous automatic attempt is still visible in Needs attention.
+        // A metadata edit that changed the title or artist must not start a
+        // second download for the same recording.
+        if (row.AutoUpgradeAttempted || state.HasAttempted(external))
+        {
+            _logger.LogInformation(
+                "2-way sync left '{Title}' in '{Playlist}': its one automatic upgrade was already attempted",
+                row.Title, playlist.Name);
+            return;
+        }
+
+        if (found.Path is not null && File.Exists(found.Path))
+        {
+            var match = new DedupMatch(
+                found.Path,
+                found.Format,
+                found.Bitrate,
+                found.Row?.PlaylistEntityId,
+                DedupQuality.Matches(found.Format, found.Bitrate, requested));
+            if (match.QualityMatches)
+            {
+                await using var linkDb = await _dbFactory.CreateDbContextAsync(ct);
+                var linkedRow = await linkDb.Tracks.FirstAsync(track => track.Id == row.Id, ct);
+                var outcome = await _linker.TryLinkAsync(
+                    linkedRow, linkDb, requested, pauseOnQualityMismatch: false, ct,
+                    candidate: match, dedupEnabled: true);
+                if (outcome == TrackLinkOutcome.Linked)
+                {
+                    linkedRow.PinnedLocal = true;
+                    linkedRow.ExternalId = external.ItemId;
+                    await SaveAsync(linkDb, ct);
+                    state.Refresh(linkedRow);
+                    _logger.LogInformation(
+                        "2-way sync linked '{Title}' from {Path} into '{Playlist}' (no download)",
+                        row.Title, found.Path, playlist.Name);
+                    return;
+                }
+            }
+        }
+
+        await using (var upgradeDb = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            var upgradeRow = await upgradeDb.Tracks.FirstAsync(track => track.Id == row.Id, ct);
+            upgradeRow.SkipDedup = true;
+            upgradeRow.AutoUpgradeAttempted = true;
+            // A downloaded low-quality row must be claimable again.
+            if (upgradeRow.DownloadStatus == "downloaded")
+                upgradeRow.DownloadStatus = "pending";
+            await SaveAsync(upgradeDb, ct);
+        }
+
+        var result = await _store.DownloadTrackAsync(row.Id, ct);
+        if (result != "downloaded")
+        {
+            _logger.LogInformation(
+                "2-way sync could not promote '{Title}' into '{Playlist}' ({Result}); it stays in Needs attention",
+                row.Title, playlist.Name, result);
+            return;
+        }
+
+        var linked = await ReplaceManagedLinkAsync(
+            row.Id, connection, pathMap, ct);
+        var republished = linked && await RepublishAsync(
+            playlist, connection, row.Id, pathMap, ct);
+        if (!republished)
+        {
+            var detail = linked
+                ? "managed Jellyfin republish failed"
+                : "managed Jellyfin link failed";
+            await SetWarningAsync(row.Id,
+                $"{detail}: the upgraded file was not confirmed by the server", ct);
+        }
+    }
+
+    /// <summary>
+    /// The existing local file for a server item. The index is built once
+    /// per poll, so a library of ten thousand tracks is not loaded for
+    /// every server item. File.Exists runs only on the candidates.
+    /// </summary>
+    private static (TrackEntity? Row, string? Path, string? Format, int? Bitrate) FindLocalFile(
+        LocalLibraryIndex library, MediaServerLibraryTrack external,
+        ServerPathMap pathMap, DownloadQuality requested)
+    {
+        var isrc = MelodyIds.NormalizeIsrc(external.Isrc);
+        var normalizedTitle = Normalize(external.Title);
+        var normalizedArtist = Normalize(external.Artist);
+        var mappedPath = pathMap.ToApp(external.Path);
+        var candidates = new HashSet<TrackEntity>();
+
+        AddCandidates(library.ByMelody,
+            MelodyIds.ForExternal(
+                external.RecordingMbid, external.Isrc, external.Artist,
+                external.Title, external.Duration), candidates);
+        AddCandidates(library.ByIsrc, isrc, candidates);
+        AddCandidates(library.ByMbid, NormalizeMbid(external.RecordingMbid), candidates);
+        AddCandidates(library.ByTitleArtist, TitleArtistKey(normalizedArtist, normalizedTitle), candidates);
+        if (mappedPath is not null)
+            AddCandidates(library.ByPath, PathKey(mappedPath), candidates);
+
+        var matches = candidates
+            .Where(track => track.CurrentPath is { Length: > 0 } path && File.Exists(path))
+            .Where(track => !TrackLinker.IsArchivePath(track.CurrentPath, library.ArchiveRoots))
+            .Where(track => track.ReviewKind is null)
+            .ToList();
+
+        var match = matches
+            .OrderByDescending(track => DedupQuality.Matches(
+                Path.GetExtension(track.CurrentPath!).TrimStart('.').ToLowerInvariant(),
+                track.Bitrate, requested))
+            .ThenByDescending(track => track.IsHardLink == false)
+            .ThenByDescending(track => track.LastSeenAt ?? DateTime.MinValue)
+            .FirstOrDefault();
+        if (match is not null)
+        {
+            var path = match.CurrentPath!;
+            return (match, path,
+                Path.GetExtension(path).TrimStart('.').ToLowerInvariant(),
+                match.Bitrate);
+        }
+
+        if (mappedPath is not null && File.Exists(mappedPath))
+        {
+            return (null, mappedPath,
+                Path.GetExtension(mappedPath).TrimStart('.').ToLowerInvariant(),
+                Audio.BitrateProbe.MeasureKbps(mappedPath));
+        }
+        return (null, null, null, null);
+    }
+
+    private static void AddCandidates(
+        Dictionary<string, List<TrackEntity>> index, string? key, HashSet<TrackEntity> candidates)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        if (index.TryGetValue(key, out var rows))
+            foreach (var row in rows) candidates.Add(row);
+    }
+
+    private static async Task<LocalLibraryIndex> BuildLibraryIndexAsync(
+        MelodyBridgeDbContext db, CancellationToken ct)
+    {
+        var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
+        var rows = await db.Tracks.AsNoTracking()
+            .Where(track => track.CurrentPath != null && track.DownloadStatus == "downloaded"
+                && track.ReviewKind == null)
+            .Select(track => new TrackEntity
+            {
+                Id = track.Id,
+                PlaylistEntityId = track.PlaylistEntityId,
+                MelodyId = track.MelodyId,
+                ExternalId = track.ExternalId,
+                Title = track.Title,
+                Artist = track.Artist,
+                Album = track.Album,
+                Isrc = track.Isrc,
+                RecordingMbid = track.RecordingMbid,
+                DurationMs = track.DurationMs,
+                CurrentPath = track.CurrentPath,
+                ArchivePath = track.ArchivePath,
+                MediaType = track.MediaType,
+                Bitrate = track.Bitrate,
+                IsHardLink = track.IsHardLink,
+                ReviewKind = track.ReviewKind,
+                LastSeenAt = track.LastSeenAt,
+            })
+            .ToListAsync(ct);
+
+        var byMelody = new Dictionary<string, List<TrackEntity>>(StringComparer.Ordinal);
+        var byIsrc = new Dictionary<string, List<TrackEntity>>(StringComparer.Ordinal);
+        var byMbid = new Dictionary<string, List<TrackEntity>>(StringComparer.Ordinal);
+        var byTitleArtist = new Dictionary<string, List<TrackEntity>>(StringComparer.Ordinal);
+        var byPath = new Dictionary<string, List<TrackEntity>>(PathComparer);
+        foreach (var row in rows)
+        {
+            Add(byMelody, row.MelodyId, row);
+            Add(byIsrc, MelodyIds.NormalizeIsrc(row.Isrc), row);
+            Add(byMbid, NormalizeMbid(row.RecordingMbid), row);
+            Add(byTitleArtist, TitleArtistKey(Normalize(row.Artist), Normalize(row.Title)), row);
+            if (row.CurrentPath is { Length: > 0 } path)
+                Add(byPath, PathKey(path), row);
+        }
+        return new LocalLibraryIndex(
+            byMelody, byIsrc, byMbid, byTitleArtist, byPath, archiveRoots);
+
+        static void Add(Dictionary<string, List<TrackEntity>> map, string? key, TrackEntity row)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return;
+            if (!map.TryGetValue(key, out var list))
+            {
+                list = new List<TrackEntity>();
+                map[key] = list;
+            }
+            list.Add(row);
+        }
+    }
+
+    private async Task<PlaylistPollState?> GetStateAsync(
+        PlaylistEntity playlist, Dictionary<string, PlaylistPollState> states, CancellationToken ct)
+    {
+        if (states.TryGetValue(playlist.Id, out var existing)) return existing;
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var row = await db.Playlists.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == playlist.Id, ct);
+        if (row is null) return null;
+        var tracks = await db.Tracks.AsNoTracking()
+            .Where(track => track.PlaylistEntityId == playlist.Id)
+            .Select(track => new TrackEntity
+            {
+                Id = track.Id,
+                PlaylistEntityId = track.PlaylistEntityId,
+                MelodyId = track.MelodyId,
+                ExternalId = track.ExternalId,
+                Title = track.Title,
+                Artist = track.Artist,
+                Album = track.Album,
+                Isrc = track.Isrc,
+                RecordingMbid = track.RecordingMbid,
+                DurationMs = track.DurationMs,
+                CurrentPath = track.CurrentPath,
+                ArchivePath = track.ArchivePath,
+                DownloadStatus = track.DownloadStatus,
+                MediaType = track.MediaType,
+                Bitrate = track.Bitrate,
+                ReviewKind = track.ReviewKind,
+                Origin = track.Origin,
+                PinnedLocal = track.PinnedLocal,
+                IsLiked = track.IsLiked,
+                AutoUpgradeAttempted = track.AutoUpgradeAttempted,
+                Position = track.Position,
+                AddedAt = track.AddedAt,
+                LastSeenAt = track.LastSeenAt,
+            })
+            .ToListAsync(ct);
+        var tombstones = await db.SyncTombstones.AsNoTracking()
+            .Where(tombstone => tombstone.PlaylistEntityId == playlist.Id)
+            .ToListAsync(ct);
+        var state = new PlaylistPollState(row, tracks, tombstones);
+        states[playlist.Id] = state;
+        return state;
+    }
+
+    private async Task RemoveMissingAsync(
+        PlaylistEntity playlist, MediaServerProfile connection,
+        IReadOnlyList<MediaServerLibraryTrack> serverTracks,
+        ServerPathMap pathMap, Dictionary<string, PlaylistPollState> states, CancellationToken ct)
+    {
+        var state = await GetStateAsync(playlist, states, ct);
+        if (state is null) return;
+        var serverIndex = ServerTrackIndex.Build(serverTracks, pathMap);
+        var missing = state.Rows
+            .Where(track => string.Equals(track.Origin, TrackOrigins.MediaServer, StringComparison.Ordinal))
+            .Where(track => !serverIndex.Has(track))
+            .ToList();
+        foreach (var track in missing)
+        {
+            ct.ThrowIfCancellationRequested();
+            var key = RecordingKey(track);
+            await AddTombstoneAsync(playlist.Id, key, track.ExternalId, ct);
+            state.AddTombstone(key, track.ExternalId);
+            var removed = await _store.RemoveTrackAsync(
+                playlist.Id, track.Id, deleteFile: false, ct);
+            if (removed)
+            {
+                state.Remove(track);
+                _logger.LogInformation(
+                    "2-way sync removed '{Title}' from '{Playlist}' after the server read no longer lists it",
+                    track.Title, playlist.Name);
+            }
+        }
+    }
+
+    private sealed class ServerTrackIndex
+    {
+        private readonly HashSet<string> _items = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _recordings = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _isrcs = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _mbids = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<TimeSpan?>> _titles =
+            new(StringComparer.Ordinal);
+        private readonly HashSet<string> _paths;
+
+        private ServerTrackIndex()
+        {
+            _paths = new HashSet<string>(
+                OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                    ? StringComparer.OrdinalIgnoreCase
+                    : StringComparer.Ordinal);
+        }
+
+        public static ServerTrackIndex Build(
+            IReadOnlyList<MediaServerLibraryTrack> tracks, ServerPathMap pathMap)
+        {
+            var index = new ServerTrackIndex();
+            foreach (var track in tracks)
+            {
+                if (!string.IsNullOrWhiteSpace(track.ItemId))
+                    index._items.Add(track.ItemId);
+                index._recordings.Add(RecordingKey(track));
+                var isrc = MelodyIds.NormalizeIsrc(track.Isrc);
+                if (isrc.Length > 0) index._isrcs.Add(isrc);
+                var mbid = NormalizeMbid(track.RecordingMbid);
+                if (mbid is not null) index._mbids.Add(mbid);
+                var key = TitleArtistKey(
+                    Normalize(track.Artist), Normalize(track.Title));
+                if (!index._titles.TryGetValue(key, out var durations))
+                {
+                    durations = new List<TimeSpan?>();
+                    index._titles[key] = durations;
+                }
+                durations.Add(track.Duration);
+                var appPath = pathMap.ToApp(track.Path);
+                if (appPath is not null) index._paths.Add(PathKey(appPath));
+            }
+            return index;
+        }
+
+        public bool Has(TrackEntity local)
+        {
+            if (!string.IsNullOrWhiteSpace(local.ExternalId)
+                && _items.Contains(local.ExternalId))
+            {
+                return true;
+            }
+            if (_recordings.Contains(RecordingKey(local))) return true;
+            var isrc = MelodyIds.NormalizeIsrc(local.Isrc);
+            if (isrc.Length > 0 && _isrcs.Contains(isrc)) return true;
+            var mbid = NormalizeMbid(local.RecordingMbid);
+            if (mbid is not null && _mbids.Contains(mbid)) return true;
+            if (local.CurrentPath is { Length: > 0 }
+                && _paths.Contains(PathKey(local.CurrentPath)))
+            {
+                return true;
+            }
+            var key = TitleArtistKey(Normalize(local.Artist), Normalize(local.Title));
+            return _titles.TryGetValue(key, out var durations)
+                && durations.Any(duration => DurationsClose(local.DurationMs, duration));
+        }
+    }
+
+    private async Task AddTombstoneAsync(
+        string playlistId, string recordingKey, string? serverItemId, CancellationToken ct)
+    {
+        await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            var row = await db.SyncTombstones.FirstOrDefaultAsync(
+                tombstone => tombstone.PlaylistEntityId == playlistId
+                    && tombstone.RecordingKey == recordingKey, ct);
+            if (row is null)
+            {
+                db.SyncTombstones.Add(new SyncTombstoneEntity
+                {
+                    PlaylistEntityId = playlistId,
+                    RecordingKey = recordingKey,
+                    ServerItemId = serverItemId,
+                    CreatedAt = DateTime.UtcNow,
+                });
+            }
+            else
+            {
+                row.ServerItemId = serverItemId ?? row.ServerItemId;
+                row.CreatedAt = DateTime.UtcNow;
+            }
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, ct: ct);
+    }
+
+    private async Task ClearTombstoneAsync(
+        string playlistId, string recordingKey, string? serverItemId, CancellationToken ct)
+    {
+        await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            var rows = await db.SyncTombstones
+                .Where(tombstone => tombstone.PlaylistEntityId == playlistId
+                    && (tombstone.RecordingKey == recordingKey
+                        || (serverItemId != null && tombstone.ServerItemId == serverItemId)))
+                .ToListAsync(ct);
+            if (rows.Count > 0)
+            {
+                db.SyncTombstones.RemoveRange(rows);
+                await db.SaveChangesAsync(ct);
+            }
+            return true;
+        }, ct: ct);
+    }
+
+    /// <summary>
+    /// After an upgrade, create the new managed link first and only then
+    /// remove the old copies. A failed new link leaves the old file and
+    /// its database row intact.
+    /// </summary>
+    private async Task<bool> ReplaceManagedLinkAsync(
+        int promotedTrackId, MediaServerProfile connection,
+        ServerPathMap pathMap, CancellationToken ct)
+    {
+        if (!string.Equals(MediaServerKinds.Canonical(connection.Kind),
+                MediaServerKinds.Jellyfin, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        var managed = await _archiveProfiles.GetManagedAsync(connection.Id, ct);
+        if (managed is null) return true;
+
+        string newPath;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            var promoted = await db.Tracks.FirstOrDefaultAsync(t => t.Id == promotedTrackId, ct);
+            if (promoted is null || promoted.CurrentPath is not { Length: > 0 } path
+                || !File.Exists(path))
+            {
+                await SetWarningAsync(promotedTrackId,
+                    "managed Jellyfin link failed: the upgraded file is missing", ct);
+                return false;
+            }
+            newPath = path;
+            try
+            {
+                await _archiveCopies.ArchiveExtraCopiesAsync(promoted, db, managed.Id, ct);
+                await SaveAsync(db, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Managed Jellyfin link for upgraded track {TrackId} could not be rebuilt",
+                    promotedTrackId);
+                await SetWarningAsync(promotedTrackId,
+                    "managed Jellyfin link failed: the new link could not be written", ct);
+                return false;
+            }
+        }
+
+        string? newCopyPath;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            newCopyPath = await db.TrackArchiveCopies.AsNoTracking()
+                .Where(copy => copy.TrackId == promotedTrackId
+                    && copy.ProfileId == managed.Id
+                    && copy.Path != null
+                    && copy.Warning == null)
+                .Select(copy => copy.Path)
+                .FirstOrDefaultAsync(ct);
+            var sameBytes = !string.IsNullOrWhiteSpace(newCopyPath)
+                && File.Exists(newCopyPath)
+                && (new HardLinkService().SameFile(newPath, newCopyPath)
+                    || new FileInfo(newCopyPath).Length == new FileInfo(newPath).Length);
+            if (string.IsNullOrWhiteSpace(newCopyPath) || !sameBytes
+                || !string.Equals(Path.GetExtension(newCopyPath),
+                    Path.GetExtension(newPath), StringComparison.OrdinalIgnoreCase))
+            {
+                await SetWarningAsync(promotedTrackId,
+                    "managed Jellyfin link failed: the new hard link was not created", ct);
+                return false;
+            }
+        }
+
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            var promoted = await db.Tracks.FirstAsync(t => t.Id == promotedTrackId, ct);
+            var copies = await db.TrackArchiveCopies
+                .Join(db.Tracks, copy => copy.TrackId, track => track.Id,
+                    (copy, track) => new { Copy = copy, Track = track })
+                .Where(entry => entry.Copy.ProfileId == managed.Id
+                    && entry.Copy.Path != null)
+                .ToListAsync(ct);
+            var pathRows = copies.Select(entry => entry.Copy.Path!).ToList();
+            var trackPaths = await db.Tracks.AsNoTracking()
+                .Where(track => track.CurrentPath != null || track.ArchivePath != null)
+                .Select(track => new { track.Id, track.CurrentPath, track.ArchivePath })
+                .ToListAsync(ct);
+
+            foreach (var entry in copies)
+            {
+                if (!RecordingMatches(entry.Track, promoted)
+                    && !FileTagMatches(entry.Copy.Path, promoted))
+                {
+                    continue;
+                }
+                var path = entry.Copy.Path!;
+                if (PlaylistRules.PathEquals(path, newCopyPath)) continue;
+
+                var referenced = pathRows.Any(other =>
+                        !string.Equals(other, path, StringComparison.Ordinal)
+                        && PlaylistRules.PathEquals(other, path))
+                    || trackPaths.Any(track =>
+                        track.Id != promotedTrackId
+                        && (PlaylistRules.PathEquals(track.CurrentPath, path)
+                            || PlaylistRules.PathEquals(track.ArchivePath, path)));
+                if (referenced)
+                {
+                    // Another row still points at this name. Keep the row
+                    // and the file; the old link is not ours to delete.
+                    continue;
+                }
+
+                if (File.Exists(path))
+                {
+                    using var pathLock = await PathLockTable.Shared.AcquireAsync(path, ct);
+                    try
+                    {
+                        File.Delete(path);
+                        await PruneEmptyParentsAsync(path, managed.RootPath, ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogInformation(ex,
+                            "Old managed Jellyfin link {Path} could not be removed", path);
+                        continue;
+                    }
+                }
+                db.TrackArchiveCopies.Remove(entry.Copy);
+            }
+            await SaveAsync(db, ct);
+        }
+
+        var reader = _readers.For(connection.Kind);
+        if (reader is null) return false;
+        var user = await UserIdForAsync(connection, ct);
+        var mediaConnection = new MediaServerConnection(
+            connection.BaseUrl, connection.ApiKey, user);
+        foreach (var sync in _mediaSyncs.OfType<JellyfinSync>())
+            sync.InvalidateLibraryCache();
+        await reader.TriggerScanAsync(mediaConnection, ct);
+        var serverPath = pathMap.ToServer(newCopyPath!) ?? newCopyPath!;
+        var ready = await reader.WaitForPathAsync(
+            mediaConnection, serverPath, ScanWaitTimeout, ct);
+        if (!ready)
+        {
+            await SetWarningAsync(promotedTrackId,
+                "managed Jellyfin link failed: the server did not index the upgraded file in time", ct);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Runs only the jobs that publish to this connection. For Liked Songs
+    /// without a job, move just the changed heart through the favorite-only
+    /// writer so no "Liked Songs" playlist is created.
+    /// </summary>
+    private async Task<bool> RepublishAsync(
+        PlaylistEntity playlist, MediaServerProfile connection, int promotedTrackId,
+        ServerPathMap pathMap, CancellationToken ct)
+    {
+        if (_jobs is not null)
+        {
+            var publishProfiles = await _publishProfiles.GetAllAsync(ct);
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            var jobs = await db.SyncJobs.AsNoTracking()
+                .Where(job => job.SourceId == playlist.Id)
+                .ToListAsync(ct);
+            var matching = jobs
+                .Select(job => SyncJobMapping.MapToDomain(job, publishProfiles))
+                .Where(job => JobTargetsConnection(job, connection))
+                .ToList();
+            if (matching.Count > 0)
+            {
+                var success = true;
+                foreach (var job in matching)
+                {
+                    try
+                    {
+                        var log = await _jobs.RunJobAsync(job, ct);
+                        success &= log.Status != SyncStatus.Failed;
+                    }
+                    catch (Exception ex)
+                    {
+                        success = false;
+                        _logger.LogInformation(ex,
+                            "Quick republish of playlist {PlaylistId} failed", playlist.Id);
+                    }
+                }
+                return success;
+            }
+        }
+
+        if (!IsLikedPlaylist(playlist)) return false;
+        var writer = _favoriteWriters.FirstOrDefault(candidate =>
+            string.Equals(candidate.Kind,
+                MediaServerKinds.Canonical(connection.Kind),
+                StringComparison.OrdinalIgnoreCase));
+        if (writer is null) return false;
+
+        await using var doneDb = await _dbFactory.CreateDbContextAsync(ct);
+        var row = await doneDb.Tracks.AsNoTracking()
+            .FirstOrDefaultAsync(track => track.Id == promotedTrackId, ct);
+        if (row is null || row.CurrentPath is not { Length: > 0 } path) return false;
+        var track = new Track
+        {
+            Title = row.Title,
+            Artist = row.Artist,
+            Duration = row.DurationMs is > 0
+                ? TimeSpan.FromMilliseconds(row.DurationMs.Value)
+                : null,
+            CurrentTrackLocation = new FileLocation(path),
+            IsLiked = true,
+        };
+        var user = await UserIdForAsync(connection, ct);
+        return await writer.SetFavoriteAsync(
+            new MediaServerConnection(connection.BaseUrl, connection.ApiKey, user),
+            path, track, pathMap.ToRemap(), ct);
+    }
+
+    private static bool JobTargetsConnection(SyncJob job, MediaServerProfile connection)
+    {
+        var canonical = MediaServerKinds.Canonical(connection.Kind);
+        foreach (var target in job.Targets)
+        {
+            var kind = target.Kind switch
+            {
+                OutputTargetType.JellyfinApi => MediaServerKinds.Jellyfin,
+                OutputTargetType.SubsonicApi => MediaServerKinds.Subsonic,
+                _ => null,
+            };
+            if (kind is null
+                || !string.Equals(kind, canonical, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(target.ProfileId))
+            {
+                if (string.Equals(target.ProfileId, connection.Id, StringComparison.Ordinal))
+                    return true;
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(job.JellyfinServerUrl))
+            {
+                if (string.Equals(
+                        job.JellyfinServerUrl.TrimEnd('/'),
+                        connection.BaseUrl.TrimEnd('/'),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private async Task SetWarningAsync(int trackId, string warning, CancellationToken ct)
+    {
+        try
+        {
+            await SqliteDatabase.RetryBusyAsync(async () =>
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(ct);
+                var row = await db.Tracks.FirstOrDefaultAsync(track => track.Id == trackId, ct);
+                if (row is not null)
+                {
+                    row.Warning = warning;
+                    await db.SaveChangesAsync(ct);
+                }
+                return true;
+            }, ct: ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not store the 2-way sync warning for track {TrackId}", trackId);
+        }
+    }
+
+    private async Task PruneEmptyParentsAsync(string path, string root, CancellationToken ct)
+    {
+        var music = await _settings.GetAsync("music_path", "/music", ct);
+        if (!IsSafePruneRoot(root, music)) return;
+
+        var directory = Path.GetDirectoryName(path);
+        while (!string.IsNullOrEmpty(directory)
+               && PlaylistRules.PathIsUnder(directory, new[] { root })
+               && !PlaylistRules.PathEquals(directory, root))
+        {
+            try
+            {
+                if (Directory.EnumerateFileSystemEntries(directory).Any()) return;
+                Directory.Delete(directory);
+            }
+            catch
+            {
+                return;
+            }
+            directory = Path.GetDirectoryName(directory);
+        }
+    }
+
+    private static bool IsSafePruneRoot(string root, string musicPath)
+    {
+        if (string.IsNullOrWhiteSpace(root)
+            || string.Equals(root, Path.GetPathRoot(root), StringComparison.Ordinal))
+        {
+            return false;
+        }
+        if (PlaylistRules.PathIsUnder(musicPath, new[] { root }))
+            return false;
+        return PlaylistRules.PathEquals(root, musicPath)
+            || PlaylistRules.PathIsUnder(root, new[] { musicPath });
+    }
+
+    private static List<MediaServerProfile> BuildConnections(
+        IReadOnlyList<MediaServerProfile> profiles, IReadOnlyList<SyncJobEntity> jobs)
+    {
+        var connections = profiles
+            .Where(profile => MediaServerKinds.Canonical(profile.Kind) is
+                MediaServerKinds.Jellyfin or MediaServerKinds.Subsonic)
+            .ToList();
+        foreach (var job in jobs)
+        {
+            if (string.IsNullOrWhiteSpace(job.JellyfinServerUrl)
+                || !string.IsNullOrWhiteSpace(job.MediaServerProfileId))
+            {
+                continue;
+            }
+            if (connections.Any(profile =>
+                    string.Equals(MediaServerKinds.Canonical(profile.Kind),
+                        MediaServerKinds.Jellyfin, StringComparison.OrdinalIgnoreCase)
+                    && UrlsEqual(profile.BaseUrl, job.JellyfinServerUrl)))
+            {
+                continue;
+            }
+            connections.Add(new MediaServerProfile
+            {
+                Id = "legacy:" + job.Id,
+                Name = job.Name,
+                Kind = MediaServerKinds.Jellyfin,
+                BaseUrl = job.JellyfinServerUrl,
+                ApiKey = job.JellyfinApiKey ?? "",
+                UserId = job.JellyfinUserId,
+            });
+        }
+        return connections;
+    }
+
+    private static Dictionary<string, ServerPathMap> BuildPathMaps(
+        IReadOnlyList<MediaServerProfile> connections,
+        IReadOnlyList<SyncRuleProfile> publishProfiles)
+    {
+        var result = new Dictionary<string, ServerPathMap>(StringComparer.Ordinal);
+        foreach (var connection in connections)
+        {
+            var rules = new List<(string App, string Server)>();
+            if (!string.IsNullOrWhiteSpace(connection.JellyfinLibraryPath)
+                && !string.IsNullOrWhiteSpace(connection.JellyfinLibraryPathInServer))
+            {
+                rules.Add((connection.JellyfinLibraryPath!,
+                    connection.JellyfinLibraryPathInServer!));
+            }
+            foreach (var profile in publishProfiles.Where(profile =>
+                         string.Equals(profile.MediaServerProfileId, connection.Id,
+                             StringComparison.Ordinal)))
+            {
+                foreach (var (app, server) in profile.PathRemapRules)
+                {
+                    if (!string.IsNullOrWhiteSpace(app)
+                        && !string.IsNullOrWhiteSpace(server))
+                    {
+                        rules.Add((app, server));
+                    }
+                }
+            }
+            result[connection.Id] = new ServerPathMap(rules);
+        }
+        return result;
+    }
+
+    private static MediaServerProfile? FindConnection(
+        string? profileId, SyncJobEntity job, string kind,
+        IReadOnlyList<MediaServerProfile> connections)
+    {
+        if (!string.IsNullOrWhiteSpace(profileId))
+        {
+            return connections.FirstOrDefault(connection =>
+                string.Equals(connection.Id, profileId, StringComparison.Ordinal));
+        }
+        if (!string.IsNullOrWhiteSpace(job.JellyfinServerUrl))
+        {
+            var byUrl = connections.FirstOrDefault(connection =>
+                UrlsEqual(connection.BaseUrl, job.JellyfinServerUrl)
+                && string.Equals(MediaServerKinds.Canonical(connection.Kind), kind,
+                    StringComparison.OrdinalIgnoreCase));
+            if (byUrl is not null) return byUrl;
+        }
+        return connections.FirstOrDefault(connection =>
+            string.Equals(MediaServerKinds.Canonical(connection.Kind), kind,
+                StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool UrlsEqual(string? first, string? second)
+        => !string.IsNullOrWhiteSpace(first)
+           && !string.IsNullOrWhiteSpace(second)
+           && string.Equals(first.TrimEnd('/'), second.TrimEnd('/'),
+               StringComparison.OrdinalIgnoreCase);
+
+    private static Task SaveAsync(MelodyBridgeDbContext db, CancellationToken ct)
+        => SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, ct: ct);
+
+    private static string RecordingKey(MediaServerLibraryTrack track)
+        => MelodyIds.ForExternal(
+            track.RecordingMbid, track.Isrc, track.Artist, track.Title, track.Duration);
+
+    private static string RecordingKey(TrackEntity track)
+        => MelodyIds.ForExternal(
+            track.RecordingMbid, track.Isrc, track.Artist, track.Title,
+            track.DurationMs is > 0
+                ? TimeSpan.FromMilliseconds(track.DurationMs.Value)
+                : null);
+
+    private static bool RecordingMatches(TrackEntity local, MediaServerLibraryTrack external)
+    {
+        if (!string.IsNullOrWhiteSpace(local.MelodyId)
+            && string.Equals(local.MelodyId,
+                MelodyIds.ForExternal(
+                    external.RecordingMbid, external.Isrc, external.Artist,
+                    external.Title, external.Duration), StringComparison.Ordinal))
+        {
+            return true;
+        }
+        var localIsrc = MelodyIds.NormalizeIsrc(local.Isrc);
+        var externalIsrc = MelodyIds.NormalizeIsrc(external.Isrc);
+        if (localIsrc.Length > 0 && localIsrc == externalIsrc) return true;
+        if (!string.IsNullOrWhiteSpace(local.RecordingMbid)
+            && !string.IsNullOrWhiteSpace(external.RecordingMbid)
+            && string.Equals(local.RecordingMbid, external.RecordingMbid,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return Normalize(local.Title) == Normalize(external.Title)
+            && Normalize(local.Artist) == Normalize(external.Artist)
+            && DurationsClose(local.DurationMs, external.Duration);
+    }
+
+    private static bool FileTagMatches(string? path, TrackEntity promoted)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+        var melody = TaglibHelper.ReadMelodyId(path);
+        if (!string.IsNullOrWhiteSpace(melody)
+            && !string.IsNullOrWhiteSpace(promoted.MelodyId)
+            && string.Equals(melody, promoted.MelodyId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+        var isrc = MelodyIds.NormalizeIsrc(TaglibHelper.ReadExternalId(path, "ISRC"));
+        var promotedIsrc = MelodyIds.NormalizeIsrc(promoted.Isrc);
+        return isrc.Length > 0 && isrc == promotedIsrc;
+    }
+
+    private static bool RecordingMatches(TrackEntity first, TrackEntity second)
+    {
+        if (!string.IsNullOrWhiteSpace(first.MelodyId)
+            && string.Equals(first.MelodyId, second.MelodyId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+        var firstIsrc = MelodyIds.NormalizeIsrc(first.Isrc);
+        var secondIsrc = MelodyIds.NormalizeIsrc(second.Isrc);
+        if (firstIsrc.Length > 0 && firstIsrc == secondIsrc) return true;
+        if (!string.IsNullOrWhiteSpace(first.RecordingMbid)
+            && !string.IsNullOrWhiteSpace(second.RecordingMbid)
+            && string.Equals(first.RecordingMbid, second.RecordingMbid,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return Normalize(first.Title) == Normalize(second.Title)
+            && Normalize(first.Artist) == Normalize(second.Artist)
+            && DurationsClose(first.DurationMs,
+                second.DurationMs is > 0
+                    ? TimeSpan.FromMilliseconds(second.DurationMs.Value)
+                    : null);
+    }
+
+    private static bool RowSatisfies(TrackEntity row, DownloadQuality requested)
+    {
+        if (row.DownloadStatus != "downloaded" || row.ReviewKind != null
+            || string.IsNullOrWhiteSpace(row.CurrentPath) || !File.Exists(row.CurrentPath))
+        {
+            return false;
+        }
+        var format = row.MediaType;
+        if (string.IsNullOrWhiteSpace(format))
+            format = Path.GetExtension(row.CurrentPath).TrimStart('.').ToLowerInvariant();
+        return DedupQuality.Matches(format, row.Bitrate, requested);
+    }
+
+    private static bool DurationsClose(long? localMs, TimeSpan? external)
+    {
+        if (localMs is not > 0 || external is not { TotalMilliseconds: > 0 }) return false;
+        return Math.Abs(localMs.Value - external.Value.TotalMilliseconds) <= 5000;
+    }
+
+    private static string Normalize(string? value)
+        => (value ?? string.Empty).Trim().ToLowerInvariant();
+
+    private static string? NormalizeMbid(string? value)
+        => string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
+
+    private static string TitleArtistKey(string artist, string title)
+        => artist + "\u0000" + title;
+
+    private static StringComparer PathComparer =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+    private static string PathKey(string path)
+    {
+        try { return Path.GetFullPath(path); }
+        catch { return path; }
+    }
+
+    private sealed class PlaylistPollState
+    {
+        private readonly Dictionary<string, TrackEntity> _byExternal =
+            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, TrackEntity> _byMelody =
+            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, TrackEntity> _byIsrc =
+            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, TrackEntity> _byMbid =
+            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<TrackEntity>> _byTitleArtist =
+            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, TrackEntity> _byPath;
+        private readonly HashSet<string> _tombstoneKeys = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _tombstoneItems = new(StringComparer.Ordinal);
+
+        public PlaylistEntity Playlist { get; }
+        public List<TrackEntity> Rows { get; }
+        public int NextPosition => Rows.Count == 0
+            ? 0
+            : Rows.Max(track => track.Position ?? 0) + 1;
+
+        public PlaylistPollState(
+            PlaylistEntity playlist, List<TrackEntity> rows,
+            IReadOnlyList<SyncTombstoneEntity> tombstones)
+        {
+            Playlist = playlist;
+            Rows = rows;
+            _byPath = new Dictionary<string, TrackEntity>(PathComparer);
+            foreach (var row in rows) Index(row);
+            foreach (var tombstone in tombstones)
+            {
+                _tombstoneKeys.Add(tombstone.RecordingKey);
+                if (!string.IsNullOrWhiteSpace(tombstone.ServerItemId))
+                    _tombstoneItems.Add(tombstone.ServerItemId);
+            }
+        }
+
+        public bool HasTombstone(string recordingKey, string? itemId)
+            => _tombstoneKeys.Contains(recordingKey)
+               || (!string.IsNullOrWhiteSpace(itemId) && _tombstoneItems.Contains(itemId));
+
+        public void RemoveTombstone(string recordingKey, string? itemId)
+        {
+            _tombstoneKeys.Remove(recordingKey);
+            if (!string.IsNullOrWhiteSpace(itemId)) _tombstoneItems.Remove(itemId);
+        }
+
+        public void AddTombstone(string recordingKey, string? itemId)
+        {
+            _tombstoneKeys.Add(recordingKey);
+            if (!string.IsNullOrWhiteSpace(itemId)) _tombstoneItems.Add(itemId);
+        }
+
+        public TrackEntity? Find(
+            MediaServerLibraryTrack external, string melodyId, string? appPath)
+        {
+            if (appPath is not null && _byPath.TryGetValue(PathKey(appPath), out var byPath))
+                return byPath;
+            if (!string.IsNullOrWhiteSpace(external.ItemId)
+                && _byExternal.TryGetValue(external.ItemId, out var byItem))
+            {
+                return byItem;
+            }
+            if (_byMelody.TryGetValue(melodyId, out var byMelody)) return byMelody;
+            var isrc = MelodyIds.NormalizeIsrc(external.Isrc);
+            if (isrc.Length > 0 && _byIsrc.TryGetValue(isrc, out var byIsrc)) return byIsrc;
+            var mbid = NormalizeMbid(external.RecordingMbid);
+            if (mbid is not null && _byMbid.TryGetValue(mbid, out var byMbid)) return byMbid;
+            var key = TitleArtistKey(
+                Normalize(external.Artist), Normalize(external.Title));
+            if (_byTitleArtist.TryGetValue(key, out var rows))
+            {
+                return rows.FirstOrDefault(row =>
+                    DurationsClose(row.DurationMs, external.Duration));
+            }
+            return null;
+        }
+
+        public bool HasAttempted(MediaServerLibraryTrack external)
+        {
+            if (!string.IsNullOrWhiteSpace(external.ItemId)
+                && _byExternal.TryGetValue(external.ItemId, out var byItem)
+                && byItem.AutoUpgradeAttempted)
+            {
+                return true;
+            }
+            var isrc = MelodyIds.NormalizeIsrc(external.Isrc);
+            if (isrc.Length > 0 && _byIsrc.TryGetValue(isrc, out var byIsrc)
+                && byIsrc.AutoUpgradeAttempted)
+            {
+                return true;
+            }
+            var mbid = NormalizeMbid(external.RecordingMbid);
+            if (mbid is not null && _byMbid.TryGetValue(mbid, out var byMbid)
+                && byMbid.AutoUpgradeAttempted)
+            {
+                return true;
+            }
+            var key = TitleArtistKey(
+                Normalize(external.Artist), Normalize(external.Title));
+            return _byTitleArtist.TryGetValue(key, out var rows)
+                && rows.Any(row => row.AutoUpgradeAttempted
+                    && DurationsClose(row.DurationMs, external.Duration));
+        }
+
+        public void Add(TrackEntity row)
+        {
+            if (Rows.Any(track => track.Id == row.Id)) return;
+            Rows.Add(row);
+            Index(row);
+        }
+
+        public void Refresh(TrackEntity row)
+        {
+            var current = Rows.FirstOrDefault(track => track.Id == row.Id);
+            if (current is null)
+            {
+                Add(row);
+                return;
+            }
+            Unindex(current);
+            current.PlaylistEntityId = row.PlaylistEntityId;
+            current.MelodyId = row.MelodyId;
+            current.ExternalId = row.ExternalId;
+            current.Title = row.Title;
+            current.Artist = row.Artist;
+            current.Album = row.Album;
+            current.Isrc = row.Isrc;
+            current.RecordingMbid = row.RecordingMbid;
+            current.DurationMs = row.DurationMs;
+            current.CurrentPath = row.CurrentPath;
+            current.ArchivePath = row.ArchivePath;
+            current.DownloadStatus = row.DownloadStatus;
+            current.MediaType = row.MediaType;
+            current.Bitrate = row.Bitrate;
+            current.ReviewKind = row.ReviewKind;
+            current.Origin = row.Origin;
+            current.PinnedLocal = row.PinnedLocal;
+            current.IsLiked = row.IsLiked;
+            current.AutoUpgradeAttempted = row.AutoUpgradeAttempted;
+            current.AddedAt = row.AddedAt;
+            current.LastSeenAt = row.LastSeenAt;
+            Index(current);
+        }
+
+        public void Remove(TrackEntity row)
+        {
+            var current = Rows.FirstOrDefault(track => track.Id == row.Id);
+            if (current is null) return;
+            Unindex(current);
+            Rows.Remove(current);
+        }
+
+        private void Index(TrackEntity row)
+        {
+            if (!string.IsNullOrWhiteSpace(row.ExternalId))
+                _byExternal.TryAdd(row.ExternalId, row);
+            if (!string.IsNullOrWhiteSpace(row.MelodyId))
+                _byMelody.TryAdd(row.MelodyId, row);
+            var isrc = MelodyIds.NormalizeIsrc(row.Isrc);
+            if (isrc.Length > 0) _byIsrc.TryAdd(isrc, row);
+            var mbid = NormalizeMbid(row.RecordingMbid);
+            if (mbid is not null) _byMbid.TryAdd(mbid, row);
+            var key = TitleArtistKey(Normalize(row.Artist), Normalize(row.Title));
+            if (!_byTitleArtist.TryGetValue(key, out var rows))
+            {
+                rows = new List<TrackEntity>();
+                _byTitleArtist[key] = rows;
+            }
+            if (!rows.Contains(row)) rows.Add(row);
+            if (row.CurrentPath is { Length: > 0 } path)
+                _byPath.TryAdd(PathKey(path), row);
+        }
+
+        private void Unindex(TrackEntity row)
+        {
+            if (row.ExternalId is not null
+                && _byExternal.TryGetValue(row.ExternalId, out var byItem)
+                && ReferenceEquals(byItem, row))
+            {
+                _byExternal.Remove(row.ExternalId);
+            }
+            if (row.MelodyId is not null
+                && _byMelody.TryGetValue(row.MelodyId, out var byMelody)
+                && ReferenceEquals(byMelody, row))
+            {
+                _byMelody.Remove(row.MelodyId);
+            }
+            var isrc = MelodyIds.NormalizeIsrc(row.Isrc);
+            if (isrc.Length > 0 && _byIsrc.TryGetValue(isrc, out var byIsrc)
+                && ReferenceEquals(byIsrc, row))
+            {
+                _byIsrc.Remove(isrc);
+            }
+            var mbid = NormalizeMbid(row.RecordingMbid);
+            if (mbid is not null && _byMbid.TryGetValue(mbid, out var byMbid)
+                && ReferenceEquals(byMbid, row))
+            {
+                _byMbid.Remove(mbid);
+            }
+            var key = TitleArtistKey(Normalize(row.Artist), Normalize(row.Title));
+            if (_byTitleArtist.TryGetValue(key, out var rows))
+            {
+                rows.Remove(row);
+                if (rows.Count == 0) _byTitleArtist.Remove(key);
+            }
+            if (row.CurrentPath is { Length: > 0 } path
+                && _byPath.TryGetValue(PathKey(path), out var byPath)
+                && ReferenceEquals(byPath, row))
+            {
+                _byPath.Remove(PathKey(path));
+            }
+        }
+    }
+
+    private sealed class LocalLibraryIndex
+    {
+        public Dictionary<string, List<TrackEntity>> ByMelody { get; }
+        public Dictionary<string, List<TrackEntity>> ByIsrc { get; }
+        public Dictionary<string, List<TrackEntity>> ByMbid { get; }
+        public Dictionary<string, List<TrackEntity>> ByTitleArtist { get; }
+        public Dictionary<string, List<TrackEntity>> ByPath { get; }
+        public List<string> ArchiveRoots { get; }
+
+        public LocalLibraryIndex(
+            Dictionary<string, List<TrackEntity>> byMelody,
+            Dictionary<string, List<TrackEntity>> byIsrc,
+            Dictionary<string, List<TrackEntity>> byMbid,
+            Dictionary<string, List<TrackEntity>> byTitleArtist,
+            Dictionary<string, List<TrackEntity>> byPath,
+            List<string> archiveRoots)
+        {
+            ByMelody = byMelody;
+            ByIsrc = byIsrc;
+            ByMbid = byMbid;
+            ByTitleArtist = byTitleArtist;
+            ByPath = byPath;
+            ArchiveRoots = archiveRoots;
+        }
+    }
+
+    private sealed class ServerPathMap
+    {
+        public static ServerPathMap Empty { get; } = new(new List<(string App, string Server)>());
+
+        private readonly List<(string App, string Server)> _rules;
+
+        public ServerPathMap(List<(string App, string Server)> rules)
+        {
+            _rules = rules
+                .Where(rule => !string.IsNullOrWhiteSpace(rule.App)
+                    && !string.IsNullOrWhiteSpace(rule.Server))
+                .OrderByDescending(rule => rule.Server.Length)
+                .ToList();
+        }
+
+        public string? ToApp(string? serverPath)
+            => Convert(serverPath, fromApp: false);
+
+        public string? ToServer(string? appPath)
+            => Convert(appPath, fromApp: true);
+
+        public IReadOnlyDictionary<string, string> ToRemap()
+        {
+            // Two publish profiles may map the same app path. Last wins,
+            // so a repeated rule can never throw and abort a favorite move.
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var rule in _rules) map[rule.App] = rule.Server;
+            return map;
+        }
+
+        private string? Convert(string? path, bool fromApp)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            foreach (var rule in _rules)
+            {
+                var source = fromApp ? rule.App : rule.Server;
+                var destination = fromApp ? rule.Server : rule.App;
+                if (!PlaylistRules.PathEquals(path, source)
+                    && !PlaylistRules.PathIsUnder(path, new[] { source }))
+                {
+                    continue;
+                }
+                if (PlaylistRules.PathEquals(path, source)) return destination;
+                var relative = Path.GetRelativePath(source, path);
+                return Path.Combine(destination, relative);
+            }
+            return path;
+        }
+    }
+}

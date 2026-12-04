@@ -98,6 +98,9 @@ public static class LogAreas
         ("FlareSolverr", "Downloads"),
         ("PythonRunner", "Downloads"),
         ("PluginAuth", "Downloads"),
+        // The external API request log: downloads by another name.
+        ("ApiJob", "Downloads"),
+        ("ApiTrack", "Downloads"),
 
         // Library: scanning the disk, watching folders, the metadata
         // passes and the file links a playlist folder holds.
@@ -122,6 +125,8 @@ public static class LogAreas
         ("Plex", "Sync"),
         ("Subsonic", "Sync"),
         ("MediaServerStatus", "Sync"),
+        ("DefaultConnection", "Sync"),
+        ("TwoWaySync", "Sync"),
         ("M3u", "Sync"),
 
         // Database: EF Core internals, our context and backups.

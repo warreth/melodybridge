@@ -9,6 +9,8 @@
 @inject Application.Services.DownloadCoordinator Coordinator
 @inject SettingsStore Settings
 @inject ArchiveProfileStore ArchiveProfiles
+@inject MediaServerProfileStore ServerProfiles
+@inject DownloadsPlaylistService Downloads
 @inject MelodyBridge.Server.Services.NotificationService Notifications
 @inject IJSRuntime JS
 @implements IDisposable
@@ -35,7 +37,7 @@ else
     <PlaylistActionsHeader Eyebrow="@HeaderEyebrow"
                             Name="@playlist.Name"
                             CoverUrl="@playlist.CoverImageUrl"
-                            ShowRefresh="@(!playlist.IsManualImport)"
+                            ShowRefresh="@(!playlist.IsManualImport && !playlist.IsSystemDownloads)"
                             ShowDownloadGroup="@DownloadGroupVisible"
                             DownloadState="@CurrentRunState"
                             Busy="@busy"
@@ -46,6 +48,7 @@ else
                             OnCancel="CancelDownload"
                             OnExport="ExportCsv"
                             OnDelete="AskDelete"
+                            ShowDelete="@(!playlist.IsSystemDownloads)"
                             FailedCount="@FailedCount"
                             Retrying="@retryingFailed"
                             OnRetryFailed="() => RetryAllFailedAsync(avoidLastProvider: false)"
@@ -73,6 +76,16 @@ else
             }
         </MetaLine>
     </PlaylistActionsHeader>
+
+    @if (playlist.IsSystemDownloads)
+    {
+        <section class="hint-box downloads-intro">
+            <Icon Name="download" Size="16" class="inline-icon" />
+            <strong>Temporary home for loose and external downloads.</strong>
+            Songs land here until you like them or add them to a fixed playlist.
+            Cleanup only removes files that no other playlist uses.
+        </section>
+    }
 
     @if (retryingFailed)
     {
@@ -176,17 +189,23 @@ else
             <div class="form-grid">
                 <label>
                     Name
-                    <input value="@editName" @oninput="OnNameInput" />
+                    <input value="@editName" @oninput="OnNameInput"
+                           readonly="@playlist.IsSystemDownloads" />
                 </label>
                 <label>
                     Download folder
                     <span class="path-field">
-                        <input value="@editTargetDirectory" @oninput="OnFolderInput" placeholder="@resolvedDefaultMusicPath" />
+                        <input value="@editTargetDirectory" @oninput="OnFolderInput"
+                               readonly="@playlist.IsSystemDownloads"
+                               placeholder="@resolvedDefaultMusicPath" />
                         @if (playlistFolders && string.IsNullOrWhiteSpace(editTargetDirectory))
                         {
                             <span class="path-suffix" title="Added to the music path">{playlist name}</span>
                         }
-                        <FolderBrowseButton Value="@editTargetDirectory" ValueChanged="@SetTargetDirectory" Label="the playlist download folder" />
+                        @if (!playlist.IsSystemDownloads)
+                        {
+                            <FolderBrowseButton Value="@editTargetDirectory" ValueChanged="@SetTargetDirectory" Label="the playlist download folder" />
+                        }
                     </span>
                     <small class="text-muted">@DownloadFolderHint</small>
                 </label>
@@ -225,6 +244,43 @@ else
                 }
             </div>
         </div>
+
+        @if (playlist.IsSystemDownloads)
+        {
+            <div class="settings-section">
+                <span class="eyebrow">Downloads policy</span>
+                <div class="form-grid single">
+                    <label>
+                        Media connection for the Jellyfin link
+                        <select value="@editManagedConnectionId"
+                                @onchange="OnManagedConnectionChanged">
+                            <option value="">None: keep the file only in Downloads</option>
+                            @foreach (var connection in mediaConnections)
+                            {
+                                <option value="@connection.Id">@connection.Name (@connection.Kind)</option>
+                            }
+                        </select>
+                        <small class="text-muted">
+                            A finished download is hardlinked into this Jellyfin
+                            library and a scan is requested. The playlist itself is
+                            not published.
+                        </small>
+                    </label>
+                    <label>
+                        Keep downloads for (days)
+                        <input type="number" min="0" max="3650"
+                               @bind="editRetentionDays" @bind:after="SaveNow" />
+                        <small class="text-muted">0 turns the day rule off.</small>
+                    </label>
+                    <label>
+                        Maximum Downloads size (GB)
+                        <input type="number" min="0" max="100000" step="0.5"
+                               @bind="editMaxGigabytes" @bind:after="SaveNow" />
+                        <small class="text-muted">0 turns the size rule off. The oldest files go first.</small>
+                    </label>
+                </div>
+            </div>
+        }
 
         </div>
         <div class="playlist-settings-column">
@@ -301,37 +357,51 @@ else
             }
         </div>
 
-        <div class="settings-section">
-            <span class="eyebrow">Sync</span>
-            <div class="form-grid single">
+        @if (!playlist.IsSystemDownloads)
+        {
+            <div class="settings-section">
+                <span class="eyebrow">Sync</span>
+                <div class="form-grid single">
+                    @if (!playlist.IsManualImport)
+                    {
+                        <SchedulePicker Label="Auto-sync schedule" @bind-Value="editSchedule" @bind-Value:after="SaveNow" />
+                    }
+                    <label>
+                        Sync mode
+                        <select value="@editSyncMode" @onchange="OnSyncModeChanged">
+                            <option value="@PlaylistSyncMode.Additive">Additive: keep removed tracks as history</option>
+                            <option value="@PlaylistSyncMode.Mirror">Mirror: remove tracks deleted from source</option>
+                        </select>
+                    </label>
+                </div>
                 @if (!playlist.IsManualImport)
                 {
-                    <SchedulePicker Label="Auto-sync schedule" @bind-Value="editSchedule" @bind-Value:after="SaveNow" />
+                    <div class="toggle-with-help">
+                        <label class="toggle-switch wide">
+                            <input type="checkbox" @bind="editAutoDownload" @bind:after="SaveNow" />
+                            <span class="toggle-slider"></span>
+                            <span>Download new tracks after auto-sync</span>
+                        </label>
+                        <HelpTip Path="concepts#playlists-are-snapshots" Text="After the scheduled refresh, start a download run when there is pending work; failed tracks are retried every interval." />
+                    </div>
                 }
-                <label>
-                    Sync mode
-                    <select value="@editSyncMode" @onchange="OnSyncModeChanged">
-                        <option value="@PlaylistSyncMode.Additive">Additive: keep removed tracks as history</option>
-                        <option value="@PlaylistSyncMode.Mirror">Mirror: remove tracks deleted from source</option>
-                    </select>
-                </label>
+                @if (!playlist.IsManualImport)
+                {
+                    <div class="toggle-with-help">
+                        <label class="toggle-switch wide">
+                            <input type="checkbox" @bind="editTwoWaySync" @bind:after="SaveNow" />
+                            <span class="toggle-slider"></span>
+                            <span>Read new likes and playlist additions back from the media server</span>
+                        </label>
+                        <HelpTip Path="concepts#two-way-sync" Text="Polls the connected server for this playlist. A new item is linked when its file fits, or upgraded once when it does not." />
+                    </div>
+                }
+                @if (playlist.IsManualImport)
+                {
+                    <span class="text-muted">Imported snapshot: re-import the file to update the track list.</span>
+                }
             </div>
-            @if (!playlist.IsManualImport)
-            {
-                <div class="toggle-with-help">
-                    <label class="toggle-switch wide">
-                        <input type="checkbox" @bind="editAutoDownload" @bind:after="SaveNow" />
-                        <span class="toggle-slider"></span>
-                        <span>Download new tracks after auto-sync</span>
-                    </label>
-                    <HelpTip Path="concepts#playlists-are-snapshots" Text="After the scheduled refresh, start a download run when there is pending work; failed tracks are retried every interval." />
-                </div>
-            }
-            @if (playlist.IsManualImport)
-            {
-                <span class="text-muted">Imported snapshot: re-import the file to update the track list.</span>
-            }
-        </div>
+        }
         </div>
         </div>
     </section>
@@ -530,6 +600,12 @@ else
     private bool editStrictQuality = true;
     /// <summary>Non-strict only: may a fallback step change the container.</summary>
     private bool editAllowContainerChange = true;
+    /// <summary>Media connection profiles a Downloads playlist may target.</summary>
+    private List<MediaServerProfile> mediaConnections = new();
+    private string editManagedConnectionId = string.Empty;
+    private int editRetentionDays = SystemPlaylists.DownloadsRetentionDays;
+    private double editMaxGigabytes = SystemPlaylists.DownloadsMaxGigabytes;
+    private bool editTwoWaySync = true;
 
     /// <summary>The auto-save machinery replaces the Save settings button.</summary>
     private enum SaveState { Idle, Saving, Saved, Failed }
@@ -590,9 +666,11 @@ else
     private Application.Services.DownloadRun? run => observedRun;
 
     /// <summary>Header label: imports are snapshots, everything else names its platform.</summary>
-    private string HeaderEyebrow => playlist!.IsManualImport
-        ? "Imported"
-        : $"{PlatformNames.Display(playlist.SourcePlatform)} playlist";
+    private string HeaderEyebrow => playlist!.IsSystemDownloads
+        ? "Built-in playlist"
+        : playlist.IsManualImport
+            ? "Imported"
+            : $"{PlatformNames.Display(playlist.SourcePlatform)} playlist";
 
     /// <summary>The Pause/Cancel pair replaces Download missing while a run is live.</summary>
     private bool DownloadGroupVisible => run is { State: not Application.Services.DownloadRunState.Finished };
@@ -747,6 +825,19 @@ else
             editAutoDownload = playlist.AutoDownloadEnabled;
             editStrictQuality = playlist.StrictQuality;
             editAllowContainerChange = playlist.AllowContainerChange;
+            editTwoWaySync = playlist.TwoWaySyncEnabled;
+            if (playlist.IsSystemDownloads)
+            {
+                mediaConnections = (await ServerProfiles.GetAllAsync())
+                    .Where(profile => string.Equals(
+                        profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase)
+                    .ToList();
+                editManagedConnectionId = playlist.DownloadsManagedConnectionId ?? string.Empty;
+                editRetentionDays = DownloadsPlaylistService.EffectiveRetentionDays(playlist);
+                editMaxGigabytes = Math.Round(
+                    DownloadsPlaylistService.EffectiveMaxBytes(playlist) / 1024d / 1024d / 1024d, 2);
+            }
             ApplyCounts();
             filteredCache = null;
         }
@@ -957,6 +1048,13 @@ else
         return RunSaveAsync();
     }
 
+    /// <summary>The Downloads connection dropdown saves as soon as it changes.</summary>
+    private Task OnManagedConnectionChanged(ChangeEventArgs args)
+    {
+        editManagedConnectionId = args.Value?.ToString() ?? string.Empty;
+        return SaveNow();
+    }
+
     private void MarkDirty()
     {
         if (!formReady) return;
@@ -1004,6 +1102,25 @@ else
                 strictQuality: editStrictQuality,
                 allowContainerChange: editAllowContainerChange,
                 archiveProfileIds: archiveChanged ? selectedArchiveProfileIds.ToList() : null);
+            if (playlist?.IsSystemDownloads == true)
+            {
+                await Store.UpdateDownloadsSettingsAsync(
+                    PlaylistId,
+                    editRetentionDays,
+                    (long)(Math.Max(0, editMaxGigabytes) * 1024 * 1024 * 1024),
+                    editManagedConnectionId,
+                    editTwoWaySync);
+                playlist.DownloadsRetentionDays = editRetentionDays;
+                playlist.DownloadsMaxSizeBytes = (long)(Math.Max(0, editMaxGigabytes) * 1024 * 1024 * 1024);
+                playlist.DownloadsManagedConnectionId = editManagedConnectionId.Length == 0
+                    ? null : editManagedConnectionId;
+                playlist.TwoWaySyncEnabled = editTwoWaySync;
+            }
+            else
+            {
+                await Store.SetTwoWaySyncAsync(PlaylistId, editTwoWaySync);
+                if (playlist is not null) playlist.TwoWaySyncEnabled = editTwoWaySync;
+            }
             // The header, the meta line and the page title read playlist.Name;
             // a rename must show up without a reload.
             if (playlist is not null) playlist.Name = editName;

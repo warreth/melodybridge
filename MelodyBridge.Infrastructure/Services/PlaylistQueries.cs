@@ -149,6 +149,12 @@ internal sealed class PlaylistQueries
             }
         }
         db.TrackArchiveCopies.RemoveRange(extraCopies);
+        var playlist = await db.Playlists.FirstOrDefaultAsync(p => p.Id == playlistId, ct);
+        if (playlist is not null)
+        {
+            playlist.TrackCount = await db.Tracks.CountAsync(
+                t => t.PlaylistEntityId == playlistId && t.Id != trackId, ct);
+        }
         db.Tracks.Remove(track);
         await db.SaveChangesAsync(ct);
         _changes.Bump();
@@ -355,6 +361,11 @@ internal sealed class PlaylistQueries
                 ArchiveProfileIds = p.ArchiveProfileIds,
                 LastAttemptAt = p.LastAttemptAt,
                 IsPinned = p.IsPinned,
+                IsSystemDownloads = p.IsSystemDownloads,
+                DownloadsRetentionDays = p.DownloadsRetentionDays,
+                DownloadsMaxSizeBytes = p.DownloadsMaxSizeBytes,
+                DownloadsManagedConnectionId = p.DownloadsManagedConnectionId,
+                TwoWaySyncEnabled = p.TwoWaySyncEnabled,
                 Tracks = p.Tracks
                     .OrderBy(t => t.Position)
                     .Select(t => new TrackEntity
@@ -403,6 +414,10 @@ internal sealed class PlaylistQueries
             .Include(p => p.Tracks)
             .FirstOrDefaultAsync(p => p.Id == playlistId, ct);
         if (entity is null) return false;
+        // The built-in Downloads playlist is part of the app, not a user
+        // list: removing it would orphan its cleanup policy and the API's
+        // stable target.
+        if (entity.IsSystemDownloads) return false;
 
         if (deleteFiles)
         {
@@ -442,11 +457,13 @@ internal sealed class PlaylistQueries
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entity = await db.Playlists.FindAsync(new object[] { playlistId }, ct)
             ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
-        if (name is { Length: > 0 } n) entity.Name = n;
+        if (!entity.IsSystemDownloads && name is { Length: > 0 } n) entity.Name = n;
         entity.AutoSyncEnabled = autoSync;
         entity.AutoSyncIntervalMinutes = autoSync ? intervalMinutes : null;
         // Empty clears the per-playlist override, null leaves it alone.
-        if (targetDirectory is not null)
+        // The built-in Downloads folder is fixed to the music root; the
+        // cleanup path guard must not have to trust an edited path.
+        if (targetDirectory is not null && !entity.IsSystemDownloads)
             entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
         if (syncMode is not null) entity.SyncMode = syncMode.Value.ToString();
         if (preferredFormat is { Length: > 0 } fmt)
@@ -473,15 +490,16 @@ internal sealed class PlaylistQueries
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entity = await db.Playlists.FindAsync(new object[] { playlistId }, ct)
             ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
-        if (name is { Length: > 0 } n) entity.Name = n;
+        if (!entity.IsSystemDownloads && name is { Length: > 0 } n) entity.Name = n;
         entity.ScheduleCron = schedule.ToString();
         entity.AutoSyncEnabled = schedule.Mode != ScanScheduleMode.Manual;
         entity.AutoSyncIntervalMinutes = schedule.Mode == ScanScheduleMode.Interval
             ? schedule.IntervalMinutes
             : null;
         // Empty clears the per-playlist override (the default music path
-        // takes over again), null leaves the stored value.
-        if (targetDirectory is not null)
+        // takes over again), null leaves the stored value. The built-in
+        // Downloads folder is owned by the system row.
+        if (targetDirectory is not null && !entity.IsSystemDownloads)
             entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
         if (syncMode is not null) entity.SyncMode = syncMode.Value.ToString();
         if (preferredFormat is { Length: > 0 } fmt)
@@ -523,6 +541,43 @@ internal sealed class PlaylistQueries
             entity.StrictQuality = strict;
         if (allowContainerChange is { } change)
             entity.AllowContainerChange = change;
+        await db.SaveChangesAsync(ct);
+        _changes.Bump();
+    }
+
+    /// <summary>
+    /// Writes the Downloads-only policy. A null leaves the stored value
+    /// alone; zero is an explicit "off" for either rule.
+    /// </summary>
+    public async Task UpdateDownloadsSettingsAsync(
+        string playlistId, int? retentionDays, long? maxBytes,
+        string? managedConnectionId, bool? twoWaySync, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var entity = await db.Playlists.FirstOrDefaultAsync(p => p.Id == playlistId, ct);
+        if (entity is null || !entity.IsSystemDownloads) return;
+        if (retentionDays is { } days)
+            entity.DownloadsRetentionDays = Math.Clamp(days, 0, 3650);
+        if (maxBytes is { } bytes)
+            entity.DownloadsMaxSizeBytes = Math.Max(0, bytes);
+        if (managedConnectionId is not null)
+            entity.DownloadsManagedConnectionId = managedConnectionId.Length == 0
+                ? null
+                : managedConnectionId;
+        if (twoWaySync is { } enabled)
+            entity.TwoWaySyncEnabled = enabled;
+        await db.SaveChangesAsync(ct);
+        _changes.Bump();
+    }
+
+    /// <summary>Turns the 2-way poller on or off for one playlist.</summary>
+    public async Task SetTwoWaySyncAsync(
+        string playlistId, bool enabled, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var entity = await db.Playlists.FirstOrDefaultAsync(p => p.Id == playlistId, ct);
+        if (entity is null || entity.TwoWaySyncEnabled == enabled) return;
+        entity.TwoWaySyncEnabled = enabled;
         await db.SaveChangesAsync(ct);
         _changes.Bump();
     }

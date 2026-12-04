@@ -241,6 +241,40 @@ public class PlaylistRefreshSnapshotTests
     }
 
     [Test]
+    public async Task PartialFirstFetch_KeepsTheDeclaredSourceTotal()
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            var provider = new StubSourceProvider(
+                ("t1", "One", "A"), ("t2", "Two", "B"))
+            {
+                Warning = "partial fetch: got 2 of 5 tracks",
+                DeclaredTrackCount = 5,
+            };
+            var store = NewStore(factory, provider);
+
+            var playlist = await store.AddOrRefreshAsync("stub:playlist");
+
+            await using var db = await factory.CreateDbContextAsync();
+            var rows = await db.Tracks.AsNoTracking()
+                .Where(t => t.PlaylistEntityId == playlist.Id)
+                .ToListAsync();
+            Assert.Multiple(() =>
+            {
+                Assert.That(rows, Has.Count.EqualTo(2));
+                Assert.That(rows.All(t => t.Origin == TrackOrigins.Source), Is.True,
+                    "the real mapping path marks source rows explicitly");
+                Assert.That(playlist.TrackCount, Is.EqualTo(5),
+                    "the badge keeps the source's declared total on a partial fetch");
+                Assert.That(playlist.LastSyncStatus, Is.EqualTo(SyncStatus.CompletedWithWarning));
+            });
+        }
+        finally { TryDelete(dbPath); }
+    }
+
+    [Test]
     public async Task AddingAPlaylist_LinksTracksTheLibraryAlreadyHolds()
     {
         var dbPath = NewDbPath();

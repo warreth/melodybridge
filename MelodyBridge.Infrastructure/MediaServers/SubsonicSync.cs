@@ -16,7 +16,7 @@ namespace MelodyBridge.Infrastructure.MediaServers;
 /// name already exists, the existing playlist is updated instead of
 /// duplicated. Liked tracks get starred (the Subsonic "favorite" heart).
 /// </summary>
-public class SubsonicSync : IMediaServerSync
+public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
 {
     private const string ClientName = "melodybridge";
     private const string ApiVersion = "1.16.1";
@@ -25,6 +25,27 @@ public class SubsonicSync : IMediaServerSync
     private readonly ILogger<SubsonicSync> _logger;
     private readonly INavidromeSettings _settings;
     public string Name => "Subsonic";
+    public string Kind => MediaServerKinds.Subsonic;
+
+    public async Task<bool> SetFavoriteAsync(
+        MediaServerConnection connection, string localPath, Track track,
+        IReadOnlyDictionary<string, string> pathRemap, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(track.Title)) return false;
+        var options = new PlaylistOutputOptions(
+            "", false,
+            new Dictionary<string, string>(pathRemap, StringComparer.Ordinal),
+            connection);
+        var lookupPath = JellyfinSync.RemapPath(localPath, options);
+        if (lookupPath is null) return false;
+        var id = await ResolveSongIdAsync(
+            connection.BaseUrl, connection.UserId ?? "", connection.ApiKey,
+            lookupPath, track, allowMetadataFallback: true, ct);
+        if (id is null) return false;
+        return await StarAsync(
+            connection.BaseUrl, connection.UserId ?? "", connection.ApiKey,
+            new List<string> { id }, ct);
+    }
 
     private MediaServerSyncReport? _lastReport;
     public MediaServerSyncReport? LastReport => _lastReport;
@@ -249,7 +270,7 @@ public class SubsonicSync : IMediaServerSync
     }
 
     /// <summary>Stars liked songs (the Subsonic favorite heart).</summary>
-    private async Task StarAsync(string baseUrl, string username, string password, List<string> likedIds, CancellationToken ct)
+    private async Task<bool> StarAsync(string baseUrl, string username, string password, List<string> likedIds, CancellationToken ct)
     {
         var starred = 0;
         foreach (var id in likedIds)
@@ -263,6 +284,7 @@ public class SubsonicSync : IMediaServerSync
         }
         if (likedIds.Count > 0)
             _logger.LogInformation("Starred {Starred}/{Total} liked songs on the Subsonic server", starred, likedIds.Count);
+        return starred >= likedIds.Count;
     }
 
     /// <summary>Subsonic URLs need a scheme; default to plain http.</summary>

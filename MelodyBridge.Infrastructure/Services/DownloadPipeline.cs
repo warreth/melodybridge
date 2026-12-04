@@ -31,6 +31,7 @@ internal sealed class DownloadPipeline
     private readonly IRowClaimer _rowClaims;
     private readonly DownloadThrottle? _throttle;
     private readonly ArchiveCopyService? _archiveCopies;
+    private readonly DownloadsLibraryService? _downloadsLibrary;
 
     public DownloadPipeline(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -47,7 +48,8 @@ internal sealed class DownloadPipeline
         PathLockTable? pathLocks = null,
         IRowClaimer? rowClaims = null,
         DownloadThrottle? throttle = null,
-        ArchiveCopyService? archiveCopies = null)
+        ArchiveCopyService? archiveCopies = null,
+        DownloadsLibraryService? downloadsLibrary = null)
     {
         _dbFactory = dbFactory;
         _downloadManager = downloadManager;
@@ -68,6 +70,7 @@ internal sealed class DownloadPipeline
         _pathLocks = pathLocks ?? PathLockTable.Shared;
         _throttle = throttle;
         _archiveCopies = archiveCopies;
+        _downloadsLibrary = downloadsLibrary;
         // One claimer per pipeline: who reads pending rows and flips one
         // to in-progress atomically. The default reads the real rows.
         _rowClaims = rowClaims ?? new RowClaimer(_dbFactory, _claims);
@@ -120,6 +123,8 @@ internal sealed class DownloadPipeline
         var downloaded = 0;
         var failed = 0;
         var verification = _verification();
+        var primaryQuality = PlaylistRules.ParseQuality(
+            string.IsNullOrWhiteSpace(preferredFormat) ? "auto" : preferredFormat);
         // Tracks already attempted in this call: failed tracks stay
         // claimable (so later runs retry them), but never twice in one call.
         var attempted = new HashSet<int>();
@@ -144,7 +149,7 @@ internal sealed class DownloadPipeline
             using var claimScope = claim;
 
             var result = await DownloadClaimedTrackAsync(
-                claim.Id, dir, preferredFormat, strict, allowContainerChange, verification, ct);
+                claim.Id, dir, primaryQuality, strict, allowContainerChange, verification, ct);
             if (result == "downloaded") downloaded++;
             else if (result == "failed") failed++;
             // "needs-review" tracks are neither downloaded nor failed:
@@ -164,12 +169,14 @@ internal sealed class DownloadPipeline
     /// never touching any other track of the playlist.
     /// </summary>
     public async Task<string> DownloadTrackAsync(
-        int trackId, CancellationToken ct = default, bool avoidLastProvider = false)
+        int trackId, CancellationToken ct = default, bool avoidLastProvider = false,
+        DownloadQuality? qualityOverride = null, bool? strictOverride = null)
     {
         using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
         int id;
         string? avoidPluginId = null;
-        string dir, preferredFormat;
+        string dir;
+        DownloadQuality primary;
         bool strict, allowContainerChange;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
@@ -189,10 +196,11 @@ internal sealed class DownloadPipeline
             var musicPath = await _settings.GetAsync("music_path", "/music", ct);
             var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
             dir = PlaylistRules.ResolvePlaylistFolder(playlist?.TargetDirectory, musicPath, playlist?.Name, playlistFolders);
-            preferredFormat = playlist?.PreferredFormat ?? "";
+            var preferredFormat = playlist?.PreferredFormat ?? "";
             if (string.IsNullOrWhiteSpace(preferredFormat))
                 preferredFormat = await _settings.GetAsync("default_quality", "auto", ct);
-            strict = playlist?.StrictQuality ?? true;
+            primary = qualityOverride ?? PlaylistRules.ParseQuality(preferredFormat);
+            strict = strictOverride ?? playlist?.StrictQuality ?? true;
             allowContainerChange = playlist?.AllowContainerChange ?? true;
         }
         if (string.IsNullOrWhiteSpace(dir))
@@ -232,7 +240,7 @@ internal sealed class DownloadPipeline
         }
 
         return await DownloadClaimedTrackAsync(
-            id, dir, preferredFormat, strict, allowContainerChange, _verification(), ct);
+            id, dir, primary, strict, allowContainerChange, _verification(), ct);
     }
 
     /// <summary>
@@ -241,7 +249,7 @@ internal sealed class DownloadPipeline
     /// The caller has already claimed the track.
     /// </summary>
     private async Task<string> DownloadClaimedTrackAsync(
-        int trackId, string dir, string preferredFormat,
+        int trackId, string dir, DownloadQuality primary,
         bool strict, bool allowContainerChange, VerificationOptions verification, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
@@ -271,7 +279,6 @@ internal sealed class DownloadPipeline
 
         try
         {
-            var primary = PlaylistRules.ParseQuality(preferredFormat);
             var expectedDuration = track.DurationMs is > 0
                 ? TimeSpan.FromMilliseconds(track.DurationMs.Value)
                 : (TimeSpan?)null;
@@ -291,9 +298,19 @@ internal sealed class DownloadPipeline
             // quality matches hardlink instantly; a mismatch pauses the
             // track for a human decision instead of guessing.
             if (await TryDeduplicateAsync(track, primary, db, ct) is { } verdict)
+            {
+                if (verdict == "downloaded")
+                {
+                    // The publisher reads the row in its own context; the
+                    // linked path and status must be on disk first.
+                    await SaveQuietlyAsync(db);
+                    await PublishDownloadsTrackAsync(track.Id, ct);
+                }
                 return verdict;
+            }
 
-            var query = new TrackQuery(track.Artist!, track.Title!, primary, expectedDuration, track.Isrc);
+            var query = new TrackQuery(track.Artist!, track.Title!, primary, expectedDuration, track.Isrc,
+                track.RecordingMbid);
             // Strict: exactly this quality or nothing. Non-strict: the
             // manager walks the ladder the enabled plugins declare, and
             // the playlist decides whether a step may change container.
@@ -376,6 +393,9 @@ internal sealed class DownloadPipeline
             // Position is 0-based; the tag and the UI are 1-based.
             track: (uint?)(track.Position + 1),
             lyrics: track.Lyrics);
+        // The identifiers an external tool or a media server matches on.
+        // A request may supply them; a source mostly does not.
+        Tagging.TaglibHelper.WriteExternalIds(path, track.Isrc, track.RecordingMbid);
 
         // Verification, not rejection: broken bytes fail the track
         // (deleted, retried on a later run), a wrong length or an
@@ -441,7 +461,32 @@ internal sealed class DownloadPipeline
                 ? unverified : $"{track.Warning}; {unverified}";
         }
         await ArchiveDownloadedTrackAsync(track, db, ct);
+        // Persist before the publisher reads the row in its own context.
+        await SaveQuietlyAsync(db);
+        await PublishDownloadsTrackAsync(track.Id, ct);
         return "downloaded";
+    }
+
+    /// <summary>Links a finished Downloads row and asks for a scan. The
+    /// scan itself is queued inside the publisher, so a slow media server
+    /// never holds the download throttle.</summary>
+    private async Task PublishDownloadsTrackAsync(int trackId, CancellationToken ct)
+    {
+        if (_downloadsLibrary is null) return;
+        try
+        {
+            await _downloadsLibrary.PublishTrackAsync(trackId, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation(ex,
+                "Downloads managed library link for track {TrackId} failed; the row stays downloaded",
+                trackId);
+        }
     }
 
     /// <summary>
@@ -851,7 +896,8 @@ internal sealed class DownloadPipeline
             var expectedDuration = track.DurationMs is > 0
                 ? TimeSpan.FromMilliseconds(track.DurationMs.Value)
                 : (TimeSpan?)null;
-            var query = new TrackQuery(track.Artist!, track.Title!, primary, expectedDuration, track.Isrc);
+            var query = new TrackQuery(track.Artist!, track.Title!, primary, expectedDuration, track.Isrc,
+                track.RecordingMbid);
 
             var path = await _downloadManager.DownloadCandidateAsync(
                 candidate, query, dir, track.MelodyId!, ct);

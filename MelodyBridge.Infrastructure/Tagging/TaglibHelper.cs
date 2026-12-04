@@ -75,6 +75,103 @@ public static class TaglibHelper
     }
 
     /// <summary>
+    /// Writes the recording identifiers a media server and external tools
+    /// match on: ISRC and MUSICBRAINZ_TRACKID in the native tag field for
+    /// the container, with the comment fallback for MP4 and the rest.
+    /// Missing values are left untouched; failures never break a download.
+    /// </summary>
+    public static void WriteExternalIds(string filePath, string? isrc, string? recordingMbid)
+    {
+        if (string.IsNullOrWhiteSpace(isrc) && string.IsNullOrWhiteSpace(recordingMbid)) return;
+        try
+        {
+            using var file = TagLib.File.Create(filePath);
+            var wrote = false;
+            try
+            {
+                var xiph = file.GetTag(TagTypes.Xiph, false) as TagLib.Ogg.XiphComment;
+                if (xiph is not null)
+                {
+                    if (!string.IsNullOrWhiteSpace(isrc)) xiph.SetField("ISRC", isrc);
+                    if (!string.IsNullOrWhiteSpace(recordingMbid))
+                        xiph.SetField("MUSICBRAINZ_TRACKID", recordingMbid);
+                    wrote = true;
+                }
+            }
+            catch { }
+
+            if (!wrote)
+            {
+                try
+                {
+                    var id3v2 = file.GetTag(TagTypes.Id3v2, false) as TagLib.Id3v2.Tag;
+                    if (id3v2 is not null)
+                    {
+                        if (!string.IsNullOrWhiteSpace(isrc))
+                            TagLib.Id3v2.UserTextInformationFrame.Get(id3v2, "ISRC", true).Text =
+                                new[] { isrc };
+                        if (!string.IsNullOrWhiteSpace(recordingMbid))
+                            TagLib.Id3v2.UserTextInformationFrame.Get(
+                                id3v2, "MUSICBRAINZ_TRACKID", true).Text = new[] { recordingMbid };
+                        wrote = true;
+                    }
+                }
+                catch { }
+            }
+
+            if (!wrote)
+            {
+                var lines = (file.Tag.Comment ?? string.Empty)
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(line => !line.StartsWith("ISRC=", StringComparison.Ordinal)
+                        && !line.StartsWith("MUSICBRAINZ_TRACKID=", StringComparison.Ordinal))
+                    .ToList();
+                if (!string.IsNullOrWhiteSpace(isrc)) lines.Add("ISRC=" + isrc);
+                if (!string.IsNullOrWhiteSpace(recordingMbid))
+                    lines.Add("MUSICBRAINZ_TRACKID=" + recordingMbid);
+                file.Tag.Comment = string.Join("\n", lines);
+            }
+
+            file.Save();
+        }
+        catch
+        {
+            // Non-fatal: tagging failure
+        }
+    }
+
+    /// <summary>The ISRC or MusicBrainz field an external tool wrote, read back.</summary>
+    public static string? ReadExternalId(string filePath, string field)
+    {
+        try
+        {
+            using var file = TagLib.File.Create(filePath);
+            var xiph = file.GetTag(TagTypes.Xiph, false) as TagLib.Ogg.XiphComment;
+            var fromXiph = xiph?.GetField(field)?.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(fromXiph)) return fromXiph;
+
+            var id3v2 = file.GetTag(TagTypes.Id3v2, false) as TagLib.Id3v2.Tag;
+            if (id3v2 is not null)
+            {
+                var frame = TagLib.Id3v2.UserTextInformationFrame.Get(
+                    id3v2, field, false);
+                var text = frame?.Text.FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(text)) return text;
+            }
+
+            var prefix = field + "=";
+            return (file.Tag.Comment ?? string.Empty)
+                .Split('\n')
+                .FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal))
+                ?[prefix.Length..];
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Writes standard tags. Missing values are left untouched.
     /// Non-fatal: failures are swallowed (tagging must never break a download).
     /// </summary>

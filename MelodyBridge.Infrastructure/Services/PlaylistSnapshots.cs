@@ -352,6 +352,22 @@ internal sealed class PlaylistSnapshots
             .Where(t => t.ExternalId is not null && !incomingIds.Contains(t.ExternalId))
             .ToList();
 
+        // Pinned rows are local additions: the user asked for them, or the
+        // 2-way sync found them on the media server. A source refresh that
+        // does not list them says nothing about them, so they stay attached
+        // in both sync modes instead of becoming history or being deleted.
+        var pinnedIds = entity.Tracks
+            .Where(t => t.PinnedLocal
+                || string.Equals(t.Origin, TrackOrigins.MediaServer, StringComparison.Ordinal)
+                || string.Equals(t.Origin, TrackOrigins.Local, StringComparison.Ordinal)
+                || string.Equals(t.Origin, TrackOrigins.Api, StringComparison.Ordinal))
+            .Select(t => t.Id)
+            .ToHashSet();
+        var pinned = removed
+            .Where(t => pinnedIds.Contains(t.Id))
+            .ToList();
+        removed = removed.Except(pinned).ToList();
+
         // A partial fetch did not see the whole playlist, so "absent
         // from source" is not a fact yet: keep those rows attached to
         // the playlist and let the next complete sync do the bookkeeping.
@@ -364,6 +380,13 @@ internal sealed class PlaylistSnapshots
             withheld = removed;
             removed = new List<TrackEntity>();
         }
+        // Pinned rows were never source rows: keep them attached and let
+        // the stale-row sweep below leave them alone. A pinned row with no
+        // external id is not part of `removed` at all, so it needs the same
+        // protection explicitly.
+        withheld.AddRange(entity.Tracks
+            .Where(track => pinnedIds.Contains(track.Id)
+                && (track.ExternalId is null || !incomingIds.Contains(track.ExternalId))));
 
         if (mode == PlaylistSyncMode.Mirror)
         {
@@ -380,6 +403,14 @@ internal sealed class PlaylistSnapshots
                 entity.Tracks.Remove(track);
             }
         }
+
+        // Pinned rows may duplicate a source row that just arrived: only
+        // one row per external id is rebuilt, and the withholds below are
+        // deduplicated on their row id.
+        withheld = withheld
+            .GroupBy(track => track.Id)
+            .Select(group => group.First())
+            .ToList();
 
         // Update the surviving rows in place. Reusing the entity keeps its
         // id, download state and measured facts, and an unchanged source
@@ -416,16 +447,31 @@ internal sealed class PlaylistSnapshots
 
         // Rows the source no longer lists (and duplicate leftovers) go.
         // History rows the additive mode detached above are not touched
-        // again here.
+        // again here. Pinned leftovers that were not part of the source
+        // rebuild stay attached.
+        foreach (var leftover in entity.Tracks
+                     .Where(track => pinnedIds.Contains(track.Id)
+                         && !reusedTrackIds.Contains(track.Id))
+                     .ToList())
+        {
+            if (withheld.All(track => track.Id != leftover.Id))
+                withheld.Add(leftover);
+        }
         var removedIds = removed.Select(t => t.Id).ToHashSet();
         var stale = entity.Tracks
             .Except(withheld)
-            .Where(t => !reusedTrackIds.Contains(t.Id) && !removedIds.Contains(t.Id))
+            .Where(t => !reusedTrackIds.Contains(t.Id) && !removedIds.Contains(t.Id)
+                && !pinnedIds.Contains(t.Id))
             .ToList();
         db.Tracks.RemoveRange(stale);
 
         rebuilt.AddRange(withheld);
         entity.Tracks = rebuilt;
+        // A partial fetch keeps the source's declared total so the badge
+        // still shows what is missing; a complete refresh counts the rows.
+        entity.TrackCount = partial
+            ? playlist.TrackCount is > 0 ? playlist.TrackCount.Value : rebuilt.Count
+            : rebuilt.Count;
 
         if (isNew) db.Playlists.Add(entity);
         await SqliteDatabase.RetryBusyAsync(async () =>
@@ -465,6 +511,242 @@ internal sealed class PlaylistSnapshots
     }
 
     /// <summary>
+    /// Adds one already-downloaded file to a playlist as a pinned local
+    /// row: the manual download page and the URL download use this so the
+    /// file appears in the playlist, its folder and the managed library.
+    /// Returns the existing row when the same MELODY_ID is already there.
+    /// </summary>
+    public async Task<TrackEntity> AddDownloadedTrackAsync(
+        string playlistId, Track metadata, string melodyId, string path,
+        string origin, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var playlist = await db.Playlists
+            .Include(p => p.Tracks)
+            .FirstOrDefaultAsync(p => p.Id == playlistId, ct)
+            ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
+
+        var existing = playlist.Tracks.FirstOrDefault(track =>
+            string.Equals(track.MelodyId, melodyId, StringComparison.Ordinal));
+        if (existing is not null)
+        {
+            if (string.IsNullOrWhiteSpace(existing.CurrentPath) && File.Exists(path))
+            {
+                existing.CurrentPath = path;
+                existing.DownloadStatus = "downloaded";
+                existing.LastSeenAt = DateTime.UtcNow;
+                await db.SaveChangesAsync(ct);
+                _changes.Bump();
+            }
+            return existing;
+        }
+
+        var duration = metadata.Duration;
+        var row = new TrackEntity
+        {
+            MelodyId = melodyId,
+            Title = metadata.Title,
+            Artist = metadata.Artist,
+            Album = metadata.Album,
+            AlbumArtist = metadata.AlbumArtist,
+            CoverUrl = metadata.CoverUrl,
+            Isrc = metadata.Isrc,
+            RecordingMbid = metadata.RecordingMbid,
+            DurationMs = (long?)duration?.TotalMilliseconds,
+            MediaType = metadata.MediaType.ToString(),
+            Position = playlist.Tracks.Count == 0
+                ? 0
+                : playlist.Tracks.Max(track => track.Position ?? 0) + 1,
+            DownloadStatus = "downloaded",
+            CurrentPath = path,
+            SourceUrl = metadata.CurrentTrackLocation?.Path,
+            Platform = metadata.SourcePlatform.ToString(),
+            PlaylistEntityId = playlist.Id,
+            IsHardLink = false,
+            Origin = origin,
+            PinnedLocal = true,
+            AddedAt = DateTime.UtcNow,
+            LastSeenAt = DateTime.UtcNow,
+            IsLiked = metadata.IsLiked,
+        };
+        row.Bitrate = Audio.BitrateProbe.MeasureKbps(path);
+        AudioProbe.Fill(row, path);
+        playlist.Tracks.Add(row);
+        playlist.TrackCount = playlist.Tracks.Count;
+        db.Tracks.Add(row);
+        await db.SaveChangesAsync(ct);
+
+        // A file that already existed may predate the identifiers the
+        // caller supplied. Write the missing ones so the media server and
+        // later requests can match it.
+        if (!string.IsNullOrWhiteSpace(metadata.Isrc) || !string.IsNullOrWhiteSpace(metadata.RecordingMbid))
+        {
+            Tagging.TaglibHelper.WriteExternalIds(path, metadata.Isrc, metadata.RecordingMbid);
+        }
+
+        if (_linker is not null)
+        {
+            try
+            {
+                await _linker.ArchiveDownloadedTrackAsync(row, db, ct);
+                await db.SaveChangesAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Archive copies for the manual download '{Title}' failed", row.Title);
+            }
+        }
+
+        _changes.Bump();
+        return row;
+    }
+
+    /// <summary>
+    /// Adds a row that already has a local source file, then links that
+    /// file into the playlist's own folder when the quality fits. Used by
+    /// the v1 track request when the song already exists in the library.
+    /// </summary>
+    public async Task<TrackEntity> ImportExistingFileAsync(
+        string playlistId, Track metadata, string melodyId, string sourcePath,
+        DownloadQuality requested, string origin, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var playlist = await db.Playlists
+            .Include(p => p.Tracks)
+            .FirstOrDefaultAsync(p => p.Id == playlistId, ct)
+            ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
+
+        var existing = playlist.Tracks.FirstOrDefault(track =>
+            string.Equals(track.MelodyId, melodyId, StringComparison.Ordinal));
+        if (existing is not null && ExistingFileSatisfies(existing, requested))
+            return existing;
+
+        var format = Path.GetExtension(sourcePath).TrimStart('.').ToLowerInvariant();
+        var bitrate = Audio.BitrateProbe.MeasureKbps(sourcePath);
+        var row = existing;
+        var pinRow = row is null || row.PinnedLocal || TrackOrigins.IsPinned(row.Origin);
+        if (row is null)
+        {
+            row = new TrackEntity
+            {
+                MelodyId = melodyId,
+                Title = metadata.Title,
+                Artist = metadata.Artist,
+                Album = metadata.Album,
+                AlbumArtist = metadata.AlbumArtist,
+                CoverUrl = metadata.CoverUrl,
+                Isrc = metadata.Isrc,
+                RecordingMbid = metadata.RecordingMbid,
+                DurationMs = (long?)metadata.Duration?.TotalMilliseconds,
+                MediaType = format,
+                Position = playlist.Tracks.Count == 0
+                    ? 0
+                    : playlist.Tracks.Max(track => track.Position ?? 0) + 1,
+                DownloadStatus = "pending",
+                CurrentPath = sourcePath,
+                Bitrate = bitrate,
+                Platform = metadata.SourcePlatform.ToString(),
+                PlaylistEntityId = playlist.Id,
+                IsHardLink = false,
+                Origin = origin,
+                PinnedLocal = true,
+                AddedAt = DateTime.UtcNow,
+                LastSeenAt = DateTime.UtcNow,
+                IsLiked = metadata.IsLiked,
+            };
+            playlist.Tracks.Add(row);
+            playlist.TrackCount = playlist.Tracks.Count;
+            db.Tracks.Add(row);
+        }
+        else
+        {
+            // A failed or pending target row must not hide the file that
+            // was just found elsewhere. Reuse the row and let the linker
+            // replace its missing or low-quality path.
+            row.Title = metadata.Title ?? row.Title;
+            row.Artist = metadata.Artist ?? row.Artist;
+            row.Album = metadata.Album ?? row.Album;
+            row.AlbumArtist = metadata.AlbumArtist ?? row.AlbumArtist;
+            row.CoverUrl = metadata.CoverUrl ?? row.CoverUrl;
+            row.Isrc = metadata.Isrc ?? row.Isrc;
+            row.RecordingMbid = metadata.RecordingMbid ?? row.RecordingMbid;
+            row.DurationMs = (long?)metadata.Duration?.TotalMilliseconds ?? row.DurationMs;
+            row.MediaType = format;
+            row.Bitrate = bitrate;
+            row.CurrentPath = sourcePath;
+            row.DownloadStatus = "pending";
+            row.DownloadError = null;
+            row.Warning = null;
+            row.ReviewKind = null;
+            row.ReviewText = null;
+            row.IsHardLink = false;
+            if (pinRow)
+            {
+                row.PinnedLocal = true;
+                row.Origin ??= origin;
+            }
+            row.AddedAt ??= DateTime.UtcNow;
+            row.LastSeenAt = DateTime.UtcNow;
+            row.IsLiked |= metadata.IsLiked;
+        }
+        AudioProbe.Fill(row, sourcePath);
+        await db.SaveChangesAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(metadata.Isrc) || !string.IsNullOrWhiteSpace(metadata.RecordingMbid))
+        {
+            Tagging.TaglibHelper.WriteExternalIds(sourcePath, metadata.Isrc, metadata.RecordingMbid);
+        }
+
+        if (_linker is not null)
+        {
+            var candidate = new DedupMatch(
+                sourcePath, format, bitrate, null,
+                DedupQuality.Matches(format, bitrate, requested));
+            if (candidate.QualityMatches)
+            {
+                var outcome = await _linker.TryLinkAsync(
+                    row, db, requested, pauseOnQualityMismatch: false, ct,
+                    candidate: candidate);
+                if (outcome == TrackLinkOutcome.Linked)
+                {
+                    await db.SaveChangesAsync(ct);
+                    _changes.Bump();
+                    return row;
+                }
+            }
+        }
+
+        // The target playlist still gets the row when a hard link is
+        // impossible; it points at the existing file instead of a copy.
+        row.CurrentPath = sourcePath;
+        row.DownloadStatus = "downloaded";
+        row.IsHardLink = false;
+        row.MediaType = format;
+        row.Bitrate = bitrate;
+        AudioProbe.Fill(row, sourcePath);
+        await db.SaveChangesAsync(ct);
+
+        _changes.Bump();
+        return row;
+    }
+
+    /// <summary>True when a target row already holds a usable file in the
+    /// requested quality, so an existing-file import can stop there.</summary>
+    private static bool ExistingFileSatisfies(TrackEntity row, DownloadQuality requested)
+    {
+        if (row.DownloadStatus != "downloaded" || row.ReviewKind != null
+            || string.IsNullOrWhiteSpace(row.CurrentPath) || !File.Exists(row.CurrentPath))
+        {
+            return false;
+        }
+        var format = row.MediaType;
+        if (string.IsNullOrWhiteSpace(format))
+            format = Path.GetExtension(row.CurrentPath).TrimStart('.').ToLowerInvariant();
+        return DedupQuality.Matches(format, row.Bitrate, requested);
+    }
+
+    /// <summary>
     /// Copies the source-owned columns of a fresh mapping onto the row that
     /// already exists. Local columns (download state, file paths, measured
     /// audio facts, review flags) are left alone. Source fields that can
@@ -480,6 +762,7 @@ internal sealed class PlaylistSnapshots
         row.DurationMs = source.DurationMs;
         row.SourceUrl = source.SourceUrl;
         row.Platform = source.Platform;
+        row.Origin ??= TrackOrigins.Source;
         row.Position = source.Position;
         row.IsLiked = source.IsLiked;
         row.PlaylistSnapshotId = null;
@@ -578,8 +861,7 @@ internal sealed class PlaylistSnapshots
     }
 
     /// <summary>The account a liked-songs source belongs to, or null.</summary>
-    private IAccountSourceProvider? ResolveLikedAccount(string sourceUrl)
-    {
+    private IAccountSourceProvider? ResolveLikedAccount(string sourceUrl)    {
         var source = sourceUrl.Trim();
         if (source.Equals(SpotifyAccountProvider.LikedSourceUrl, StringComparison.OrdinalIgnoreCase))
             return _accountProviders.FirstOrDefault(a => string.Equals(

@@ -50,6 +50,29 @@ public static class MelodyIds
         => $"mbh:{Hash(artist, title, duration)}";
 
     /// <summary>
+    /// Deterministic id for a track an external tool requested: the
+    /// recording MBID when it has one, otherwise the ISRC, otherwise the
+    /// same artist/title/duration hash every other id-less row uses.
+    /// </summary>
+    public static string ForExternal(
+        string? recordingMbid, string? isrc, string? artist, string? title, TimeSpan? duration)
+    {
+        if (!string.IsNullOrWhiteSpace(recordingMbid))
+            return $"mbid:{recordingMbid.Trim().ToLowerInvariant()}";
+        if (!string.IsNullOrWhiteSpace(isrc))
+            return $"isrc:{NormalizeIsrc(isrc)}";
+        return ForUnknown(artist, title, duration);
+    }
+
+    /// <summary>ISRC comparison form: letters and digits only, upper case.</summary>
+    public static string NormalizeIsrc(string? isrc)
+    {
+        if (string.IsNullOrWhiteSpace(isrc)) return string.Empty;
+        var chars = isrc.Where(char.IsAsciiLetterOrDigit).Select(char.ToUpperInvariant).ToArray();
+        return new string(chars);
+    }
+
+    /// <summary>
     /// Short lowercase prefix per platform. Known names get their fixed
     /// short form; anything else passes through lowercased so future
     /// platforms stay deterministic without touching this file.

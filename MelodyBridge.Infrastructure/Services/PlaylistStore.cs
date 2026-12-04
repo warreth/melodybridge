@@ -92,7 +92,8 @@ public partial class PlaylistStore
         ITrackClaimRegistry? claims = null,
         DownloadThrottle? throttle = null,
         ArchiveCopyService? archiveCopies = null,
-        LibraryFileRepair? repair = null)
+        LibraryFileRepair? repair = null,
+        DownloadsLibraryService? downloadsLibrary = null)
     {
         _dbFactory = dbFactory;
         _providers = providers.ToArray();
@@ -130,7 +131,7 @@ public partial class PlaylistStore
         _pipeline = new DownloadPipeline(
             dbFactory, downloadManager, _settings, _linker,
             isrcResolver, coverArt, lyrics, logger, () => Verification(), _changes, _claims,
-            throttle: throttle, archiveCopies: archiveCopies);
+            throttle: throttle, archiveCopies: archiveCopies, downloadsLibrary: downloadsLibrary);
     }
 
     public Task<(int downloaded, int failed)> DownloadMissingAsync(
@@ -140,6 +141,39 @@ public partial class PlaylistStore
     public virtual Task<string> DownloadTrackAsync(
         int trackId, CancellationToken ct = default, bool avoidLastProvider = false)
         => _pipeline.DownloadTrackAsync(trackId, ct, avoidLastProvider);
+
+    /// <summary>One track with an explicit quality request, used by the
+    /// external API when its Format field overrides the playlist default.</summary>
+    public Task<string> DownloadTrackAsync(
+        int trackId, DownloadQuality quality, CancellationToken ct = default)
+        => _pipeline.DownloadTrackAsync(trackId, ct, avoidLastProvider: false, qualityOverride: quality);
+
+    /// <summary>One track with an explicit quality and strictness. The v1
+    /// API uses it when the caller names a format, so the format is a
+    /// promise rather than a suggestion the playlist can soften.</summary>
+    public Task<string> DownloadTrackAsync(
+        int trackId, DownloadQuality quality, bool strict, CancellationToken ct = default)
+        => _pipeline.DownloadTrackAsync(
+            trackId, ct, avoidLastProvider: false, qualityOverride: quality,
+            strictOverride: strict);
+
+    /// <summary>
+    /// Adds a finished manual download to a playlist as a pinned local
+    /// row, including its archive copies and managed library link.
+    /// </summary>
+    public Task<TrackEntity> AddManualDownloadAsync(
+        string playlistId, Track metadata, string melodyId, string path,
+        string origin = TrackOrigins.Local, CancellationToken ct = default)
+        => _snapshots.AddDownloadedTrackAsync(
+            playlistId, metadata, melodyId, path, origin, ct);
+
+    /// <summary>Links an existing library file into a playlist, for the v1
+    /// request that already finds the song locally.</summary>
+    public Task<TrackEntity> ImportExistingFileAsync(
+        string playlistId, Track metadata, string melodyId, string sourcePath,
+        DownloadQuality requested, string origin, CancellationToken ct = default)
+        => _snapshots.ImportExistingFileAsync(
+            playlistId, metadata, melodyId, sourcePath, requested, origin, ct);
 
     /// <summary>Candidates every enabled plugin offers for one track; the optional callback streams hits.</summary>
     public Task<IReadOnlyList<DownloadCandidate>> SearchCandidatesAsync(
@@ -241,6 +275,17 @@ public partial class PlaylistStore
 
     public Task UpdateSettingsAsync(string playlistId, string? name, bool autoSync, int? intervalMinutes, string? targetDirectory, PlaylistSyncMode? syncMode, string? preferredFormat = null, CancellationToken ct = default)
         => _queries.UpdateSettingsAsync(playlistId, name, autoSync, intervalMinutes, targetDirectory, syncMode, preferredFormat, ct);
+
+    /// <summary>Writes the Downloads-only cleanup and connection policy.</summary>
+    public Task UpdateDownloadsSettingsAsync(
+        string playlistId, int? retentionDays, long? maxBytes,
+        string? managedConnectionId, bool? twoWaySync, CancellationToken ct = default)
+        => _queries.UpdateDownloadsSettingsAsync(
+            playlistId, retentionDays, maxBytes, managedConnectionId, twoWaySync, ct);
+
+    /// <summary>Turns the 2-way sync poller on or off for one playlist.</summary>
+    public Task SetTwoWaySyncAsync(string playlistId, bool enabled, CancellationToken ct = default)
+        => _queries.SetTwoWaySyncAsync(playlistId, enabled, ct);
 
     public virtual Task UpdateScheduleAsync(
         string playlistId, string? name, ScanSchedule schedule,

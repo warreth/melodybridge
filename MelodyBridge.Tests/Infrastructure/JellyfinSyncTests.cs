@@ -34,6 +34,47 @@ public class JellyfinSyncTests
     }
 
     [Test]
+    public async Task InvalidateLibraryCache_ForcesAFreshWalk()
+    {
+        var calls = 0;
+        var mock = new Mock<HttpMessageHandler>(MockBehavior.Loose);
+        mock.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(() =>
+            {
+                calls++;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"Items":[],"TotalRecordCount":0}
+                        """),
+                };
+            });
+        var sync = new JellyfinSync(
+            new HttpClient(mock.Object),
+            new Microsoft.Extensions.Logging.Abstractions.NullLogger<JellyfinSync>(),
+            _settings);
+        var method = typeof(JellyfinSync).GetMethod(
+            "LoadLibraryIndexAsync",
+            System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Instance)!;
+
+        Task Load() => (Task)method.Invoke(
+            sync, new object[] { "http://jellyfin:8096", "test-key", CancellationToken.None })!;
+
+        await Load();
+        var afterFirst = calls;
+        await Load();
+        Assert.That(calls, Is.EqualTo(afterFirst), "the second walk is a cache hit");
+        sync.InvalidateLibraryCache();
+        await Load();
+        Assert.That(calls, Is.EqualTo(afterFirst + 1), "invalidation forces a fresh walk");
+    }
+
+    [Test]
     public async Task SyncPlaylistAsync_NullPlaylist_Throws()
     {
         var client = new HttpClient(CreateMockHandler(HttpStatusCode.OK).Object);

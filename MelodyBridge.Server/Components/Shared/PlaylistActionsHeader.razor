@@ -53,7 +53,10 @@
             <button class="btn-modern primary" @onclick="OnStart">Download missing</button>
         }
         <button class="btn-modern secondary" @onclick="OnExport" disabled="@Busy">Export CSV</button>
-        <button class="btn-modern ghost" @onclick="OnDelete" disabled="@Busy">Remove playlist</button>
+        @if (ShowDelete)
+        {
+            <button class="btn-modern ghost" @onclick="OnDelete" disabled="@Busy">Remove playlist</button>
+        }
     </div>
 </section>
 
@@ -89,4 +92,6 @@
     [Parameter] public EventCallback OnCancel { get; set; }
     [Parameter] public EventCallback OnExport { get; set; }
     [Parameter] public EventCallback OnDelete { get; set; }
+    /// <summary>False for the built-in Downloads playlist, which cannot be removed.</summary>
+    [Parameter] public bool ShowDelete { get; set; } = true;
 }

@@ -43,6 +43,9 @@ public static class TestServices
         services.AddSingleton(new MelodyBridge.Server.Services.InstallState(DatabaseExistedAtStartup: true));
         services.AddSingleton<MelodyBridge.Server.Services.UiModeService>();
         services.AddSingleton(new MediaServerProfileStore(settingsStore));
+        services.AddSingleton(sp => new DownloadsPlaylistService(
+            dbFactory, sp.GetRequiredService<MediaServerProfileStore>(), settingsStore,
+            NullLogger<DownloadsPlaylistService>.Instance, changes));
         services.AddSingleton(new SyncRuleProfileStore(dbFactory));
         services.AddSingleton(new FolderBrowser(dbFactory));
         services.AddSingleton(new ArchiveProfileStore(dbFactory));

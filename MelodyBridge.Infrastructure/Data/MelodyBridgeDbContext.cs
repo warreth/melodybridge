@@ -20,6 +20,8 @@ public class MelodyBridgeDbContext : DbContext
     public DbSet<DownloaderSettingEntity> DownloaderSettings { get; set; }
     public DbSet<ArchiveProfileEntity> ArchiveProfiles { get; set; }
     public DbSet<TrackArchiveCopyEntity> TrackArchiveCopies { get; set; }
+    public DbSet<ApiJobEntity> ApiJobs { get; set; }
+    public DbSet<SyncTombstoneEntity> SyncTombstones { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -157,6 +159,39 @@ public class MelodyBridgeDbContext : DbContext
             e.Property(d => d.ProviderId).HasMaxLength(64);
             e.Property(d => d.SettingsJson).HasMaxLength(4096);
         });
+
+        // The external API's request log: a job outlives the HTTP call, so
+        // a caller can poll its state after a restart.
+        modelBuilder.Entity<ApiJobEntity>(e =>
+        {
+            e.HasKey(j => j.Id);
+            e.Property(j => j.Id).HasMaxLength(64);
+            e.Property(j => j.Status).HasMaxLength(32);
+            e.Property(j => j.Path).HasMaxLength(2048);
+            e.Property(j => j.MelodyId).HasMaxLength(64);
+            e.Property(j => j.Format).HasMaxLength(32);
+            e.Property(j => j.Error).HasMaxLength(2048);
+            e.Property(j => j.Artist).HasMaxLength(512);
+            e.Property(j => j.Title).HasMaxLength(512);
+            e.Property(j => j.Isrc).HasMaxLength(32);
+            e.Property(j => j.RecordingMbid).HasMaxLength(64);
+            e.Property(j => j.TargetPlaylistId).HasMaxLength(64);
+            e.Property(j => j.RequestJson).HasMaxLength(4096);
+            e.HasIndex(j => j.CreatedAt);
+            e.HasIndex(j => j.Status);
+        });
+
+        // A local unlikes or playlist removal must survive the next pull.
+        // One row per playlist and recording key is enough: the server item
+        // id is kept for a cheap match when the metadata changes.
+        modelBuilder.Entity<SyncTombstoneEntity>(e =>
+        {
+            e.HasKey(t => t.Id);
+            e.HasIndex(t => new { t.PlaylistEntityId, t.RecordingKey }).IsUnique();
+            e.Property(t => t.PlaylistEntityId).HasMaxLength(64);
+            e.Property(t => t.RecordingKey).HasMaxLength(128);
+            e.Property(t => t.ServerItemId).HasMaxLength(128);
+        });
     }
 }
 
@@ -265,6 +300,35 @@ public class TrackEntity
 
     /// <summary>True when this track is one of the user's liked songs.</summary>
     public bool IsLiked { get; set; }
+    /// <summary>
+    /// Recording-level MusicBrainz id when the source or an external
+    /// request supplied one. Written to the file tag as
+    /// MUSICBRAINZ_TRACKID.
+    /// </summary>
+    public string? RecordingMbid { get; set; }
+    /// <summary>
+    /// Where this row came from: Source, MediaServer, Local or Api. A row
+    /// whose origin is not Source is pinned and survives a Mirror refresh.
+    /// </summary>
+    public string? Origin { get; set; }
+    /// <summary>
+    /// True for a row the user added locally or the 2-way sync discovered
+    /// on a media server. The source snapshot may no longer list it, but a
+    /// Mirror refresh never deletes it.
+    /// </summary>
+    public bool PinnedLocal { get; set; }
+    /// <summary>
+    /// One automatic quality upgrade is allowed for a pinned media-server
+    /// row. Set before the attempt, so a failed upgrade becomes a normal
+    /// failed row in Needs attention instead of retrying on every poll.
+    /// </summary>
+    public bool AutoUpgradeAttempted { get; set; }
+    /// <summary>
+    /// When the row entered the playlist. Cleanup uses it for retention;
+    /// source rows fill it on creation, pinned rows when the poller adds
+    /// them.
+    /// </summary>
+    public DateTime? AddedAt { get; set; }
     public DateTime? LastSeenAt { get; set; }
     public int? PlaylistSnapshotId { get; set; }
     /// <summary>Owning playlist of this snapshot track (the nav collection's FK).</summary>
@@ -368,6 +432,21 @@ public class PlaylistEntity
     /// or downloads.
     /// </summary>
     public bool IsPinned { get; set; }
+    /// <summary>True for the built-in Downloads playlist: cannot be deleted
+    /// or renamed, and its page carries the cleanup settings.</summary>
+    public bool IsSystemDownloads { get; set; }
+    /// <summary>Days a Downloads track may stay before cleanup; null uses the
+    /// app default, zero disables the day rule.</summary>
+    public int? DownloadsRetentionDays { get; set; }
+    /// <summary>Size cap for Downloads in bytes; null uses the app default,
+    /// zero disables the size rule.</summary>
+    public long? DownloadsMaxSizeBytes { get; set; }
+    /// <summary>Media connection profile whose managed Jellyfin library gets
+    /// the hard link for a finished Downloads track. Null means none.</summary>
+    public string? DownloadsManagedConnectionId { get; set; }
+    /// <summary>Opt out of the 2-way sync poller for this playlist. On by
+    /// default; a global switch also exists.</summary>
+    public bool TwoWaySyncEnabled { get; set; } = true;
     public List<TrackEntity> Tracks { get; set; } = new();
 
     /// <summary>
@@ -567,4 +646,45 @@ public class DownloaderSettingEntity
     public int Priority { get; set; }
     public bool IsEnabled { get; set; } = true;
     public string? SettingsJson { get; set; }
+}
+
+/// <summary>
+/// One external API track request, persisted so a caller can poll it and a
+/// restart can mark an interrupted job instead of leaving it running.
+/// </summary>
+public class ApiJobEntity
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    /// <summary>queued, downloading, completed or failed.</summary>
+    public string Status { get; set; } = "queued";
+    public bool AlreadyExists { get; set; }
+    public string? Path { get; set; }
+    public string? MelodyId { get; set; }
+    public string? Format { get; set; }
+    public int? Bitrate { get; set; }
+    public string? Error { get; set; }
+    public string? TargetPlaylistId { get; set; }
+    public string? Artist { get; set; }
+    public string? Title { get; set; }
+    public string? Isrc { get; set; }
+    public string? RecordingMbid { get; set; }
+    public int? DurationSeconds { get; set; }
+    /// <summary>The original request body, for support and repeats.</summary>
+    public string? RequestJson { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? CompletedAt { get; set; }
+}
+
+/// <summary>
+/// A local unlike or playlist removal. The next complete server read uses it
+/// to keep the item from being added back; a fresh server item clears it.
+/// </summary>
+public class SyncTombstoneEntity
+{
+    public int Id { get; set; }
+    public string PlaylistEntityId { get; set; } = string.Empty;
+    public string RecordingKey { get; set; } = string.Empty;
+    public string? ServerItemId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

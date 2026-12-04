@@ -195,7 +195,7 @@ else if (playlistsView == "rows")
                             @playlist.Name
                         </strong>
                         <small>
-                            @(playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
+                            @(playlist.IsSystemDownloads ? "Built-in" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
                             · @playlist.TrackCount track@(playlist.TrackCount == 1 ? "" : "s")
                             @if (!string.IsNullOrEmpty(playlist.Owner))
                             {
@@ -314,7 +314,7 @@ else
                                 <Icon Name="pin" Size="12" Class="pin-mark" />
                                 <span class="visually-hidden">Pinned: </span>
                             }
-                            @(playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
+                            @(playlist.IsSystemDownloads ? "Built-in" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
                         </span>
                         <h2>
                             <a href="@(selectionMode ? null : $"/playlists/{playlist.Id}")"
@@ -1344,7 +1344,7 @@ else
         if (busy) return;
         if (e.Value is true)
         {
-            foreach (var playlist in visiblePlaylists)
+            foreach (var playlist in visiblePlaylists.Where(p => !p.IsSystemDownloads))
                 selectedPlaylistIds.Add(playlist.Id);
         }
         else
@@ -1360,8 +1360,8 @@ else
             <Icon Name="pin" Size="14" /> @(playlist.IsPinned ? "Unpin" : "Pin to top")
         </button>
         <div class="card-menu-sep"></div>
-        <button title="@(playlist.IsManualImport ? "Imported playlists update by re-uploading their file" : "Fetch the latest track list from the source")"
-                disabled="@(busy || playlist.IsManualImport)"
+        <button title="@(playlist.IsSystemDownloads ? "The built-in Downloads playlist has no source to refresh" : playlist.IsManualImport ? "Imported playlists update by re-uploading their file" : "Fetch the latest track list from the source")"
+                disabled="@(busy || playlist.IsManualImport || playlist.IsSystemDownloads)"
                 @onclick="() => RefreshPlaylist(playlist)">
             <Icon Name="refresh" Size="14" /> Refresh
         </button>
@@ -1374,10 +1374,19 @@ else
             <Icon Name="file-down" Size="14" /> Export CSV
         </button>
         <div class="card-menu-sep"></div>
-        <button class="danger" title="Remove this playlist"
-                disabled="@busy" @onclick="() => AskDelete(playlist)">
-            <Icon Name="trash" Size="14" /> Remove
-        </button>
+        @if (!playlist.IsSystemDownloads)
+        {
+            <button class="danger" title="Remove this playlist"
+                    disabled="@busy" @onclick="() => AskDelete(playlist)">
+                <Icon Name="trash" Size="14" /> Remove
+            </button>
+        }
+        else
+        {
+            <button disabled="disabled" title="The built-in Downloads playlist cannot be removed">
+                <Icon Name="download" Size="14" /> Built in
+            </button>
+        }
     </text>;
 
     private async Task TogglePin(PlaylistEntity playlist)
@@ -1402,7 +1411,7 @@ else
 
     private async Task RefreshPlaylist(PlaylistEntity playlist)
     {
-        if (busy || playlist.IsManualImport) return;
+        if (busy || playlist.IsManualImport || playlist.IsSystemDownloads) return;
         if (Coordinator.IsActive(playlist.Id))
         {
             Notifications.Warn($"'{playlist.Name}' is downloading; refresh it after the run finishes.");
@@ -1490,7 +1499,7 @@ else
         {
             foreach (var playlist in selected)
             {
-                if (playlist.IsManualImport)
+                if (playlist.IsManualImport || playlist.IsSystemDownloads)
                 {
                     skipped++;
                     continue;
@@ -1519,7 +1528,7 @@ else
             StateHasChanged();
         }
         var summary = $"Refreshed {refreshed} playlist{(refreshed == 1 ? "" : "s")}";
-        if (skipped > 0) summary += $"; {skipped} import{(skipped == 1 ? "" : "s")} skipped";
+        if (skipped > 0) summary += $"; {skipped} skipped";
         if (downloading > 0) summary += $"; {downloading} downloading skipped";
         if (failed > 0) summary += $"; {failed} failed";
         if (failed > 0)
@@ -1619,9 +1628,10 @@ else
     {
         if (selectedPlaylistIds.Count == 0) return;
         bulkDeleteIds = playlists
-            .Where(p => selectedPlaylistIds.Contains(p.Id))
+            .Where(p => selectedPlaylistIds.Contains(p.Id) && !p.IsSystemDownloads)
             .Select(p => p.Id)
             .ToList();
+        if (bulkDeleteIds.Count == 0) bulkDeleteIds = null;
     }
 
     private void CancelBulkDelete()
@@ -1636,9 +1646,10 @@ else
         busy = true;
         try
         {
+            var removed = 0;
             foreach (var id in ids)
-                await Store.DeleteAsync(id, deleteFiles: false);
-            Notifications.Success($"Removed {ids.Count} playlist{(ids.Count == 1 ? "" : "s")}. The music files stay on disk.");
+                if (await Store.DeleteAsync(id, deleteFiles: false)) removed++;
+            Notifications.Success($"Removed {removed} playlist{(removed == 1 ? "" : "s")}. The music files stay on disk.");
             bulkDeleteIds = null;
             ExitSelection();
             await Load(showSkeleton: false);

@@ -142,14 +142,19 @@ public sealed class TrackLinker
     }
 
     /// <summary>Every configured archive root: the app-wide archive path
-    /// plus each playlist's own archive folder.</summary>
-    private async Task<List<string>> ArchiveRootsAsync(MelodyBridgeDbContext db, CancellationToken ct)
+    /// plus each playlist's own archive folder. Public so the API and
+    /// 2-way finders can apply the same rule as the download claim.</summary>
+    public static async Task<List<string>> ArchiveRootsAsync(
+        MelodyBridgeDbContext db, CancellationToken ct)
     {
         var roots = await db.Playlists.AsNoTracking()
             .Where(p => p.ArchiveDirectory != null && p.ArchiveDirectory != "")
             .Select(p => p.ArchiveDirectory!)
             .ToListAsync(ct);
-        var global = await _settings.GetAsync("archive_path", "", ct);
+        var global = await db.DownloaderSettings.AsNoTracking()
+            .Where(setting => setting.Key == "archive_path")
+            .Select(setting => setting.Value)
+            .FirstOrDefaultAsync(ct);
         if (!string.IsNullOrWhiteSpace(global)) roots.Add(global);
         roots.AddRange(await db.ArchiveProfiles.AsNoTracking()
             .Where(profile => profile.RootPath != "")
@@ -157,6 +162,11 @@ public sealed class TrackLinker
             .ToListAsync(ct));
         return roots;
     }
+
+    /// <summary>True when a primary path really sits in an archive folder.</summary>
+    public static bool IsArchivePath(string? path, IReadOnlyList<string> archiveRoots)
+        => !string.IsNullOrWhiteSpace(path)
+           && PlaylistRules.PathIsUnder(path, archiveRoots);
 
     /// <summary>
     /// Links this row to an existing copy when the quality matches. The
@@ -829,6 +839,11 @@ public sealed class TrackLinker
         }
         var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
         if (selection is null && playlist is { ArchiveEnabled: false })
+            return new ArchiveTarget(false, null, null);
+        // Downloads is temporary storage. Without an explicit archive
+        // selection it gets the managed Jellyfin link only, never the
+        // global archive path.
+        if (selection is null && playlist is { IsSystemDownloads: true })
             return new ArchiveTarget(false, null, null);
 
         var legacySelected = selection is null

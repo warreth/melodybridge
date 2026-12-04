@@ -21,6 +21,11 @@ public sealed class MediaServerProfile
     /// profiles deserialize without it; no migration needed.</summary>
     public string? Username { get; set; }
 
+    /// <summary>Jellyfin user id this connection reads favorites for. Empty
+    /// falls back to the global jellyfin_user setting. Old profiles
+    /// deserialize without it.</summary>
+    public string? UserId { get; set; }
+
     /// <summary>Optional folder MelodyBridge keeps in Artist/Album/Track
     /// order for Jellyfin. The path is the app container's view.</summary>
     public string? JellyfinLibraryPath { get; set; }
@@ -47,6 +52,7 @@ public sealed class MediaServerProfile
         ApiKey = ApiKey,
         Kind = Kind,
         Username = Username,
+        UserId = UserId,
         JellyfinLibraryPath = JellyfinLibraryPath,
         JellyfinLibraryPathInServer = JellyfinLibraryPathInServer,
         JellyfinLibraryAllowCopies = JellyfinLibraryAllowCopies,

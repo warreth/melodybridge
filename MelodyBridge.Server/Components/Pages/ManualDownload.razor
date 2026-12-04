@@ -1,8 +1,14 @@
 @page "/download"
 @using MelodyBridge.Application.Services
+@using MelodyBridge.Infrastructure.Data
+@using MelodyBridge.Infrastructure.Services
+@using MelodyBridge.Server.Services
 @inject ManualDownloadService Manual
+@inject PlaylistStore PlaylistStore
+@inject DownloadsPlaylistService Downloads
 @inject SettingsStore Settings
 @inject NotificationService Notifications
+@inject UiModeService Mode
 @inject IJSRuntime JS
 
 <PageTitle>Download a song - MelodyBridge</PageTitle>
@@ -28,18 +34,44 @@
 <section class="panel-card manual-options">
     <div class="manual-options-grid">
         <label class="manual-field">
-            <span class="eyebrow">Save to</span>
-            <span class="path-field">
-                <input class="search-input" @bind="targetDirectory" placeholder="/music" />
-                <FolderBrowseButton Value="@targetDirectory" ValueChanged="@(v => targetDirectory = v)" Label="the download folder" />
-            </span>
+            <span class="eyebrow">Playlist</span>
+            <select class="search-input" value="@selectedPlaylistId" @onchange="OnPlaylistChanged">
+                @foreach (var option in playlists)
+                {
+                    <option value="@option.Id">
+                        @option.Name@(option.IsSystemDownloads ? " (temporary)" : "")
+                    </option>
+                }
+            </select>
             <small class="text-muted">
-                An absolute folder. Files are named Artist - Title and keep
-                their source tags.
+                @if (SelectedPlaylist?.IsSystemDownloads == true)
+                {
+                    <span>Downloads is the temporary home for loose and external downloads. Like a song or add it to a playlist to keep it; cleanup only touches files no other playlist uses.</span>
+                }
+                else
+                {
+                    <span>The file is downloaded, tagged and added to this playlist. Its quality default comes from the playlist.</span>
+                }
             </small>
         </label>
         <QualityPicker @bind-Value="quality" />
     </div>
+    @if (Mode.IsAdvanced)
+    {
+        <div class="manual-advanced">
+            <label class="manual-field">
+                <span class="eyebrow">Custom folder (advanced)</span>
+                <span class="path-field">
+                    <input class="search-input" @bind="customDirectory" placeholder="Use the playlist folder" />
+                    <FolderBrowseButton Value="@customDirectory" ValueChanged="@(v => customDirectory = v)" Label="the download folder" />
+                </span>
+                <small class="text-muted">
+                    Leave empty to use the playlist's own folder. A custom folder keeps
+                    the playlist row, but the file keeps its own place on disk.
+                </small>
+            </label>
+        </div>
+    }
 </section>
 
 <div class="manual-grid">
@@ -135,7 +167,7 @@
             }
             @if (!saved.LibraryIdMissing)
             {
-                <span>The scanner adds the file to your library on its next run.</span>
+                <span>The file is in the chosen playlist and library now.</span>
             }
         </p>
         @if (saved.Warning is { Length: > 0 })
@@ -150,8 +182,12 @@
 <SourcePicker Request="pickerRequest" OnClose="ClosePicker" />
 
 @code {
-    private string targetDirectory = string.Empty;
-    private string quality = "auto";
+    private List<PlaylistEntity> playlists = new();
+    private string selectedPlaylistId = SystemPlaylists.DownloadsId;
+    private string quality = SystemPlaylists.DownloadsQuality;
+    private string musicPath = "/music";
+    private bool playlistFolders = true;
+    private string? customDirectory;
     private string query = string.Empty;
     private string linkUrl = string.Empty;
     private string linkArtist = string.Empty;
@@ -163,10 +199,52 @@
 
     private bool CanDownloadLink => !string.IsNullOrWhiteSpace(linkUrl) && !linkBusy;
 
+    private PlaylistEntity? SelectedPlaylist => playlists.FirstOrDefault(playlist =>
+        string.Equals(playlist.Id, selectedPlaylistId, StringComparison.Ordinal));
+
+    private string? TargetDirectory
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(customDirectory)) return customDirectory.Trim();
+            var playlist = SelectedPlaylist;
+            return playlist is null
+                ? null
+                : PlaylistStore.EffectivePlaylistFolder(
+                    playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+        }
+    }
+
     protected override async Task OnInitializedAsync()
     {
-        targetDirectory = await Settings.GetAsync("music_path", "/music");
-        quality = await Settings.GetAsync("default_quality", "auto");
+        await Downloads.EnsureAsync();
+        var settings = await Settings.GetManyAsync(new[] { "music_path", "playlist_folders" });
+        musicPath = settings.GetValueOrDefault("music_path", "/music");
+        playlistFolders = SettingsStore.ParseBool(settings.GetValueOrDefault("playlist_folders"), true);
+        playlists = (await PlaylistStore.GetAllAsync())
+            .OrderByDescending(playlist => playlist.IsSystemDownloads)
+            .ThenBy(playlist => playlist.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+        selectedPlaylistId = playlists.Any(playlist => playlist.IsSystemDownloads)
+            ? SystemPlaylists.DownloadsId
+            : playlists.FirstOrDefault()?.Id ?? SystemPlaylists.DownloadsId;
+        ApplyPlaylistQuality();
+    }
+
+    private void OnPlaylistChanged(ChangeEventArgs args)
+    {
+        selectedPlaylistId = args.Value?.ToString() ?? SystemPlaylists.DownloadsId;
+        ApplyPlaylistQuality();
+    }
+
+    private void ApplyPlaylistQuality()
+    {
+        var playlist = SelectedPlaylist;
+        quality = playlist is not null && PlaylistStore.IsValidFormat(playlist.PreferredFormat)
+            ? playlist.PreferredFormat
+            : (playlist?.IsSystemDownloads == true
+                ? SystemPlaylists.DownloadsQuality
+                : "auto");
     }
 
     /// <summary>
@@ -202,7 +280,7 @@
     {
         lastResult = null;
         var result = await Manual.DownloadCandidateAsync(
-            rawQuery, candidate, targetDirectory, wanted);
+            rawQuery, candidate, TargetDirectory, wanted, selectedPlaylistId);
         if (!result.Success)
             return SourcePickResult.Failed(result.Error ?? "The download did not complete.");
 
@@ -227,7 +305,7 @@
         try
         {
             var result = await Manual.DownloadUrlAsync(
-                linkUrl, linkArtist, linkTitle, targetDirectory);
+                linkUrl, linkArtist, linkTitle, TargetDirectory, selectedPlaylistId);
             if (!result.Success)
             {
                 linkError = result.Error ?? "The link could not be downloaded.";

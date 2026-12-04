@@ -1,0 +1,510 @@
+using System.Text.Json;
+using MelodyBridge.Core;
+using Microsoft.Extensions.Logging;
+
+namespace MelodyBridge.Infrastructure.MediaServers;
+
+/// <summary>
+/// Reads Jellyfin favorites and playlists for the 2-way sync, and asks
+/// Jellyfin to rescan a library after a managed hard link changes.
+/// Every list read reports whether it completed, so a failed page never
+/// makes the poller remove local rows.
+/// </summary>
+public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
+{
+    private const int PageSize = 100;
+
+    private readonly HttpClient _http;
+    private readonly ILogger<JellyfinLibraryReader> _logger;
+
+    public JellyfinLibraryReader(HttpClient http, ILogger<JellyfinLibraryReader> logger)
+    {
+        _http = http;
+        _logger = logger;
+    }
+
+    public string Kind => MediaServerKinds.Jellyfin;
+
+    /// <summary>Delay between scan-resolution polls. Tests shorten it.</summary>
+    public static TimeSpan WaitPollInterval { get; set; } = TimeSpan.FromSeconds(2);
+
+    public async Task<IReadOnlyList<MediaServerLibraryTrack>> GetFavoriteTracksAsync(
+        MediaServerConnection connection, CancellationToken ct = default)
+        => (await ReadFavoritesAsync(connection, ct)).Tracks;
+
+    public async Task<MediaServerLibraryRead> ReadFavoritesAsync(
+        MediaServerConnection connection, CancellationToken ct = default)
+    {
+        var user = await ResolveUserIdAsync(connection, ct);
+        if (user is null) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+        return await ReadItemsResultAsync(connection,
+            $"Users/{Uri.EscapeDataString(user)}/Items?Filters=IsFavorite&Recursive=true&IncludeItemTypes=Audio&Fields=Path,ProviderIds,Artist,Artists,Album,RunTimeTicks",
+            ct);
+    }
+
+    public async Task<IReadOnlyList<MediaServerLibraryTrack>> GetPlaylistTracksAsync(
+        MediaServerConnection connection, string playlistName, CancellationToken ct = default)
+        => (await ReadPlaylistAsync(connection, playlistName, ct)).Tracks;
+
+    public async Task<MediaServerLibraryRead> ReadPlaylistAsync(
+        MediaServerConnection connection, string playlistName, CancellationToken ct = default)
+    {
+        var user = await ResolveUserIdAsync(connection, ct);
+        if (user is null) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+
+        var playlists = await GetJsonAsync(connection,
+            $"Playlists?userId={Uri.EscapeDataString(user)}", ct);
+        if (playlists is not { } root) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+        if (!root.TryGetProperty("Items", out var items) || items.ValueKind != JsonValueKind.Array)
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+
+        string? playlistId = null;
+        foreach (var item in items.EnumerateArray())
+        {
+            var name = Text(item, "Name");
+            if (string.Equals(name?.Trim(), playlistName.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                playlistId = Text(item, "Id");
+                break;
+            }
+        }
+        if (playlistId is null)
+        {
+            // A job may never have run, so the playlist does not exist yet.
+            // That is not proof that every local row was removed.
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+        }
+
+        return await ReadItemsResultAsync(connection,
+            $"Playlists/{Uri.EscapeDataString(playlistId)}/Items?userId={Uri.EscapeDataString(user)}&Fields=Path,ProviderIds,Artist,Artists,Album,RunTimeTicks",
+            ct);
+    }
+
+    public async Task<bool> WaitForPathAsync(
+        MediaServerConnection connection, string path, TimeSpan timeout,
+        CancellationToken ct = default)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var json = await GetJsonAsync(connection,
+                $"Items/ByPath?path={Uri.EscapeDataString(path)}", ct);
+            if (json is { } item && Text(item, "Id") is { Length: > 0 })
+                return true;
+
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero) return false;
+            var delay = WaitPollInterval < remaining ? WaitPollInterval : remaining;
+            if (delay <= TimeSpan.Zero) return false;
+            await Task.Delay(delay, ct);
+        }
+    }
+
+    public async Task<bool> TriggerScanAsync(
+        MediaServerConnection connection, CancellationToken ct = default)
+    {
+        try
+        {
+            using var request = Request(connection, "Library/Refresh", HttpMethod.Post);
+            using var response = await _http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogInformation(
+                    "Jellyfin library scan was refused with HTTP {Status}", (int)response.StatusCode);
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation(ex, "Jellyfin library scan could not be requested");
+            return false;
+        }
+    }
+
+    private async Task<string?> ResolveUserIdAsync(
+        MediaServerConnection connection, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(connection.UserId)) return connection.UserId;
+        var users = await GetJsonAsync(connection, "Users", ct);
+        if (users is not { } root || root.ValueKind != JsonValueKind.Array) return null;
+        foreach (var user in root.EnumerateArray())
+        {
+            // Jellyfin can list a synthetic system account. Favorites are
+            // read for a real user, never for that one.
+            if (string.Equals(Text(user, "Name"), "system", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (user.TryGetProperty("Disabled", out var disabled)
+                && disabled.ValueKind == JsonValueKind.True)
+            {
+                continue;
+            }
+            if (Text(user, "Id") is { Length: > 0 } id) return id;
+        }
+        return null;
+    }
+
+    private async Task<MediaServerLibraryRead> ReadItemsResultAsync(
+        MediaServerConnection connection, string relative, CancellationToken ct)
+    {
+        var result = new List<MediaServerLibraryTrack>();
+        var start = 0;
+        while (true)
+        {
+            var page = await ReadItemsPageAsync(connection, relative, start, PageSize, ct);
+            if (page is not { } value)
+                return new MediaServerLibraryRead(result, false);
+            result.AddRange(value.Items);
+            start += value.Items.Count;
+            if (value.Total is { } total)
+            {
+                if (start >= total) break;
+                if (value.Items.Count == 0)
+                    return new MediaServerLibraryRead(result, false);
+                continue;
+            }
+            if (value.Items.Count < PageSize) break;
+        }
+        return new MediaServerLibraryRead(result, true);
+    }
+
+    private async Task<(List<MediaServerLibraryTrack> Items, int? Total)?> ReadItemsPageAsync(
+        MediaServerConnection connection, string relative, int start, int limit,
+        CancellationToken ct)
+    {
+        var separator = relative.Contains('?') ? '&' : '?';
+        var json = await GetJsonAsync(connection,
+            $"{relative}{separator}StartIndex={start}&Limit={limit}&EnableTotalRecordCount=true", ct);
+        if (json is not { } root) return null;
+        if (!root.TryGetProperty("Items", out var items) || items.ValueKind != JsonValueKind.Array)
+            return null;
+
+        var result = new List<MediaServerLibraryTrack>();
+        foreach (var item in items.EnumerateArray())
+        {
+            var id = Text(item, "Id");
+            if (id is null) continue;
+            var durationTicks = Number(item, "RunTimeTicks");
+            result.Add(new MediaServerLibraryTrack(
+                id,
+                Text(item, "Name"),
+                FirstArtist(item),
+                Text(item, "Album"),
+                durationTicks is > 0 ? TimeSpan.FromTicks((long)durationTicks.Value) : null,
+                Text(item, "Path"),
+                ProviderId(item, "Isrc", "ISRC"),
+                ProviderId(item, "MusicBrainzTrack", "MusicBrainzRecording"),
+                IsFavorite: true));
+        }
+        var total = Number(root, "TotalRecordCount");
+        return (result, total is > 0 ? (int)total.Value : null);
+    }
+
+    private async Task<JsonElement?> GetJsonAsync(
+        MediaServerConnection connection, string relative, CancellationToken ct)
+    {
+        try
+        {
+            using var request = Request(connection, relative, HttpMethod.Get);
+            using var response = await _http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogInformation(
+                    "Jellyfin read {Path} failed with HTTP {Status}", relative, (int)response.StatusCode);
+                return null;
+            }
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            return document.RootElement.Clone();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation(ex, "Jellyfin read {Path} failed", relative);
+            return null;
+        }
+    }
+
+    private static HttpRequestMessage Request(
+        MediaServerConnection connection, string relative, HttpMethod method)
+    {
+        var request = new HttpRequestMessage(method,
+            connection.BaseUrl.TrimEnd('/') + "/" + relative.TrimStart('/'));
+        if (!string.IsNullOrWhiteSpace(connection.ApiKey))
+        {
+            request.Headers.TryAddWithoutValidation(
+                "Authorization", $"MediaBrowser Token=\"{connection.ApiKey}\"");
+        }
+        return request;
+    }
+
+    private static string? Text(JsonElement element, string name)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
+                && property.Value.ValueKind == JsonValueKind.String)
+            {
+                return property.Value.GetString();
+            }
+        }
+        return null;
+    }
+
+    private static double? Number(JsonElement element, string name)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (property.Value.ValueKind == JsonValueKind.Number
+                && property.Value.TryGetDouble(out var value)) return value;
+            if (property.Value.ValueKind == JsonValueKind.String
+                && double.TryParse(property.Value.GetString(), out var parsed)) return parsed;
+        }
+        return null;
+    }
+
+    private static string? FirstArtist(JsonElement item)
+    {
+        foreach (var property in item.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, "Artists", StringComparison.OrdinalIgnoreCase)
+                || property.Value.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+            foreach (var artist in property.Value.EnumerateArray())
+                if (artist.ValueKind == JsonValueKind.String) return artist.GetString();
+        }
+        return Text(item, "Artist") ?? Text(item, "AlbumArtist");
+    }
+
+    private static string? ProviderId(JsonElement item, params string[] names)
+    {
+        foreach (var property in item.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, "ProviderIds", StringComparison.OrdinalIgnoreCase)
+                || property.Value.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+            foreach (var provider in property.Value.EnumerateObject())
+            {
+                if (names.Any(name => string.Equals(provider.Name, name, StringComparison.OrdinalIgnoreCase))
+                    && provider.Value.ValueKind == JsonValueKind.String)
+                {
+                    return provider.Value.GetString();
+                }
+            }
+        }
+        return null;
+    }
+}
+
+/// <summary>
+/// Reads starred songs and playlists from any Subsonic/OpenSubsonic server
+/// (Navidrome included) and asks it to start a library scan.
+/// </summary>
+public sealed class SubsonicLibraryReader : IMediaServerLibraryReader
+{
+    private const string ClientName = "melodybridge";
+    private const string ApiVersion = "1.16.1";
+
+    private readonly HttpClient _http;
+    private readonly ILogger<SubsonicLibraryReader> _logger;
+
+    public SubsonicLibraryReader(HttpClient http, ILogger<SubsonicLibraryReader> logger)
+    {
+        _http = http;
+        _logger = logger;
+    }
+
+    public string Kind => MediaServerKinds.Subsonic;
+
+    public async Task<IReadOnlyList<MediaServerLibraryTrack>> GetFavoriteTracksAsync(
+        MediaServerConnection connection, CancellationToken ct = default)
+        => (await ReadFavoritesAsync(connection, ct)).Tracks;
+
+    public async Task<MediaServerLibraryRead> ReadFavoritesAsync(
+        MediaServerConnection connection, CancellationToken ct = default)
+    {
+        var root = await GetJsonAsync(connection, "getStarred2", ct);
+        if (root is not { } value)
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+        if (!value.TryGetProperty("starred2", out var starred)
+            || !starred.TryGetProperty("song", out var songs)
+            || songs.ValueKind != JsonValueKind.Array)
+        {
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), true);
+        }
+        return new MediaServerLibraryRead(ReadSongs(songs, isFavorite: true), true);
+    }
+
+    public async Task<IReadOnlyList<MediaServerLibraryTrack>> GetPlaylistTracksAsync(
+        MediaServerConnection connection, string playlistName, CancellationToken ct = default)
+        => (await ReadPlaylistAsync(connection, playlistName, ct)).Tracks;
+
+    public async Task<MediaServerLibraryRead> ReadPlaylistAsync(
+        MediaServerConnection connection, string playlistName, CancellationToken ct = default)
+    {
+        var root = await GetJsonAsync(connection, "getPlaylists", ct);
+        if (root is not { } value)
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+        if (!value.TryGetProperty("playlists", out var playlists)
+            || !playlists.TryGetProperty("playlist", out var list)
+            || list.ValueKind != JsonValueKind.Array)
+        {
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+        }
+
+        string? id = null;
+        foreach (var playlist in list.EnumerateArray())
+        {
+            if (string.Equals(Text(playlist, "name")?.Trim(), playlistName.Trim(),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                id = Text(playlist, "id");
+                break;
+            }
+        }
+        if (id is null)
+        {
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+        }
+
+        var detail = await GetJsonAsync(connection,
+            "getPlaylist?id=" + Uri.EscapeDataString(id), ct);
+        if (detail is not { } detailValue)
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+        if (!detailValue.TryGetProperty("playlist", out var playlistDetail)
+            || !playlistDetail.TryGetProperty("entry", out var entries)
+            || entries.ValueKind != JsonValueKind.Array)
+        {
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), true);
+        }
+        return new MediaServerLibraryRead(ReadSongs(entries, isFavorite: false), true);
+    }
+
+    public Task<bool> WaitForPathAsync(
+        MediaServerConnection connection, string path, TimeSpan timeout,
+        CancellationToken ct = default)
+        => Task.FromResult(true);
+
+    public async Task<bool> TriggerScanAsync(
+        MediaServerConnection connection, CancellationToken ct = default)
+    {
+        try
+        {
+            var root = await GetJsonAsync(connection, "startScan", ct);
+            return root is not null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation(ex, "Subsonic library scan could not be requested");
+            return false;
+        }
+    }
+
+    private static List<MediaServerLibraryTrack> ReadSongs(JsonElement songs, bool isFavorite)
+    {
+        var result = new List<MediaServerLibraryTrack>();
+        foreach (var song in songs.EnumerateArray())
+        {
+            var id = Text(song, "id");
+            if (id is null) continue;
+            var seconds = Number(song, "duration");
+            result.Add(new MediaServerLibraryTrack(
+                id,
+                Text(song, "title"),
+                Text(song, "artist"),
+                Text(song, "album"),
+                seconds is > 0 ? TimeSpan.FromSeconds(seconds.Value) : null,
+                Text(song, "path"),
+                Text(song, "isrc"),
+                Text(song, "musicBrainzId"),
+                isFavorite));
+        }
+        return result;
+    }
+
+    private async Task<JsonElement?> GetJsonAsync(
+        MediaServerConnection connection, string endpoint, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(connection.UserId)) return null;
+        var url = AuthUrl(connection, endpoint);
+        try
+        {
+            using var response = await _http.GetAsync(url, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogInformation(
+                    "Subsonic read {Endpoint} failed with HTTP {Status}",
+                    endpoint, (int)response.StatusCode);
+                return null;
+            }
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            if (!document.RootElement.TryGetProperty("subsonic-response", out var root)) return null;
+            if (Text(root, "status") == "failed") return null;
+            return root.Clone();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation(ex, "Subsonic read {Endpoint} failed", endpoint);
+            return null;
+        }
+    }
+
+    private static string AuthUrl(MediaServerConnection connection, string endpoint)
+    {
+        var salt = Convert.ToHexString(
+            System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
+        var token = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(
+                System.Text.Encoding.UTF8.GetBytes(connection.ApiKey + salt)))
+            .ToLowerInvariant();
+        return $"{connection.BaseUrl.TrimEnd('/')}/rest/{endpoint}" +
+               (endpoint.Contains('?') ? "&" : "?") +
+               $"u={Uri.EscapeDataString(connection.UserId ?? "")}" +
+               $"&t={token}&s={salt}&v={ApiVersion}&c={ClientName}&f=json";
+    }
+
+    private static string? Text(JsonElement element, string name)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
+                && property.Value.ValueKind == JsonValueKind.String)
+            {
+                return property.Value.GetString();
+            }
+        }
+        return null;
+    }
+
+    private static double? Number(JsonElement element, string name)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (property.Value.ValueKind == JsonValueKind.Number
+                && property.Value.TryGetDouble(out var value)) return value;
+        }
+        return null;
+    }
+}
+
+/// <summary>Kind-based lookup over the registered readers, with aliases.</summary>
+public sealed class MediaServerLibraryReaderFactory : IMediaServerLibraryReaderFactory
+{
+    private readonly IReadOnlyList<IMediaServerLibraryReader> _readers;
+
+    public MediaServerLibraryReaderFactory(IEnumerable<IMediaServerLibraryReader> readers)
+        => _readers = readers.ToList();
+
+    public IMediaServerLibraryReader? For(string? kind)
+    {
+        var canonical = MediaServerKinds.Canonical(kind);
+        return _readers.FirstOrDefault(reader =>
+            string.Equals(reader.Kind, canonical, StringComparison.OrdinalIgnoreCase));
+    }
+}

@@ -16,6 +16,7 @@
 @inject MediaServerProfileStore ServerProfiles
 @inject ArchiveProfileStore ArchiveProfiles
 @inject JellyfinLibraryService JellyfinLibrary
+@inject MelodyBridge.Infrastructure.Services.DownloadsPlaylistService Downloads
 @inject LibraryPathMover PathMover
 @inject SettingsStore TourReset
 @inject SettingsStore AppSettings
@@ -2209,6 +2210,11 @@ else if (activeTab == "about")
 
     private bool IsAppDefault(MediaServerProfile profile)
     {
+        // The explicit setting is the canonical default; the legacy rows
+        // are only the fallback for installs that never used it.
+        var explicitId = FindLiveSetting("default_media_server_profile_id");
+        if (!string.IsNullOrWhiteSpace(explicitId))
+            return string.Equals(explicitId, profile.Id, StringComparison.Ordinal);
         var url = FindLiveSetting(KindKeys(profile.Kind).UrlKey);
         return url is not null && url.TrimEnd('/') == profile.BaseUrl.TrimEnd('/');
     }
@@ -2288,6 +2294,7 @@ else if (activeTab == "about")
     private async Task MakeAppDefault(MediaServerProfile profile)
     {
         var (urlKey, secretKey) = KindKeys(profile.Kind);
+        await TourReset.SetAsync("default_media_server_profile_id", profile.Id);
         await TourReset.SetAsync(urlKey, profile.BaseUrl);
         await TourReset.SetAsync(secretKey, profile.ApiKey);
         if (MediaServerKinds.IsSubsonic(profile.Kind)
@@ -2295,6 +2302,7 @@ else if (activeTab == "about")
         {
             await TourReset.SetAsync("navidrome_user", profile.Username!);
         }
+        await Downloads.AdoptDefaultConnectionAsync(profile.Id);
         await LoadInitSettingsAsync(); // refresh the default pill
         Notifications.Success($"'{profile.Name}' is now the app default.");
         StateHasChanged();
@@ -2511,10 +2519,12 @@ else if (activeTab == "about")
         }
         if (await ServerProfiles.DeleteAsync(profileId))
         {
+            await Downloads.ClearManagedConnectionAsync(profileId);
             // A deleted profile must not stay the app default: the stale
             // url kept pointing at a server nobody can edit anymore.
             if (wasAppDefault && profile is not null)
             {
+                await TourReset.SetAsync("default_media_server_profile_id", "");
                 var (urlKey, secretKey) = KindKeys(profile.Kind);
                 await TourReset.SetAsync(urlKey, "");
                 await TourReset.SetAsync(secretKey, "");

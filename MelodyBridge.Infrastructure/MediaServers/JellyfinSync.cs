@@ -11,12 +11,47 @@ namespace MelodyBridge.Infrastructure.MediaServers;
 /// settings) and travel on each request, so concurrent syncs never race on
 /// a shared HttpClient's BaseAddress or default headers.
 /// </summary>
-public class JellyfinSync : IMediaServerSync
+public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
 {
     private readonly HttpClient _http;
     private readonly ILogger<JellyfinSync> _logger;
     private readonly IJellyfinSettings _settings;
     public string Name => "Jellyfin";
+    public string Kind => MediaServerKinds.Jellyfin;
+
+    /// <summary>Drops the one-minute library walk after a scan so the next
+    /// republish sees the new file immediately.</summary>
+    public void InvalidateLibraryCache()
+    {
+        lock (_libraryCacheGate)
+        {
+            _libraryCache = null;
+        }
+    }
+
+    public async Task<bool> SetFavoriteAsync(
+        MediaServerConnection connection, string localPath, Track track,
+        IReadOnlyDictionary<string, string> pathRemap, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(track.Title)) return false;
+        var options = new PlaylistOutputOptions(
+            "", false,
+            new Dictionary<string, string>(pathRemap, StringComparer.Ordinal),
+            connection);
+        var lookupPath = RemapPath(localPath, options);
+        var library = await LoadLibraryIndexAsync(connection.BaseUrl, connection.ApiKey, ct);
+        string? itemId = lookupPath is null ? null : library.Find(lookupPath);
+        itemId ??= library.FindByMetadata(track);
+        if (itemId is null && lookupPath is not null)
+        {
+            itemId = await ResolveItemIdBySearchAsync(
+                connection.BaseUrl, connection.ApiKey, lookupPath, track, library.Loaded, ct);
+        }
+        if (itemId is null) return false;
+        return await MarkFavoritesAsync(
+            connection.BaseUrl, connection.ApiKey, new List<string> { itemId },
+            connection.UserId, ct);
+    }
 
     private MediaServerSyncReport? _lastReport;
     public MediaServerSyncReport? LastReport => _lastReport;
@@ -136,7 +171,7 @@ public class JellyfinSync : IMediaServerSync
             baseUrl, apiKey, playlistId, playlist.CoverImageUrl, playlist.Name, ct);
 
         // Liked songs become Jellyfin favorites for the configured user.
-        await MarkFavoritesAsync(baseUrl, apiKey, likedItemIds, options.MediaServerConnection?.UserId, ct);
+        _ = await MarkFavoritesAsync(baseUrl, apiKey, likedItemIds, options.MediaServerConnection?.UserId, ct);
     }
 
     /// <summary>
@@ -668,10 +703,10 @@ public class JellyfinSync : IMediaServerSync
     /// user's current favorites are read once, so an unchanged liked song
     /// is not re-posted on every run.
     /// </summary>
-    private async Task MarkFavoritesAsync(string baseUrl, string apiKey, List<string> likedItemIds,
+    private async Task<bool> MarkFavoritesAsync(string baseUrl, string apiKey, List<string> likedItemIds,
         string? overrideUserId, CancellationToken ct)
     {
-        if (likedItemIds.Count == 0) return;
+        if (likedItemIds.Count == 0) return true;
 
         var userId = !string.IsNullOrWhiteSpace(overrideUserId) ? overrideUserId
             : await FindUserIdAsync(baseUrl, apiKey, ct);
@@ -679,7 +714,7 @@ public class JellyfinSync : IMediaServerSync
         {
             _logger.LogInformation(
                 "Skipping {Count} favorites: no Jellyfin user configured", likedItemIds.Count);
-            return;
+            return false;
         }
 
         var favorites = await LoadFavoriteIdsAsync(baseUrl, apiKey, userId, ct);
@@ -712,6 +747,7 @@ public class JellyfinSync : IMediaServerSync
         _logger.LogInformation(
             "Marked {Marked}/{Total} liked songs as Jellyfin favorites ({Already} were already marked)",
             marked, likedItemIds.Count, already);
+        return marked + already >= likedItemIds.Count;
     }
 
     /// <summary>

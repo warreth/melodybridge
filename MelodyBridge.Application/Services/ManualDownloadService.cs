@@ -2,6 +2,7 @@ using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Audio;
 using MelodyBridge.Infrastructure.Services;
 using MelodyBridge.Infrastructure.Tagging;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace MelodyBridge.Application.Services;
@@ -21,6 +22,7 @@ public sealed class ManualDownloadService
     private readonly ILogger<ManualDownloadService> _logger;
     private readonly DownloadThrottle? _throttle;
     private readonly SettingsStore? _settings;
+    private readonly IServiceScopeFactory? _scopes;
 
     public ManualDownloadService(
         IDownloadManager downloads,
@@ -28,7 +30,8 @@ public sealed class ManualDownloadService
         IUrlMetadataResolver metadata,
         ILogger<ManualDownloadService> logger,
         DownloadThrottle? throttle = null,
-        SettingsStore? settings = null)
+        SettingsStore? settings = null,
+        IServiceScopeFactory? scopes = null)
     {
         _downloads = downloads;
         _registry = registry;
@@ -36,6 +39,7 @@ public sealed class ManualDownloadService
         _logger = logger;
         _throttle = throttle;
         _settings = settings;
+        _scopes = scopes;
     }
 
     /// <summary>
@@ -69,14 +73,15 @@ public sealed class ManualDownloadService
     /// <summary>Downloads one candidate picked from <see cref="SearchAsync"/>.</summary>
     public async Task<ManualDownloadResult> DownloadCandidateAsync(
         string rawQuery, DownloadCandidate candidate, string? targetDirectory,
-        DownloadQuality quality, CancellationToken ct = default)
+        DownloadQuality quality, string? playlistId = null, CancellationToken ct = default)
     {
         using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
         var (artist, title) = ParseQuery(rawQuery);
         if (title.Length == 0)
             return ManualDownloadResult.Failed("Type a title first.");
         return await DownloadCandidateCoreAsync(
-            candidate, artist, title, quality, targetDirectory, candidate.Duration, ct);
+            candidate, artist, title, quality, targetDirectory, playlistId,
+            candidate.Duration, ct);
     }
 
     /// <summary>
@@ -86,7 +91,7 @@ public sealed class ManualDownloadService
     /// </summary>
     public async Task<ManualDownloadResult> DownloadUrlAsync(
         string url, string? artist, string? title, string? targetDirectory,
-        CancellationToken ct = default)
+        string? playlistId = null, CancellationToken ct = default)
     {
         using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
         if (!TryParseLink(url, out var uri))
@@ -134,6 +139,8 @@ public sealed class ManualDownloadService
 
         var result = await Finish(
             path, finalArtist, finalTitle, melodyId, resolved?.Duration, directory.Path!, ct);
+        await AttachAsync(playlistId, result, melodyId, finalArtist, finalTitle,
+            resolved?.Duration, null, null, ct);
         ReportProgress(melodyId, finalTitle, result.Success ? "done" : "failed",
             result.PluginName, result.FilePath,
             warning: result.Success ? result.Warning : result.Error);
@@ -142,7 +149,7 @@ public sealed class ManualDownloadService
 
     private async Task<ManualDownloadResult> DownloadCandidateCoreAsync(
         DownloadCandidate candidate, string? artist, string title,
-        DownloadQuality quality, string? targetDirectory,
+        DownloadQuality quality, string? targetDirectory, string? playlistId,
         TimeSpan? expectedDuration, CancellationToken ct)
     {
         var directory = ResolveDirectory(targetDirectory);
@@ -176,10 +183,58 @@ public sealed class ManualDownloadService
 
         var result = await Finish(
             path, artist, title, melodyId, expectedDuration, directory.Path!, ct);
+        await AttachAsync(playlistId, result, melodyId, artist, title,
+            expectedDuration, null, null, ct);
         ReportProgress(melodyId, title, result.Success ? "done" : "failed",
             result.PluginName, result.FilePath, candidate.Confidence,
             result.Success ? result.Warning : result.Error);
         return result;
+    }
+
+    /// <summary>
+    /// Puts the finished file into the chosen playlist as a pinned local
+    /// row. A download with no playlist (advanced folder mode) stays a
+    /// loose library file.
+    /// </summary>
+    private async Task AttachAsync(
+        string? playlistId, ManualDownloadResult result, string melodyId,
+        string? artist, string? title, TimeSpan? duration, string? isrc, string? mbid,
+        CancellationToken ct)
+    {
+        if (_scopes is null || !result.Success || result.FilePath is not { Length: > 0 } path
+            || string.IsNullOrWhiteSpace(playlistId))
+        {
+            return;
+        }
+        try
+        {
+            using var scope = _scopes.CreateScope();
+            var store = scope.ServiceProvider.GetRequiredService<PlaylistStore>();
+            var row = await store.AddManualDownloadAsync(
+                playlistId,
+                new Track
+                {
+                    Title = title,
+                    Artist = artist,
+                    Duration = duration,
+                    Isrc = isrc,
+                    RecordingMbid = mbid,
+                    SourcePlatform = Platform.Unknown,
+                },
+                melodyId, path, TrackOrigins.Local, ct);
+            if (string.Equals(playlistId, SystemPlaylists.DownloadsId, StringComparison.Ordinal))
+            {
+                var library = scope.ServiceProvider.GetService<DownloadsLibraryService>();
+                if (library is not null)
+                    await library.PublishTrackAsync(row.Id, ct);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "The manual download was saved but could not be added to playlist {PlaylistId}",
+                playlistId);
+        }
     }
 
     /// <summary>Mirrors a manual attempt into the live overview.</summary>

@@ -180,6 +180,10 @@ public class LibraryReconciler
                 // A paused dedup conflict is a pending human decision: no
                 // library pass may settle it behind the user's back.
                 if (track.DownloadStatus == "needs-review") continue;
+                // Cleanup owns this row after it marked the file for
+                // deletion. Never turn a half-deleted track into a fresh
+                // download while the cleanup pass is still finishing.
+                if (track.DownloadStatus == "deleting") continue;
 
                 // Fast path: the remembered path still exists, unless it
                 // points into an archive folder. An archive copy is not a
