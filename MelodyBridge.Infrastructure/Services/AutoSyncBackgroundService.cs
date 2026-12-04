@@ -39,10 +39,15 @@ public class AutoSyncBackgroundService : BackgroundService
                 var store = scope.ServiceProvider.GetRequiredService<PlaylistStore>();
                 var trigger = scope.ServiceProvider.GetService<IDownloadTrigger>();
                 var failures = scope.ServiceProvider.GetService<IBackgroundFailureSink>();
+                var liked = scope.ServiceProvider.GetService<LikedPlaylistService>();
+                var likedSongs = scope.ServiceProvider.GetService<LikedSongsService>();
                 var due = await store.GetDueForAutoSyncAsync(stoppingToken);
 
                 foreach (var playlist in due)
                 {
+                    // The built-in Liked Songs row has no single source URL;
+                    // its linked sources sync separately below.
+                    if (playlist.IsSystemLiked) continue;
                     // Replacing the track snapshot while a download run is
                     // walking its fixed work list would invalidate every
                     // row id the run still holds. Wait until the run ends;
@@ -53,6 +58,7 @@ public class AutoSyncBackgroundService : BackgroundService
                             "Skipping auto-sync for {Playlist}: a download run is active", playlist.Name);
                         continue;
                     }
+
 
                     try
                     {
@@ -89,6 +95,40 @@ public class AutoSyncBackgroundService : BackgroundService
                         {
                             _logger.LogWarning(ex,
                                 "Could not stamp the auto-sync attempt for {Playlist}", playlist.Name);
+                        }
+                    }
+                }
+
+                if (trigger?.IsActive(SystemPlaylists.LikedId) == true)
+                {
+                    _logger.LogInformation(
+                        "Skipping Liked source auto-sync: a download run is active");
+                }
+                else if (liked is not null && likedSongs is not null)
+                {
+                    var dueSources = await liked.GetDueAutoSyncSourcesAsync(
+                        DateTime.UtcNow, stoppingToken);
+                    foreach (var source in dueSources)
+                    {
+                        try
+                        {
+                            _logger.LogInformation(
+                                "Auto-syncing Liked source {Source}", source.DisplayName);
+                            await likedSongs.SyncSourceAsync(source.Id, stoppingToken);
+                        }
+                        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex,
+                                "Auto-sync failed for Liked source {Source}", source.DisplayName);
+                            if (failures is not null)
+                            {
+                                await failures.ReportAsync(
+                                    $"Auto-sync failed for '{source.DisplayName}': {ex.Message}");
+                            }
                         }
                     }
                 }

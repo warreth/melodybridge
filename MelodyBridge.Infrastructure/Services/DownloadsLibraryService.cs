@@ -21,6 +21,7 @@ public sealed class DownloadsLibraryService
     private readonly ArchiveCopyService _archiveCopies;
     private readonly IMediaServerLibraryReaderFactory _readers;
     private readonly ILogger<DownloadsLibraryService> _logger;
+    private readonly LikedFavoritesService? _favorites;
     private readonly object _scanGate = new();
     private readonly Dictionary<string, DateTime> _lastScan = new(StringComparer.Ordinal);
 
@@ -35,7 +36,8 @@ public sealed class DownloadsLibraryService
         ArchiveProfileStore archiveProfiles,
         ArchiveCopyService archiveCopies,
         IMediaServerLibraryReaderFactory readers,
-        ILogger<DownloadsLibraryService> logger)
+        ILogger<DownloadsLibraryService> logger,
+        LikedFavoritesService? favorites = null)
     {
         _dbFactory = dbFactory;
         _downloads = downloads;
@@ -44,6 +46,7 @@ public sealed class DownloadsLibraryService
         _archiveCopies = archiveCopies;
         _readers = readers;
         _logger = logger;
+        _favorites = favorites;
     }
 
     /// <summary>
@@ -63,7 +66,17 @@ public sealed class DownloadsLibraryService
     /// asked to scan. Best effort: a media server that is down must not
     /// fail the download.
     /// </summary>
-    public async Task PublishTrackAsync(int trackId, CancellationToken ct = default)
+    public Task PublishTrackAsync(int trackId, CancellationToken ct = default)
+        => PublishTrackAsync(trackId, connectionId: null, ct);
+
+    /// <summary>
+    /// Writes the managed link for a finished system-playlist track and
+    /// queues a scan. Downloads uses its configured connection; Liked
+    /// Songs uses the given Jellyfin connection, the first linked one, or
+    /// the app default.
+    /// </summary>
+    public async Task PublishTrackAsync(
+        int trackId, string? connectionId, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var track = await db.Tracks.FirstOrDefaultAsync(t => t.Id == trackId, ct);
@@ -75,27 +88,70 @@ public sealed class DownloadsLibraryService
         var playlist = track.PlaylistEntityId is { Length: > 0 } playlistId
             ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == playlistId, ct)
             : null;
-        if (playlist is not { IsSystemDownloads: true }) return;
-
-        var managed = await ManagedProfileAsync(ct);
-        if (managed is null) return;
-
-        try
-        {
-            await _archiveCopies.ArchiveExtraCopiesAsync(track, db, managed.Id, ct);
-            await db.SaveChangesAsync(ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogInformation(ex,
-                "Managed Jellyfin link for Downloads track {TrackId} could not be written", trackId);
+        if (playlist is not { } system || (!system.IsSystemDownloads && !system.IsSystemLiked))
             return;
+
+        if (system.IsSystemDownloads) connectionId = system.DownloadsManagedConnectionId;
+        else connectionId ??= await ResolveLikedConnectionAsync(db, ct);
+
+        if (!string.IsNullOrWhiteSpace(connectionId))
+        {
+            var managed = await ManagedProfileAsync(connectionId, ct);
+            if (managed is not null)
+            {
+                try
+                {
+                    await _archiveCopies.ArchiveExtraCopiesAsync(track, db, managed.Id, ct);
+                    await db.SaveChangesAsync(ct);
+                    // The scan is queued, not awaited: the caller may hold
+                    // a download throttle slot, and one slow or offline
+                    // server must not stall a whole run.
+                    QueueScan(connectionId);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogInformation(ex,
+                        "Managed Jellyfin link for {Playlist} track {TrackId} could not be written",
+                        system.Name, trackId);
+                }
+            }
         }
 
-        // The scan is queued, not awaited: the caller may hold a download
-        // throttle slot, and one slow or offline server must not stall a
-        // whole Downloads run.
-        QueueScan(playlist.DownloadsManagedConnectionId);
+        // A Liked row gets its heart even when no Jellyfin library is
+        // linked, because Subsonic/Navidrome can still receive it.
+        if (system.IsSystemLiked && _favorites is not null)
+            await _favorites.PushTrackAsync(trackId, ct);
+    }
+
+    private async Task<string?> ResolveLikedConnectionAsync(
+        MelodyBridgeDbContext db, CancellationToken ct)
+    {
+        var linked = await db.LikedPlaylistConnections.AsNoTracking()
+            .Where(connection => connection.PlaylistEntityId == SystemPlaylists.LikedId)
+            .Select(connection => connection.MediaServerProfileId)
+            .ToListAsync(ct);
+        foreach (var id in linked)
+        {
+            var profile = await _profiles.FindAsync(id, ct);
+            if (profile is not null
+                && string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase))
+            {
+                return id;
+            }
+        }
+        return await _downloads.ResolveManagedConnectionIdAsync(ct);
+    }
+
+    private async Task<ArchiveProfileEntity?> ManagedProfileAsync(
+        string connectionId, CancellationToken ct)
+    {
+        var profile = await _profiles.FindAsync(connectionId, ct);
+        if (profile is null
+            || !string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        return await _archiveProfiles.GetManagedAsync(connectionId, ct);
     }
 
     /// <summary>Starts the scan without blocking the caller. A failure is

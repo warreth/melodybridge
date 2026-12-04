@@ -22,6 +22,9 @@ public class MelodyBridgeDbContext : DbContext
     public DbSet<TrackArchiveCopyEntity> TrackArchiveCopies { get; set; }
     public DbSet<ApiJobEntity> ApiJobs { get; set; }
     public DbSet<SyncTombstoneEntity> SyncTombstones { get; set; }
+    public DbSet<PlaylistSourceEntity> PlaylistSources { get; set; }
+    public DbSet<PlaylistTrackSourceEntity> PlaylistTrackSources { get; set; }
+    public DbSet<LikedPlaylistConnectionEntity> LikedPlaylistConnections { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -196,6 +199,38 @@ public class MelodyBridgeDbContext : DbContext
             e.Property(t => t.PlaylistEntityId).HasMaxLength(64);
             e.Property(t => t.RecordingKey).HasMaxLength(128);
             e.Property(t => t.ServerItemId).HasMaxLength(128);
+        });
+
+        modelBuilder.Entity<PlaylistSourceEntity>(e =>
+        {
+            e.HasKey(s => s.Id);
+            e.HasIndex(s => new { s.PlaylistEntityId, s.Provider, s.SourceUrl }).IsUnique();
+            e.Property(s => s.Id).HasMaxLength(64);
+            e.Property(s => s.PlaylistEntityId).HasMaxLength(64);
+            e.Property(s => s.Provider).HasMaxLength(64);
+            e.Property(s => s.AccountId).HasMaxLength(128);
+            e.Property(s => s.SourceUrl).HasMaxLength(2048);
+            e.Property(s => s.DisplayName).HasMaxLength(256);
+            e.Property(s => s.SyncMode).HasMaxLength(32);
+            e.Property(s => s.LastError).HasMaxLength(2048);
+        });
+
+        modelBuilder.Entity<PlaylistTrackSourceEntity>(e =>
+        {
+            e.HasKey(s => s.Id);
+            e.HasIndex(s => new { s.TrackId, s.PlaylistSourceId }).IsUnique();
+            e.HasIndex(s => s.PlaylistSourceId);
+            e.Property(s => s.PlaylistSourceId).HasMaxLength(64);
+            e.Property(s => s.ExternalId).HasMaxLength(128);
+        });
+
+        modelBuilder.Entity<LikedPlaylistConnectionEntity>(e =>
+        {
+            e.HasKey(c => c.Id);
+            e.HasIndex(c => new { c.PlaylistEntityId, c.MediaServerProfileId }).IsUnique();
+            e.Property(c => c.Id).HasMaxLength(64);
+            e.Property(c => c.PlaylistEntityId).HasMaxLength(64);
+            e.Property(c => c.MediaServerProfileId).HasMaxLength(64);
         });
     }
 }
@@ -440,6 +475,12 @@ public class PlaylistEntity
     /// <summary>True for the built-in Downloads playlist: cannot be deleted
     /// or renamed, and its page carries the cleanup settings.</summary>
     public bool IsSystemDownloads { get; set; }
+    /// <summary>True for the built-in Liked Songs playlist: cannot be deleted
+    /// or renamed, and its page carries the source and favorite settings.</summary>
+    public bool IsSystemLiked { get; set; }
+    /// <summary>True for either built-in playlist. Guards rename, delete and
+    /// target-folder changes in one place.</summary>
+    public bool IsSystem => IsSystemDownloads || IsSystemLiked;
     /// <summary>Days a Downloads track may stay before cleanup; null uses the
     /// app default, zero disables the day rule.</summary>
     public int? DownloadsRetentionDays { get; set; }
@@ -455,12 +496,19 @@ public class PlaylistEntity
     public List<TrackEntity> Tracks { get; set; } = new();
 
     /// <summary>
-    /// True for playlists that came from a file import (Exportify CSV,
-    /// Spotify privacy export) rather than a live source. They have no
-    /// URL to re-fetch: refresh is a re-upload, auto-sync is meaningless.
-    /// The spotify:import: marker in SourceUrl is the identity.
+    /// <summary>True for the static copy a Liked Songs migration keeps.</summary>
+    public bool IsMigratedCopy
+        => SourceUrl.StartsWith("migrated:copy:", StringComparison.Ordinal);
+
+    /// <summary>
+    /// True for playlists that have no live source to re-fetch: a file
+    /// import (Exportify CSV, Spotify privacy export) or the plain copy a
+    /// Liked Songs migration keeps. Refresh is a re-upload or not possible,
+    /// and auto-sync is meaningless. The marker in SourceUrl is the identity.
     /// </summary>
-    public bool IsManualImport => SourceUrl.StartsWith("spotify:import:", StringComparison.Ordinal);
+    public bool IsManualImport
+        => SourceUrl.StartsWith("spotify:import:", StringComparison.Ordinal)
+           || IsMigratedCopy;
 }
 
 public class ProviderStateRow
@@ -693,5 +741,59 @@ public class SyncTombstoneEntity
     public string PlaylistEntityId { get; set; } = string.Empty;
     public string RecordingKey { get; set; } = string.Empty;
     public string? ServerItemId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// One external liked-songs source linked to a playlist. The built-in
+/// Liked Songs playlist can hold several at once (Spotify, YouTube,
+/// Apple Music); re-syncing one never disturbs the tracks another still
+/// claims.
+/// </summary>
+public class PlaylistSourceEntity
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string PlaylistEntityId { get; set; } = string.Empty;
+    /// <summary>spotify, youtube, applemusic, jellyfin, subsonic or plex.</summary>
+    public string Provider { get; set; } = string.Empty;
+    /// <summary>Account or media connection id when the source has one.</summary>
+    public string? AccountId { get; set; }
+    public string SourceUrl { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    /// <summary>Additive keeps removed tracks; Mirror detaches them.</summary>
+    public string SyncMode { get; set; } = "Additive";
+    public bool AutoSyncEnabled { get; set; }
+    public DateTime? LastSyncedAt { get; set; }
+    public DateTime? LastAttemptAt { get; set; }
+    public string? LastError { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// Which source claims a track in a multi-source playlist. Removing one
+/// source only removes its link; the row stays while another source or a
+/// local pin still claims it.
+/// </summary>
+public class PlaylistTrackSourceEntity
+{
+    public int Id { get; set; }
+    public int TrackId { get; set; }
+    public string PlaylistSourceId { get; set; } = string.Empty;
+    public string? ExternalId { get; set; }
+    public DateTime AddedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// A media-server connection whose favorites sync with the built-in Liked
+/// Songs playlist. Kept apart from PlaylistSources because the toggles are
+/// connection features, not import sources.
+/// </summary>
+public class LikedPlaylistConnectionEntity
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string PlaylistEntityId { get; set; } = string.Empty;
+    public string MediaServerProfileId { get; set; } = string.Empty;
+    public bool PushFavorites { get; set; }
+    public bool TwoWaySyncEnabled { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

@@ -120,6 +120,11 @@ public static class SchemaPatcher
         ("TrackArchiveCopies", "SourceProfileId", "TEXT NULL"),
         // Built-in Downloads playlist and its cleanup policy.
         ("Playlists", "IsSystemDownloads", "INTEGER NOT NULL DEFAULT 0"),
+        // Built-in Liked Songs playlist.
+        ("Playlists", "IsSystemLiked", "INTEGER NOT NULL DEFAULT 0"),
+        // A failed source sync must wait for its next interval, not retry
+        // on every scheduler poll.
+        ("PlaylistSources", "LastAttemptAt", "TEXT NULL"),
         ("Playlists", "DownloadsRetentionDays", "INTEGER NULL"),
         ("Playlists", "DownloadsMaxSizeBytes", "INTEGER NULL"),
         ("Playlists", "DownloadsManagedConnectionId", "TEXT NULL"),
@@ -226,6 +231,45 @@ public static class SchemaPatcher
             );
             CREATE UNIQUE INDEX IF NOT EXISTS IX_SyncTombstones_Playlist_Recording
                 ON SyncTombstones (PlaylistEntityId, RecordingKey);
+            CREATE TABLE IF NOT EXISTS PlaylistSources (
+                Id TEXT NOT NULL PRIMARY KEY,
+                PlaylistEntityId TEXT NOT NULL DEFAULT '',
+                Provider TEXT NOT NULL DEFAULT '',
+                AccountId TEXT NULL,
+                SourceUrl TEXT NOT NULL DEFAULT '',
+                DisplayName TEXT NOT NULL DEFAULT '',
+                SyncMode TEXT NOT NULL DEFAULT 'Additive',
+                AutoSyncEnabled INTEGER NOT NULL DEFAULT 0,
+                LastSyncedAt TEXT NULL,
+                LastAttemptAt TEXT NULL,
+                LastError TEXT NULL,
+                CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_PlaylistSources_Identity
+                ON PlaylistSources (PlaylistEntityId, Provider, SourceUrl);
+            CREATE INDEX IF NOT EXISTS IX_PlaylistSources_Playlist
+                ON PlaylistSources (PlaylistEntityId);
+            CREATE TABLE IF NOT EXISTS PlaylistTrackSources (
+                Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                TrackId INTEGER NOT NULL,
+                PlaylistSourceId TEXT NOT NULL DEFAULT '',
+                ExternalId TEXT NULL,
+                AddedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_PlaylistTrackSources_Track_Source
+                ON PlaylistTrackSources (TrackId, PlaylistSourceId);
+            CREATE INDEX IF NOT EXISTS IX_PlaylistTrackSources_Source
+                ON PlaylistTrackSources (PlaylistSourceId);
+            CREATE TABLE IF NOT EXISTS LikedPlaylistConnections (
+                Id TEXT NOT NULL PRIMARY KEY,
+                PlaylistEntityId TEXT NOT NULL DEFAULT '',
+                MediaServerProfileId TEXT NOT NULL DEFAULT '',
+                PushFavorites INTEGER NOT NULL DEFAULT 0,
+                TwoWaySyncEnabled INTEGER NOT NULL DEFAULT 0,
+                CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_LikedPlaylistConnections_Profile
+                ON LikedPlaylistConnections (PlaylistEntityId, MediaServerProfileId);
             """, ct);
 
         foreach (var (table, column, definition) in Columns)

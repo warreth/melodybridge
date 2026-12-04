@@ -513,6 +513,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<MelodyBridge.Infrastructure.Services.JellyfinLibraryService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.DownloadsPlaylistService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.DownloadsLibraryService>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.LikedPlaylistService>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.LikedFavoritesService>();
+        services.AddScoped<MelodyBridge.Infrastructure.Services.LikedSongsService>();
+        services.AddScoped<MelodyBridge.Infrastructure.Services.LikedSongsMigrationService>();
         // The reader registry is empty until AddMediaServerSyncs adds the
         // Jellyfin and Subsonic readers; the service itself is resolvable
         // for hosts that only call AddMelodyBridge (tests, desktop).

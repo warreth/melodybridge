@@ -26,6 +26,7 @@ public sealed class ApiV1Controller : ControllerBase
     private readonly DefaultConnectionService _connections;
     private readonly MediaServerProfileStore _profiles;
     private readonly SettingsStore _settings;
+    private readonly LikedPlaylistService? _liked;
     private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
     private readonly ILogger<ApiV1Controller> _logger;
 
@@ -37,7 +38,8 @@ public sealed class ApiV1Controller : ControllerBase
         MediaServerProfileStore profiles,
         SettingsStore settings,
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
-        ILogger<ApiV1Controller> logger)
+        ILogger<ApiV1Controller> logger,
+        LikedPlaylistService? liked = null)
     {
         _tracks = tracks;
         _store = store;
@@ -45,6 +47,7 @@ public sealed class ApiV1Controller : ControllerBase
         _connections = connections;
         _profiles = profiles;
         _settings = settings;
+        _liked = liked;
         _dbFactory = dbFactory;
         _logger = logger;
     }
@@ -53,13 +56,19 @@ public sealed class ApiV1Controller : ControllerBase
     public async Task<IActionResult> Health(CancellationToken ct)
     {
         await _downloads.EnsureAsync(ct);
+        if (_liked is not null) await _liked.EnsureAsync(ct);
         return Ok(new
         {
             status = "ok",
             app = "MelodyBridge",
             version = AppInfo.Version,
             downloads_playlist_id = SystemPlaylists.DownloadsId,
-            features = new[] { "tracks", "downloads_settings", "shared_connections", "two_way_sync" },
+            liked_playlist_id = SystemPlaylists.LikedId,
+            features = new[]
+            {
+                "tracks", "downloads_settings", "shared_connections",
+                "two_way_sync", "liked_songs", "liked_sources",
+            },
         });
     }
 
@@ -67,15 +76,18 @@ public sealed class ApiV1Controller : ControllerBase
     public async Task<IActionResult> Playlists(CancellationToken ct)
     {
         await _downloads.EnsureAsync(ct);
+        if (_liked is not null) await _liked.EnsureAsync(ct);
         var playlists = await _store.GetAllAsync(ct);
         return Ok(playlists
             .OrderByDescending(p => p.IsSystemDownloads)
+            .ThenByDescending(p => p.IsSystemLiked)
             .ThenBy(p => p.Name)
             .Select(p => new
             {
                 id = p.Id,
                 name = p.Name,
                 is_system_downloads = p.IsSystemDownloads,
+                is_system_liked = p.IsSystemLiked,
                 quality = ApiTrackFormats.QualityName(p.PreferredFormat),
                 quality_stored = p.PreferredFormat,
             }));

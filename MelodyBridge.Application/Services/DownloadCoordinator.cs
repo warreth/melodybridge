@@ -403,6 +403,17 @@ public class DownloadCoordinator : IDownloadCoordinator
         var store = StoreFrom(runScope);
         try
         {
+            if (playlistId == SystemPlaylists.LikedId)
+            {
+                // A source merge and a Liked run must not walk the same
+                // list. Start already marks the run active, so a merge
+                // that begins after this point is refused; a merge that
+                // began first makes this run wait here. The wait sits in
+                // the try so cancel still reaches the final snapshot.
+                while (LikedSongsService.IsMergeActive && !ct.IsCancellationRequested)
+                    await Task.Delay(50, ct);
+            }
+
             // A previous run may have died between the claim and the status
             // write. Start is only called when no run is active, so any
             // in-progress row here is a stale claim, not live work.
@@ -419,6 +430,13 @@ public class DownloadCoordinator : IDownloadCoordinator
             {
                 handle.Done = counts.done;
                 handle.Failed = counts.failed;
+                // A pause or cancel can land while the merge wait is
+                // running. Do not overwrite that state before the workers
+                // see the pause gate or the cancellation token.
+                var state = handle.Snapshot.State is DownloadRunState.Paused
+                    or DownloadRunState.Cancelling
+                    ? handle.Snapshot.State
+                    : DownloadRunState.Running;
                 handle.Snapshot = handle.Snapshot with
                 {
                     PlaylistName = name,
@@ -427,7 +445,7 @@ public class DownloadCoordinator : IDownloadCoordinator
                     Failed = counts.failed,
                     CurrentTrack = null,
                     CurrentPlugin = null,
-                    State = DownloadRunState.Running,
+                    State = state,
                 };
                 handle.Work = work = new WorkQueue(items);
             }

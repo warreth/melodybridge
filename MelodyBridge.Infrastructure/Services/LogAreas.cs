@@ -59,6 +59,9 @@ public static class LogAreas
 
         // Playlists: the store, queries, transfers and the playlist pages.
         ("Playlist", "Playlists"),
+        // Liked Songs is the permanent playlist; its sources, favorite
+        // push and migration are playlist work.
+        ("Liked", "Playlists"),
 
         // Sources: playlist import providers (public and account), the
         // token stores and the ISRC lookup that feeds them.

@@ -170,6 +170,8 @@ using (var scope = app.Services.CreateScope())
 {
     var downloads = app.Services.GetRequiredService<DownloadsPlaylistService>();
     await downloads.EnsureAsync();
+    var liked = app.Services.GetRequiredService<LikedPlaylistService>();
+    await liked.EnsureAsync();
     var staleJobs = await MelodyBridge.Application.Services.ApiTrackService.CleanupStaleAsync(
         app.Services.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>());
     if (staleJobs > 0)

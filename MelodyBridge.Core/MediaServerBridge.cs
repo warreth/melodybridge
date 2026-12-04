@@ -25,6 +25,18 @@ public static class SystemPlaylists
 
     /// <summary>Default size cap in GB; zero means no size-based cleanup.</summary>
     public const double DownloadsMaxGigabytes = 10;
+
+    /// <summary>Stable id of the built-in Liked Songs playlist.</summary>
+    public const string LikedId = "system-liked";
+
+    /// <summary>Display name of the built-in Liked Songs playlist.</summary>
+    public const string LikedName = "Liked Songs";
+
+    /// <summary>Marker source URL; no source provider can fetch it directly.</summary>
+    public const string LikedSourceUrl = "melodybridge:liked";
+
+    /// <summary>Fallback quality when the app-wide default is not set.</summary>
+    public const string LikedQuality = "preset:high";
 }
 
 /// <summary>

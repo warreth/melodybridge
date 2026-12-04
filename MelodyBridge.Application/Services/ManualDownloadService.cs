@@ -222,7 +222,8 @@ public sealed class ManualDownloadService
                     SourcePlatform = Platform.Unknown,
                 },
                 melodyId, path, TrackOrigins.Local, ct);
-            if (string.Equals(playlistId, SystemPlaylists.DownloadsId, StringComparison.Ordinal))
+            if (string.Equals(playlistId, SystemPlaylists.DownloadsId, StringComparison.Ordinal)
+                || string.Equals(playlistId, SystemPlaylists.LikedId, StringComparison.Ordinal))
             {
                 var library = scope.ServiceProvider.GetService<DownloadsLibraryService>();
                 if (library is not null)

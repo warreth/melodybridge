@@ -149,6 +149,10 @@ internal sealed class PlaylistQueries
             }
         }
         db.TrackArchiveCopies.RemoveRange(extraCopies);
+        var claims = await db.PlaylistTrackSources
+            .Where(link => link.TrackId == trackId)
+            .ToListAsync(ct);
+        db.PlaylistTrackSources.RemoveRange(claims);
         var playlist = await db.Playlists.FirstOrDefaultAsync(p => p.Id == playlistId, ct);
         if (playlist is not null)
         {
@@ -362,6 +366,7 @@ internal sealed class PlaylistQueries
                 LastAttemptAt = p.LastAttemptAt,
                 IsPinned = p.IsPinned,
                 IsSystemDownloads = p.IsSystemDownloads,
+                IsSystemLiked = p.IsSystemLiked,
                 DownloadsRetentionDays = p.DownloadsRetentionDays,
                 DownloadsMaxSizeBytes = p.DownloadsMaxSizeBytes,
                 DownloadsManagedConnectionId = p.DownloadsManagedConnectionId,
@@ -414,10 +419,9 @@ internal sealed class PlaylistQueries
             .Include(p => p.Tracks)
             .FirstOrDefaultAsync(p => p.Id == playlistId, ct);
         if (entity is null) return false;
-        // The built-in Downloads playlist is part of the app, not a user
-        // list: removing it would orphan its cleanup policy and the API's
-        // stable target.
-        if (entity.IsSystemDownloads) return false;
+        // The built-in playlists are part of the app, not user lists:
+        // removing one would orphan its policy, sources or API target.
+        if (entity.IsSystem) return false;
 
         if (deleteFiles)
         {
@@ -457,13 +461,13 @@ internal sealed class PlaylistQueries
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entity = await db.Playlists.FindAsync(new object[] { playlistId }, ct)
             ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
-        if (!entity.IsSystemDownloads && name is { Length: > 0 } n) entity.Name = n;
+        if (!entity.IsSystem && name is { Length: > 0 } n) entity.Name = n;
         entity.AutoSyncEnabled = autoSync;
         entity.AutoSyncIntervalMinutes = autoSync ? intervalMinutes : null;
         // Empty clears the per-playlist override, null leaves it alone.
         // The built-in Downloads folder is fixed to the music root; the
         // cleanup path guard must not have to trust an edited path.
-        if (targetDirectory is not null && !entity.IsSystemDownloads)
+        if (targetDirectory is not null && !entity.IsSystem)
             entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
         if (syncMode is not null) entity.SyncMode = syncMode.Value.ToString();
         if (preferredFormat is { Length: > 0 } fmt)
@@ -490,7 +494,7 @@ internal sealed class PlaylistQueries
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entity = await db.Playlists.FindAsync(new object[] { playlistId }, ct)
             ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
-        if (!entity.IsSystemDownloads && name is { Length: > 0 } n) entity.Name = n;
+        if (!entity.IsSystem && name is { Length: > 0 } n) entity.Name = n;
         entity.ScheduleCron = schedule.ToString();
         entity.AutoSyncEnabled = schedule.Mode != ScanScheduleMode.Manual;
         entity.AutoSyncIntervalMinutes = schedule.Mode == ScanScheduleMode.Interval
@@ -499,7 +503,7 @@ internal sealed class PlaylistQueries
         // Empty clears the per-playlist override (the default music path
         // takes over again), null leaves the stored value. The built-in
         // Downloads folder is owned by the system row.
-        if (targetDirectory is not null && !entity.IsSystemDownloads)
+        if (targetDirectory is not null && !entity.IsSystem)
             entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
         if (syncMode is not null) entity.SyncMode = syncMode.Value.ToString();
         if (preferredFormat is { Length: > 0 } fmt)
@@ -576,7 +580,7 @@ internal sealed class PlaylistQueries
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entity = await db.Playlists.FirstOrDefaultAsync(p => p.Id == playlistId, ct);
-        if (entity is null || entity.TwoWaySyncEnabled == enabled) return;
+        if (entity is null || entity.IsSystem || entity.TwoWaySyncEnabled == enabled) return;
         entity.TwoWaySyncEnabled = enabled;
         await db.SaveChangesAsync(ct);
         _changes.Bump();

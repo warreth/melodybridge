@@ -66,6 +66,7 @@ public sealed class DefaultConnectionService
     private readonly JellyfinLibraryService _jellyfinLibrary;
     private readonly SettingsStore _settings;
     private readonly ILogger<DefaultConnectionService> _logger;
+    private readonly LikedPlaylistService? _liked;
 
     public DefaultConnectionService(
         MediaServerProfileStore profiles,
@@ -73,7 +74,8 @@ public sealed class DefaultConnectionService
         ArchiveProfileStore archiveProfiles,
         JellyfinLibraryService jellyfinLibrary,
         SettingsStore settings,
-        ILogger<DefaultConnectionService> logger)
+        ILogger<DefaultConnectionService> logger,
+        LikedPlaylistService? liked = null)
     {
         _profiles = profiles;
         _downloads = downloads;
@@ -81,6 +83,7 @@ public sealed class DefaultConnectionService
         _jellyfinLibrary = jellyfinLibrary;
         _settings = settings;
         _logger = logger;
+        _liked = liked;
     }
 
     public async Task<DefaultConnectionView?> GetAsync(CancellationToken ct = default)
@@ -168,11 +171,16 @@ public sealed class DefaultConnectionService
         }
 
         var downloads = await _downloads.GetAsync(ct);
-        if (downloads is not null && string.IsNullOrWhiteSpace(downloads.DownloadsManagedConnectionId)
-            && string.Equals(MediaServerKinds.Canonical(profile.Kind),
+        if (string.Equals(MediaServerKinds.Canonical(profile.Kind),
                 MediaServerKinds.Jellyfin, StringComparison.OrdinalIgnoreCase))
         {
-            await _downloads.UpdateSettingsAsync(managedConnectionId: profile.Id, ct: ct);
+            if (downloads is not null
+                && string.IsNullOrWhiteSpace(downloads.DownloadsManagedConnectionId))
+            {
+                await _downloads.UpdateSettingsAsync(managedConnectionId: profile.Id, ct: ct);
+            }
+            if (_liked is not null)
+                await _liked.AdoptDefaultConnectionAsync(profile.Id, ct);
         }
 
         return await ToViewAsync(profile, warning, ct);
