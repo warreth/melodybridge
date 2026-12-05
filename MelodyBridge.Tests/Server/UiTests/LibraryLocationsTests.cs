@@ -575,9 +575,9 @@ public class LibraryLocationsTests
         // Fill the path.
         cut.Find("input[placeholder='/music']").Change(dir);
 
-        // Pick Hourly in the schedule select (the first select on the
+        // Pick Hourly in the schedule select (the first select in the
         // modal belongs to SchedulePicker).
-        var selects = cut.FindAll("select");
+        var selects = cut.FindAll(".wizard-modal select");
         selects[0].Change("Hourly");
         cut.Render(); // let the picker push the new schedule up
 
@@ -585,11 +585,15 @@ public class LibraryLocationsTests
         cut.FindAll("button").First(b => b.TextContent.Trim() == "Add music folder" && b.ClassList.Contains("primary")).Click();
         cut.Render();
 
-        using var db = _factory.CreateDbContext();
-        var saved = db.ScanLocations.Single(l => l.Path == dir);
-        Assert.That(saved.ScheduleCron, Is.EqualTo("0 * * * *"),
-            "the Hourly preset lands as its cron equivalent");
-        Assert.That(saved.LiveMonitoring, Is.True);
+        cut.WaitForAssertion(() =>
+        {
+            using var db = _factory.CreateDbContext();
+            var saved = db.ScanLocations.SingleOrDefault(l => l.Path == dir);
+            Assert.That(saved, Is.Not.Null, "the location is saved");
+            Assert.That(saved!.ScheduleCron, Is.EqualTo("0 * * * *"),
+                "the Hourly preset lands as its cron equivalent");
+            Assert.That(saved.LiveMonitoring, Is.True);
+        }, TimeSpan.FromSeconds(5));
     }
 
     [Test]
@@ -606,21 +610,27 @@ public class LibraryLocationsTests
         Directory.CreateDirectory(dir);
         cut.Find("input[placeholder='/music']").Change(dir);
 
-        var selects = cut.FindAll("select");
+        var selects = cut.FindAll(".wizard-modal select");
         selects[0].Change("Cron"); // mode
         cut.Render();
 
-        // Custom mode shows the free-text cron input; commit a real expression.
+        // Custom mode shows the free-text cron input; the picker pushes its
+        // value through an async callback, so wait for the field to render.
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.FindAll("input[placeholder='30 4 * * *']"), Has.Count.EqualTo(1),
+                "choosing Cron shows the expression field"), TimeSpan.FromSeconds(5));
         cut.Find("input[placeholder='30 4 * * *']").Change("0 22 * * 5");
         cut.Render();
 
         cut.FindAll("button").First(b => b.TextContent.Trim() == "Add music folder" && b.ClassList.Contains("primary")).Click();
-        cut.Render();
-
-        using var db = _factory.CreateDbContext();
-        var saved = db.ScanLocations.Single(l => l.Path == dir);
-        Assert.That(saved.ScheduleCron, Is.EqualTo("0 22 * * 5"),
-            "the typed cron expression lands in the DB verbatim");
+        cut.WaitForAssertion(() =>
+        {
+            using var db = _factory.CreateDbContext();
+            var saved = db.ScanLocations.SingleOrDefault(l => l.Path == dir);
+            Assert.That(saved, Is.Not.Null, "the location is saved");
+            Assert.That(saved!.ScheduleCron, Is.EqualTo("0 22 * * 5"),
+                "the typed cron expression lands in the DB verbatim");
+        }, TimeSpan.FromSeconds(5));
     }
 
     [Test]
