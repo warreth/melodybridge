@@ -187,6 +187,12 @@ h3 {
     line-height: 1.55;
 }
 
+.hero-lede {
+    max-width: 64ch;
+    font-size: 16.5px;
+    line-height: 1.55;
+}
+
 .hero-actions {
     display: flex;
     flex-wrap: wrap;

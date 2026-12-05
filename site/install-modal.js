@@ -24,7 +24,7 @@
     if (baseUrl.slice(-1) !== "/") baseUrl += "/";
 
     var state = {
-        setup: "standalone",
+        setup: config.defaultSetup === "fullStack" ? "fullStack" : "standalone",
         channel: config.defaultChannel === "beta" ? "beta" : "stable",
         step: 1,
         previewLoaded: false,
@@ -69,7 +69,7 @@
                     '<div class="install-step" data-install-step="1">' +
                         '<div class="install-choices" role="radiogroup" aria-label="Choose your setup">' +
                             '<label class="install-choice">' +
-                                '<input type="radio" name="install-setup" value="standalone" checked>' +
+                                '<input type="radio" name="install-setup" value="standalone">' +
                                 '<span class="install-choice-top"><span><h3>' + esc(config.standalone.title) + '</h3></span><span class="install-radio" aria-hidden="true"></span></span>' +
                                 '<p>' + esc(config.standalone.description) + '</p>' +
                                 '<span class="install-meta">' + esc(config.standalone.meta) + '</span>' +
