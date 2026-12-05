@@ -311,6 +311,41 @@ the **Publish** button creates sync jobs for several playlists at once with one
 schedule and one set of targets. See
 [Publishing playlists](/publishing#publish-playlists-in-a-few-clicks).
 
+Liked Songs is a built-in playlist, not a separate navigation area. It sits on
+this page with a heart mark and its track count, and opens like any other
+playlist.
+
+### Import dialog
+
+**Import** opens two tabs. **Accounts** imports liked songs or playlists from a
+connected account; **Files** reads an Exportify CSV or a Spotify data export.
+
+The Accounts tab starts with two destination tiles. **Liked Songs** is the
+default: the imported songs merge into the built-in playlist, and a song that
+already exists becomes one row. **New playlist** saves each service's liked
+songs as its own playlist and leaves your hearts untouched.
+
+One row follows per service: Spotify, YouTube Music and Apple Music. Spotify
+appears once even when both the official login and the web session are
+connected. A small badge names the route that will run: **Official API** wins
+when both are connected, **Web session** is the fallback for a free account. A
+connected row has one primary action whose label follows the destination,
+**Add to Liked Songs** or **Import as playlist**, plus a quiet **Show my
+playlists** action. A service that is not connected shows one **Connect in
+Settings** link.
+
+**Show my playlists** loads the account playlist table below the service rows.
+Every row has a checkbox, and **Import selected** imports the ticked playlists.
+Loading that table is not an import and leaves the destination and service rows
+in place.
+
+When an import of liked songs runs, the destination and service rows are
+replaced by one progress panel: the current service and route, a count, the
+current song and an estimate. **Stop import** cancels at the next safe point.
+Keep the dialog open until the import finishes; closing the page does not
+promise that the work continues. A separate-route import updates the separate
+Spotify liked playlist that already exists, whichever account route created it.
+
 ## Playlist options
 
 Open a playlist card and one compact setup panel holds everything specific to
@@ -381,10 +416,12 @@ including `archive: <name>` chips for archive copies.
   source sits above a cap and keeps its quality, or **off target** when the
   plugin will convert the pick to the requested container. A band is only
   called a match when the probe measured it. Providers search at the same time
-  and results appear as they arrive; the pick itself shows a progress bar and
-  a running timer. Use it when the automatic match picked the wrong recording
-  or found nothing; the pick downloads through the normal pipeline and
-  replaces an existing file.
+  and results appear as they arrive; one progress panel shows the search phase,
+  then the chosen download and the file check, with elapsed time. Plugins do
+  not report bytes here, so the bar stays indeterminate instead of inventing a
+  percentage. Use it when the automatic match picked the wrong recording or
+  found nothing; the pick downloads through the normal pipeline and replaces an
+  existing file.
   A source that fails stays in the list with the reason, ready for another
   pick. The automatic search refuses results it cannot vouch for, so a wrong
   song is a miss you repair here instead of a silent download.
@@ -409,7 +446,9 @@ including `archive: <name>` chips for archive copies.
   waits while that playlist has a download run, because it can add or remove
   rows under the run.
 - **Download missing** starts a download run. While one is live, the button is
-  replaced by **Pause**, **Resume** and **Cancel**.
+  replaced by **Pause**, **Resume** and **Cancel**. A progress panel shows the
+  done and failed counts, the current track and an estimate from the run
+  snapshot; the Playlists page shows the same panel above its list.
 - When tracks are failed, **Retry failed (N)** retries all of them in the normal
   waterfall order and **Retry elsewhere** also leaves out the plugin that failed
   each track last time. A progress card shows the batch; the final toast says
@@ -589,8 +628,10 @@ Liked Songs receives its managed hard link and a scan. A song in Liked Songs is
 never treated as unused by Downloads cleanup.
 
 Liked songs imported through an account can also be saved as a separate
-playlist. The import dialog offers **Add to the built-in Liked Songs playlist**
-(default) and **Import as a separate playlist**.
+playlist. The import dialog offers **Liked Songs** (default) and **New
+playlist**. A separate import updates the existing Spotify liked playlist
+whichever account route created it, so switching between the official login
+and the web session does not add a second copy.
 
 ## The v1 API
 
@@ -603,7 +644,7 @@ API access**. Without a key every call answers `401 Unauthorized`.
 | Method and path | What it does |
 |---|---|
 | `GET /api/v1/health` | App name, version, Downloads and Liked Songs playlist ids and feature list |
-| `GET /api/v1/playlists` | Id, name, system flags, `is_system_liked` and quality name per playlist |
+| `GET /api/v1/playlists` | Id, name, system flags, `is_system_liked`, track count and quality name per playlist |
 | `POST /api/v1/tracks/request` | Request one track by ISRC, MusicBrainz id, or artist and title |
 | `GET /api/v1/tracks/status/{job_id}` | Current job state, path, `MELODY_ID`, format and error |
 | `GET /api/v1/tracks/jobs?limit=50` | The newest jobs, at most 200 |
@@ -747,17 +788,23 @@ automatically. It is also where the archive copies live: every destination, the
 default included, sits beside the folders it writes to, so a copy and its folder
 are one thing on one page.
 
-- The totals line at the top states four facts in one row: the files that carry
-  a `MELODY_ID`, their size, the archive copies and their size, and how many
-  music folders there are next to how many hold archive copies. The last-scan
-  time sits at the right.
-- A single warning line appears when a configured folder is not on disk. The
+- The totals line at the top states the files that carry a `MELODY_ID`, their
+  size, the archive copies and their size, how many music folders there are,
+  and how many folders MelodyBridge manages. The last-scan time sits at the
+  right.
+- A single warning line appears when a user music folder is not on disk. The
   row for that folder carries the **not on disk** pill, so the line never has
-  to repeat which one it is.
-- **Music folders**: one row per folder with its file count, size, schedule,
-  last scan and two actions, **Edit** and **Remove**. **Add folder** opens the
-  editor with the path, a schedule and the live-monitoring switch. **Run scan**
-  scans every folder immediately.
+  to repeat which one it is. Managed folders never set off this warning.
+- **Music folders**: the heading counts folders you added. The **Added by you**
+  group holds one row per folder with its file count, size, schedule, last scan
+  and two actions, **Edit** and **Remove**. **Add folder** opens the editor with
+  the path, a schedule and the live-monitoring switch. **Run scan** scans every
+  folder immediately.
+- **Managed by MelodyBridge**: the Downloads and Liked Songs folders that the
+  built-in playlists use. They show their path and, when present, file count and
+  size. Before the first download or import they read **not created yet** in a
+  neutral pill. Managed rows have no edit or remove action; Downloads links to
+  **Default paths** in Settings instead.
 - **Archive copies**: the default archive plus one row per named destination,
   with its folder, format, copy count and size on disk. Named rows have an
   enable switch, **Edit** and delete; **Add destination** opens the editor. The

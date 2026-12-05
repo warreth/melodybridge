@@ -46,11 +46,15 @@ page:
   uploading the loose JSON files works too. This route is always manual,
   never automatic.
 
-When an account imports liked songs, choose **Add to the built-in Liked Songs
-playlist** (default) or **Import as a separate playlist**. The built-in target
-merges several services, so the same song from Spotify and YouTube becomes one
-row with both source claims. The separate option behaves like any other
-imported playlist and does not touch the built-in favorites.
+When an account imports liked songs, choose **Liked Songs** (default) or
+**New playlist**. The built-in target merges several services, so the same song
+from Spotify and YouTube becomes one row with both source claims. The separate
+option behaves like any other imported playlist and does not touch the built-in
+favorites. Switching between the official Spotify login and the web session
+updates the same separate Spotify liked playlist instead of adding a second
+copy. The import dialog shows one Spotify row and a badge naming the route that
+will run: **Official API** when both routes are connected, **Web session**
+otherwise.
 
 Uploads are read file by file, and a zip is unpacked in memory: one CSV in an
 archive becomes one playlist. Each CSV becomes its own playlist, named after
@@ -121,8 +125,9 @@ reads) catches up. Prefer the file imports above, or use a burner account.
 What you get, and what to know:
 
 - Liked songs and every playlist the account can see, including private ones,
-  with the same Import button and the same Update behaviour as the official
-  connection.
+  through the same grouped Import row as the official connection. When both are
+  connected the official API wins and the row says so; this web session is the
+  fallback.
 - A Spotify link saved from the Playlists page tries the connected accounts
   first, the official app and then this session, which is what makes private
   playlists work. If no account can serve it, MelodyBridge falls back to public

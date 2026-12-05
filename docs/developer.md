@@ -325,7 +325,9 @@ Two reads carry the whole app and are shaped for it. `GetForDisplayAsync`
 returns a playlist with its tracks, but only the columns the pages and the
 exports read: a track row also holds the resolved lyrics and the cover url, and
 a playlist of a few thousand tracks would drag megabytes of text into memory
-for a table that never shows them.
+for a table that never shows them. Both reads count the track rows and return
+that count, except on a partial fetch, where the source's declared total stays
+visible. They do not write the stored column.
 
 `GetDownloadStatsAsync` counts the tracks per playlist for the playlist cards,
 and the index on (`PlaylistEntityId`, `DownloadStatus`, `FileSizeBytes`,
@@ -464,6 +466,8 @@ A flag writes `Tracks.ReviewKind` (`length`, `spectrum`, or both joined by `+`, 
 
 `Liked Songs` is one `Playlists` row with `IsSystemLiked` set and the id `system-liked`. `LikedPlaylistService.EnsureAsync` creates it at startup, protects it in `PlaylistQueries` together with Downloads, and keeps its target folder under `music_path`. On a fresh install with a Jellyfin connection it adds that connection to `LikedPlaylistConnections` with both favorite toggles on; an upgrade with a legacy Liked playlist is left alone until the user acts.
 
+The import dialog groups the official Spotify login and the unofficial web session into one service row. The row keeps the active provider's real name and source marker (`spotify:liked` or `spotify:web-liked`), so the two routes stay distinct in the data. The official route wins when both are connected; otherwise the web session is the fallback and the row carries a **Web session** badge. A separate liked import passes `existingPlaylistId`, so changing route updates an existing separate Spotify liked playlist instead of creating a second copy. `LikedSongsService.ImportLikedAsync` and `SyncSourceAsync` accept an `IProgress<LikedImportProgress>` and report the fetch, each merged track and the saving phase; the merge checks the caller's token per track.
+
 `PlaylistSources` holds the external liked sources (`Provider`, `AccountId`, `SourceUrl`, `DisplayName`, `SyncMode`, `AutoSyncEnabled`, `LastSyncedAt`, `LastAttemptAt`, `LastError`). `PlaylistTrackSources` is the claim table: one row per track and source, with the source's own external id. `LikedPlaylistConnections` holds the per-connection `PushFavorites` and `TwoWaySyncEnabled` switches. `AutoSyncBackgroundService` refreshes sources with **Auto** on about once an hour. `LastAttemptAt` stops a broken source from retrying on every poll; a partial fetch never runs the Mirror removal pass.
 
 `LikedSongsService` fetches one account's liked playlist and merges it. A track is matched against the existing Liked rows by `MELODY_ID`, normalised ISRC, recording MBID, or normalised artist and title with a five second duration tolerance. A match adds a claim and updates missing metadata; no second row or download is created. A new row is a normal pending row that the shared linker can fill from any playlist. A pending row with a different platform `MELODY_ID` but the same ISRC or recording is linked through `TrackLinker.TryLinkAsync`, so an existing file is reused. A Mirror source removes only the claims it no longer lists, and a row leaves only when no claim and no local pin remain. `LikedFavoritesService` pushes downloaded rows to the connections with **Push hearts**, using `IMediaServerFavoriteWriter`; it never creates a playlist. `DownloadsLibraryService.PublishTrackAsync` accepts a Liked row, writes the managed Jellyfin link for the chosen or first linked Jellyfin connection, and pushes the heart even when no Jellyfin library is linked.
@@ -471,6 +475,16 @@ A flag writes `Tracks.ReviewKind` (`length`, `spectrum`, or both joined by `+`, 
 `LikedSongsMigrationService` moves or clones a legacy liked playlist into `system-liked` in one transaction. It preserves the existing path, download state and archive copies, transfers the source and the media-server targets of its sync jobs, and can keep the old row as a plain copy. A kept copy loses its schedule and two-way flag; a publish job for a removed playlist is repointed at `system-liked`. A second run is a no-op.
 
 The 2-way poller loads `LikedPlaylistConnections` and polls favorites only for the connections with **Read hearts back** on. A server heart adds a claim through the media source (`media:<connection id>`). A complete read that no longer lists a claimed track removes that claim and writes a tombstone; the row stays while another source or a local pin claims it. A successful promotion writes the managed link, and a failed one leaves the old link and lands in Needs attention.
+
+### Progress reporting
+
+One reporter, `Components/Shared/ProgressReporter.razor`, draws a job head, a 6px track, optional stage chips and a meta line. It supports determinate, indeterminate, paused, stalled, complete and failed states, and always gives the bar an `aria-valuetext`. The surfaces that use it are the import dialog, the Liked Songs panel and migration summary, the manual source picker and the playlist download run on Playlists and PlaylistDetails.
+
+`RollingEta` in Core owns the estimate model: the last 12 completion intervals, no number before three samples, an overall-average fallback after ten seconds, a 5 second to 6 hour clamp, and paused, stalled and complete labels through `ProgressEtaText`. Use the monotonic stopwatch, not wall time. The label is recomputed on completions, not on every tick, so it stays stable between items. The playlist run uses the coordinator snapshot's `EtaSeconds`, which is captured once per completion for the same reason.
+
+An import passes `IProgress<LikedImportProgress>` through `LikedSongsService`; the merge loop checks the token and reports each track. Do not invent byte progress. A downloader or source picker that reports no bytes gets an indeterminate bar and elapsed time, never a percentage. Add a new progress surface by mapping its real counts and phases to the shared component, not by adding a second progress system.
+
+The Library page splits scan locations into two groups. `Music folders` holds user-added scan locations only; `Managed by MelodyBridge` holds the Downloads and Liked Songs folders owned by the built-in playlists. `LibraryViewData.MissingFolders` counts user folders only, so a missing managed folder never raises the page warning. Managed rows show a neutral `not created yet` state and carry no edit or remove action. Liked Songs is presented on the Playlists page as a built-in card with a heart mark, not as a separate sidebar entry.
 
 ## Two-way sync
 
