@@ -114,4 +114,5 @@ jobs:
         with:
           node-version: "22"
 
+      - run: bash scripts/sync-shared-ui.sh --check
       - run: node scripts/check-site.mjs

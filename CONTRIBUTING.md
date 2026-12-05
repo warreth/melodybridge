@@ -12,7 +12,7 @@ dotnet run --project MelodyBridge.Server
 
 yt-dlp must be on PATH (`pip3 install --user --break-system-packages yt-dlp`).
 Docker users can skip all of that: `compose.yml` runs the published image,
-`docker-compose.yml` builds from your checkout for development.
+`compose.dev.yml` builds from your checkout for development.
 
 ## Tests
 
@@ -41,6 +41,7 @@ The website in [site/](site/) is plain HTML, CSS and JavaScript. There is no
 build step and no package manager:
 
 ```bash
+bash scripts/sync-shared-ui.sh --check
 node scripts/check-site.mjs
 python3 -m http.server 8000 -d site
 ```
@@ -56,8 +57,8 @@ The production compose file is `compose.yml`. The copy users download is
 bash scripts/check-compose-drift.sh
 ```
 
-`docker-compose.yml` is the development build file and is intentionally not
-the published copy.
+`compose.dev.yml` is the development build file. The published stack is
+`compose.yml`, with `docker-compose.yml` and `site/compose.yml` kept identical.
 
 ## Pull requests
 

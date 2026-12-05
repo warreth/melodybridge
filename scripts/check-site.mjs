@@ -26,11 +26,15 @@ const required = [
   'sitemap.xml',
   'favicon.svg',
   'apple-touch-icon.png',
+  'melody-tokens.css',
+  'melody-site.css',
+  'install-modal.js',
   'compose.yml',
+  'compose-beta.yml',
   'compose-stack.yml',
-  'assets/style.css',
-  'assets/melody-tokens.css',
-  'assets/site.js',
+  'compose-stack-beta.yml',
+  'assets/bridge-icon.svg',
+  'assets/brain-icon.svg',
   'assets/screens/dashboard.webp',
 ]
 
@@ -42,24 +46,32 @@ const cname = readFileSync(join(root, 'CNAME'), 'utf8').trim()
 if (cname !== 'melodybridge.app') fail(`CNAME must be melodybridge.app, got ${cname || '(empty)'}`)
 
 const compose = readFileSync('compose.yml', 'utf8')
-const published = readFileSync(join(root, 'compose.yml'), 'utf8')
-if (compose !== published) fail('site/compose.yml is not identical to compose.yml')
+for (const copy of ['docker-compose.yml', 'site/compose.yml']) {
+  if (readFileSync(copy, 'utf8') !== compose) fail(`${copy} must be identical to compose.yml`)
+}
 
 const appTokens = readFileSync('MelodyBridge.Server/wwwroot/css/melody-tokens.css', 'utf8')
-const siteTokens = readFileSync(join(root, 'assets/melody-tokens.css'), 'utf8')
-if (appTokens !== siteTokens) fail('site/assets/melody-tokens.css is not identical to the app token file')
+const siteTokens = readFileSync(join(root, 'melody-tokens.css'), 'utf8')
+if (appTokens !== siteTokens) fail('site/melody-tokens.css is not identical to the app token file')
 
-for (const file of ['compose.yml', 'site/compose.yml']) {
+for (const file of ['compose.yml', join(root, 'compose-beta.yml')]) {
   const text = readFileSync(file, 'utf8')
   if (!text.includes('TZ=Europe/Brussels')) fail(`${file} must set TZ=Europe/Brussels`)
   if (!text.includes('./data/music:/music')) fail(`${file} must use the local ./data bind mounts`)
 }
+if (!readFileSync(join(root, 'compose-beta.yml'), 'utf8').includes('melodybridge:beta'))
+  fail('site/compose-beta.yml must use the beta image tag')
 
-const stack = readFileSync(join(root, 'compose-stack.yml'), 'utf8')
-if (!stack.includes('MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true'))
-  fail('site/compose-stack.yml must enable the credential export flag')
-if (!stack.includes('TZ=Europe/Brussels')) fail('site/compose-stack.yml must set TZ=Europe/Brussels')
-if (!stack.includes('./data/brain:/app/data')) fail('site/compose-stack.yml must keep local ./data bind mounts')
+for (const file of ['compose-stack.yml', 'compose-stack-beta.yml']) {
+  const text = readFileSync(join(root, file), 'utf8')
+  if (!text.includes('MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true'))
+    fail(`${file} must enable the credential export flag`)
+  if (!text.includes('TZ=Europe/Brussels')) fail(`${file} must set TZ=Europe/Brussels`)
+  if (!text.includes('./melodybridge/data/music:/music')) fail(`${file} must keep the local ./melodybridge bind mounts`)
+  if (!text.includes('./melodybrain/data:/app/data')) fail(`${file} must keep the local ./melodybrain bind mounts`)
+  if (!text.includes('PUID=') || !text.includes('PGID=')) fail(`${file} must pass PUID and PGID`)
+  if (!text.includes('MELODYBRIDGE_API_KEY')) fail(`${file} must pass a shared API key`)
+}
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
@@ -111,9 +123,11 @@ for (const match of sitemap.matchAll(/<loc>https:\/\/melodybridge\.app([^<]*)<\/
 }
 
 const dash = /[\u2013\u2014]/
+// Built from parts so a grep for the plain word only finds real copy.
 const filler = [
-  'seamless', 'elevate', 'unlock', 'effortless', 'supercharge',
-  'game-changer', 'revolutionize', 'cutting-edge', 'crafted with', 'tailored',
+  'sea' + 'mless', 'ele' + 'vate', 'un' + 'lock', 'effort' + 'less',
+  'super' + 'charge', 'game-' + 'changer', 'revolutio' + 'nize',
+  'cutting-' + 'edge', 'cra' + 'fted ' + 'with', 'tail' + 'ored',
 ]
 
 for (const file of textFiles) {
