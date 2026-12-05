@@ -1,6 +1,7 @@
 using Bunit;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
+using MelodyBridge.Infrastructure.Services;
 using MelodyBridge.Server.Components.Pages;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -89,6 +90,137 @@ public class LibraryPageUiTests
             "the configured location is listed");
         Assert.That(cut.Markup, Does.Contain("/music/rock"),
             "the location itself is listed");
+    }
+
+    [Test]
+    public void LibraryPage_KeepsManagedSystemFoldersOutOfTheMusicFolderList()
+    {
+        using (var db = _factory.CreateDbContext())
+        {
+            db.ScanLocations.RemoveRange(db.ScanLocations);
+            db.Playlists.AddRange(
+                new PlaylistEntity
+                {
+                    Id = SystemPlaylists.DownloadsId,
+                    Name = "Downloads",
+                    IsSystemDownloads = true,
+                },
+                new PlaylistEntity
+                {
+                    Id = SystemPlaylists.LikedId,
+                    Name = "Liked Songs",
+                    IsSystemLiked = true,
+                });
+            db.ScanLocations.AddRange(
+                new ScanLocationEntity { Path = "/music/Downloads" },
+                new ScanLocationEntity { Path = "/music/Liked Songs" },
+                new ScanLocationEntity { Path = "/music/missing" });
+            db.SaveChanges();
+        }
+
+        var cut = _ctx.Render<Library>();
+
+        cut.WaitForAssertion(() =>
+        {
+            var folders = cut.Find("[data-section='folders']");
+            var user = folders.QuerySelector("[data-group='user']");
+            var managed = folders.QuerySelector("[data-group='managed']");
+            Assert.That(user, Is.Not.Null);
+            Assert.That(managed, Is.Not.Null);
+            Assert.Multiple(() =>
+            {
+                Assert.That(user!.TextContent, Does.Not.Contain("/music/Downloads"),
+                    "the managed Downloads folder is not a user music folder");
+                Assert.That(user.TextContent, Does.Not.Contain("/music/Liked Songs"),
+                    "the managed Liked Songs folder is not a user music folder");
+                Assert.That(managed!.TextContent, Does.Contain("/music/Downloads"),
+                    "the managed group names the Downloads folder");
+                Assert.That(managed.TextContent, Does.Contain("/music/Liked Songs"),
+                    "the managed group names the Liked Songs folder");
+                Assert.That(managed.TextContent, Does.Contain("not created yet"),
+                    "a managed folder that does not exist has a neutral state");
+                Assert.That(managed.QuerySelectorAll("button").Length, Is.Zero,
+                    "managed folders carry no edit or remove action");
+                var missing = cut.FindAll(".location-card")
+                    .Single(row => row.TextContent.Contains("/music/missing"));
+                Assert.That(missing.TextContent, Does.Contain("not on disk"),
+                    "a genuinely missing user folder keeps its warning");
+                Assert.That(cut.Find(".lib-alert").TextContent, Does.Contain("1 music folder"),
+                    "the warning counts user folders only, not the two managed folders");
+            });
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public async Task LibraryPage_ShowsManagedFolderCounts_WithoutAWarning()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-lib-managed-{Guid.NewGuid():N}");
+        var userFolder = Path.Combine(root, "music");
+        var downloads = Path.Combine(root, "Downloads");
+        var liked = Path.Combine(root, "Liked Songs");
+        Directory.CreateDirectory(userFolder);
+        Directory.CreateDirectory(downloads);
+        Directory.CreateDirectory(liked);
+        try
+        {
+            var settings = _ctx.Services.GetRequiredService<SettingsStore>();
+            await settings.SetAsync("music_path", root);
+            using (var db = _factory.CreateDbContext())
+            {
+                db.ScanLocations.RemoveRange(db.ScanLocations);
+                db.Playlists.AddRange(
+                    new PlaylistEntity
+                    {
+                        Id = SystemPlaylists.DownloadsId,
+                        Name = "Downloads",
+                        IsSystemDownloads = true,
+                    },
+                    new PlaylistEntity
+                    {
+                        Id = SystemPlaylists.LikedId,
+                        Name = "Liked Songs",
+                        IsSystemLiked = true,
+                    });
+                db.ScanLocations.AddRange(
+                    new ScanLocationEntity { Path = userFolder },
+                    new ScanLocationEntity { Path = downloads },
+                    new ScanLocationEntity { Path = liked });
+                db.Tracks.Add(new TrackEntity
+                {
+                    PlaylistEntityId = SystemPlaylists.DownloadsId,
+                    MelodyId = "mb-managed-one",
+                    Title = "Managed One",
+                    CurrentPath = Path.Combine(downloads, "one.mp3"),
+                    FileSizeBytes = 2048,
+                });
+                db.SaveChanges();
+            }
+
+            var cut = _ctx.Render<Library>();
+
+            cut.WaitForAssertion(() =>
+            {
+                var managed = cut.Find("[data-group='managed']");
+                var downloadsRow = managed.QuerySelector("[data-managed-folder='Downloads']");
+                Assert.That(downloadsRow, Is.Not.Null);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(downloadsRow!.TextContent, Does.Contain("1 file"),
+                        "a managed folder that exists shows its file count");
+                    Assert.That(downloadsRow.TextContent, Does.Not.Contain("not created yet"));
+                    Assert.That(cut.FindAll(".lib-alert"), Is.Empty,
+                        "managed folders never raise the missing-folder warning");
+                    Assert.That(cut.Find("[data-figure='managed']").TextContent,
+                        Does.Contain("2"), "the summary counts both managed folders");
+                    Assert.That(cut.Find("[data-figure='folders']").TextContent,
+                        Does.Contain("1"), "the music folder count stays user-only");
+                });
+            }, TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
     }
 
     [Test]

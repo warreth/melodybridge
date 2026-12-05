@@ -741,7 +741,16 @@ public class LibraryLocationsTests
 
             cut.FindAll(".archive-default-row button")
                 .First(b => b.TextContent.Trim() == "Edit").Click();
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.FindAll("input[placeholder='/archive-opus']"), Has.Count.EqualTo(1),
+                    "the destination editor is open before its fields are read"),
+                TimeSpan.FromSeconds(3));
             cut.Find("input[placeholder='/archive-opus']").Change("");
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.FindAll("button")
+                        .Any(b => b.TextContent.Trim() == "Save destination"), Is.True,
+                    "the save action is in the editor before it is clicked"),
+                TimeSpan.FromSeconds(3));
             cut.FindAll("button").First(b => b.TextContent.Trim() == "Save destination").Click();
 
             cut.WaitForAssertion(() =>

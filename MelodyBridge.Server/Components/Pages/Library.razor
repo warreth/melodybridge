@@ -56,18 +56,26 @@
                 : "")
         </span>
     </div>
+    @if (view.ManagedFolderCount > 0)
+    {
+        <div class="lib-figure" data-figure="managed">
+            <strong>@view.ManagedFolderCount</strong>
+            <span>@(view.ManagedFolderCount == 1 ? "managed folder" : "managed folders")</span>
+        </div>
+    }
     <span class="lib-summary-note">
         @(view.Measuring ? "Measuring files…" : $"Last scan {view.LastScanText}")
     </span>
 </section>
 
-@if (view.MissingCount > 0)
+@if (view.MissingFolders > 0)
 {
     <p class="lib-alert">
         <Icon Name="alert" Size="15" />
         <span>
-            @(view.MissingCount == 1 ? "1 folder is" : $"{view.MissingCount} folders are")
-            not on disk, so a scan skips @(view.MissingCount == 1 ? "it" : "them").
+            @(view.MissingFolders == 1
+                ? "1 music folder is not on disk, so a scan skips it."
+                : $"{view.MissingFolders} music folders are not on disk, so a scan skips them.")
             Fix the path, or remove the folder to clear the warning.
         </span>
     </p>
@@ -108,63 +116,132 @@
 <section class="panel-card lib-section" data-section="folders">
     <div class="lib-section-head">
         <div>
-            <h2>Music folders <span class="lib-count">@view.Folders.Count</span></h2>
-            <p>Scanned for tagged files. A download adds its own folder here, so this list grows on its own.</p>
+            <h2>Music folders <span class="lib-count">@view.MusicFolderCount</span></h2>
+            <p>
+                Folders you add are scanned for tagged files. The Downloads and Liked Songs
+                folders are managed by MelodyBridge and are not part of this count.
+            </p>
         </div>
         <button class="btn-modern ghost small" @onclick="ShowAddLocation">
             <Icon Name="plus" Size="14" /> Add folder
         </button>
     </div>
 
-    @if (view.Folders.Count == 0)
-    {
-        <EmptyState IconName="folder" Title="No music folders yet">
-            Add the folder that already holds your music. Download folders appear here by themselves.
-        </EmptyState>
-    }
-    else
-    {
-        <ul class="lib-list">
-            @foreach (var folder in view.Folders)
-            {
-                <li class="lib-row location-card">
-                    <span class="lib-row-icon @(folder.Missing ? "bad" : null)">
-                        <Icon Name="@(folder.Missing ? "alert" : "folder")" Size="16" />
-                    </span>
-                    <div class="lib-row-main">
-                        <code class="lib-row-path library-row-path">@folder.Path</code>
-                        <small>
-                            @folder.Files @(folder.Files == 1 ? "file" : "files")
-                            <span aria-hidden="true">·</span>
-                            @folder.Size
-                            <span aria-hidden="true">·</span>
-                            @folder.Schedule
-                            <span aria-hidden="true">·</span>
-                            last scan @folder.LastScan
-                        </small>
-                    </div>
-                    <div class="lib-row-side">
-                        <span class="lib-row-state">
-                            @if (folder.Missing)
-                            {
-                                <StatusPill Variant="err">not on disk</StatusPill>
-                            }
-                            @if (folder.Live)
-                            {
-                                <StatusPill Variant="neutral">live</StatusPill>
-                            }
+    <div class="lib-group" data-group="user">
+        <div class="lib-group-head">
+            <h3>Added by you</h3>
+            <span>@view.MusicFolderCount @(view.MusicFolderCount == 1 ? "folder" : "folders")</span>
+        </div>
+
+        @if (view.Folders.Count == 0)
+        {
+            <EmptyState IconName="folder" Title="No music folders yet">
+                Add the folder that already holds your music. Managed download folders are listed below.
+            </EmptyState>
+        }
+        else
+        {
+            <ul class="lib-list">
+                @foreach (var folder in view.Folders)
+                {
+                    <li class="lib-row location-card">
+                        <span class="lib-row-icon @(folder.Missing ? "bad" : null)">
+                            <Icon Name="@(folder.Missing ? "alert" : "folder")" Size="16" />
                         </span>
-                        <div class="lib-row-actions">
-                            <button class="btn-modern ghost small" @onclick="() => ShowEditFolder(folder)">Edit</button>
-                            <button class="btn-modern ghost small" @onclick="() => AskRemoveFolder(folder)">Remove</button>
+                        <div class="lib-row-main">
+                            <code class="lib-row-path library-row-path">@folder.Path</code>
+                            <small>
+                                @folder.Files @(folder.Files == 1 ? "file" : "files")
+                                <span aria-hidden="true">·</span>
+                                @folder.Size
+                                <span aria-hidden="true">·</span>
+                                @folder.Schedule
+                                <span aria-hidden="true">·</span>
+                                last scan @folder.LastScan
+                            </small>
                         </div>
-                    </div>
-                </li>
-            }
-        </ul>
-        <p class="lib-hint">
-            Removing a folder stops scanning and watching it. The files on disk are never deleted.
-        </p>
+                        <div class="lib-row-side">
+                            <span class="lib-row-state">
+                                @if (folder.Missing)
+                                {
+                                    <StatusPill Variant="err">not on disk</StatusPill>
+                                }
+                                @if (folder.Live)
+                                {
+                                    <StatusPill Variant="neutral">live</StatusPill>
+                                }
+                            </span>
+                            <div class="lib-row-actions">
+                                <button class="btn-modern ghost small" @onclick="() => ShowEditFolder(folder)">Edit</button>
+                                <button class="btn-modern ghost small" @onclick="() => AskRemoveFolder(folder)">Remove</button>
+                            </div>
+                        </div>
+                    </li>
+                }
+            </ul>
+            <p class="lib-hint">
+                Removing a folder stops scanning and watching it. The files on disk are never deleted.
+            </p>
+        }
+    </div>
+
+    @if (view.ManagedFolders.Count > 0)
+    {
+        <div class="lib-group" data-group="managed">
+            <div class="lib-group-head">
+                <h3>Managed by MelodyBridge</h3>
+                <span>@view.ManagedFolderCount @(view.ManagedFolderCount == 1 ? "folder" : "folders")</span>
+            </div>
+            <ul class="lib-list">
+                @foreach (var managed in view.ManagedFolders)
+                {
+                    <li class="lib-row is-managed managed-folder-card" data-managed-folder="@managed.Name">
+                        <span class="lib-row-icon managed">
+                            <Icon Name="@(managed.IsDownloads ? "download" : "heart")" Size="16" />
+                        </span>
+                        <div class="lib-row-main">
+                            <span class="lib-row-title">
+                                @managed.Name
+                                <StatusPill Variant="info">managed</StatusPill>
+                            </span>
+                            <code class="lib-row-path library-row-path">@managed.Path</code>
+                            <small>
+                                @if (managed.Exists)
+                                {
+                                    <text>@managed.Files @(managed.Files == 1 ? "file" : "files") · @managed.Size</text>
+                                }
+                                else
+                                {
+                                    <text>Created on the first @(managed.IsDownloads
+                                        ? "download"
+                                        : "import")</text>
+                                }
+                            </small>
+                        </div>
+                        <div class="lib-row-side">
+                            <span class="lib-row-state">
+                                @if (!managed.Exists)
+                                {
+                                    <StatusPill Variant="neutral">not created yet</StatusPill>
+                                }
+                            </span>
+                            <div class="lib-row-actions">
+                                @if (managed.IsDownloads)
+                                {
+                                    <a class="btn-modern ghost small" href="/settings#paths">
+                                        <Icon Name="sliders" Size="13" /> Default paths
+                                    </a>
+                                }
+                            </div>
+                        </div>
+                    </li>
+                }
+            </ul>
+            <p class="lib-hint">
+                These folders are created on demand. They never count as missing music
+                folders, so they do not raise the warning above.
+            </p>
+        </div>
     }
 </section>
 
@@ -642,6 +719,7 @@
     [Inject] private ArchiveBackfillService Backfill { get; set; } = default!;
 
     private List<ScanLocationEntity> locations = new();
+    private List<ManagedSystemFolder> managedSystemFolders = new();
     private List<string> archiveRoots = new();
     private Dictionary<string, string> archiveOwners = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<int, LocationFootprint> footprints = new();
@@ -664,9 +742,13 @@
     private bool disposed;
     private List<ArchiveProfileEntity> loadedProfiles = new();
 
-    /// <summary>Folders that hold tracks: everything outside an archive root.</summary>
+    /// <summary>Folders that hold tracks: everything outside an archive root
+    /// and outside a folder the app manages for a built-in playlist.</summary>
     private List<ScanLocationEntity> MusicLocations
-        => locations.Where(loc => !IsArchivePath(loc)).ToList();
+        => locations.Where(loc => !IsArchivePath(loc) && !IsManagedSystemFolder(loc)).ToList();
+
+    private bool IsManagedSystemFolder(ScanLocationEntity loc)
+        => managedSystemFolders.Any(folder => PlaylistStore.PathsEqual(loc.Path, folder.Path));
 
     private List<ScanLocationEntity> ArchiveLocations
         => locations.Where(IsArchivePath).ToList();
@@ -685,6 +767,28 @@
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         locations = await db.ScanLocations.ToListAsync();
+        var musicPath = await Settings.GetAsync("music_path", "/music");
+        var playlistFolders = await Settings.GetBoolAsync("playlist_folders", true);
+        // The built-in playlists register their own download folder for the
+        // scanner. That folder is managed by the app, not a user library
+        // folder, so it never becomes a missing-folder warning on this page.
+        var systemFolders = await db.Playlists.AsNoTracking()
+            .Where(p => p.IsSystemDownloads || p.IsSystemLiked)
+            .Select(p => new { p.TargetDirectory, p.Name, p.IsSystemDownloads })
+            .ToListAsync();
+        managedSystemFolders.Clear();
+        foreach (var system in systemFolders)
+        {
+            var folder = PlaylistStore.EffectivePlaylistFolder(
+                system.TargetDirectory, musicPath, system.Name, playlistFolders);
+            if (string.IsNullOrWhiteSpace(folder)
+                || PlaylistStore.PathsEqual(folder, musicPath))
+            {
+                continue;
+            }
+            managedSystemFolders.Add(new ManagedSystemFolder(
+                system.Name, folder, system.IsSystemDownloads));
+        }
 
         var playlistArchiveDirs = await db.Playlists.AsNoTracking()
             .Where(p => p.ArchiveDirectory != null && p.ArchiveDirectory != "")
@@ -788,7 +892,6 @@
         ApplyFootprint();
 
         var mediaServers = await ServerProfiles.GetAllAsync();
-        var musicPath = await Settings.GetAsync("music_path", "/music");
         var managedLibraries = managedProfiles.Select(profile =>
         {
             var owner = profile.ManagedBy ?? "";
@@ -895,6 +998,26 @@
             existence.TryGetValue(loc.Id, out var ok) && !ok,
             loc.LiveMonitoring)).ToList();
 
+        var managedFolders = managedSystemFolders
+            .Select(managed =>
+            {
+                var loc = locations.FirstOrDefault(candidate =>
+                    PlaylistStore.PathsEqual(candidate.Path, managed.Path));
+                var exists = loc is not null
+                    ? existence.TryGetValue(loc.Id, out var present) && present
+                    : Directory.Exists(managed.Path);
+                return new LibraryManagedFolder(
+                    managed.Name,
+                    managed.Path,
+                    loc is null ? 0 : FileCount(loc),
+                    loc is null ? "0 B" : FolderSizeText(loc),
+                    exists,
+                    managed.IsDownloads);
+            })
+            .OrderByDescending(folder => folder.IsDownloads)
+            .ThenBy(folder => folder.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+
         var defaultFacts = FolderFacts(defaultArchivePath);
         var destinations = new List<LibraryDestination>
         {
@@ -945,6 +1068,7 @@
         return new LibraryViewData
         {
             Folders = folders,
+            ManagedFolders = managedFolders,
             Destinations = destinations,
             ManagedLibraries = managedLibraries,
             LooseArchives = loose,
@@ -1042,6 +1166,9 @@
     private void OnBackfillChanged() => _ = InvokeAsync(StateHasChanged);
 
     private sealed record LocationFootprint(int Files, long Bytes);
+
+    private sealed record ManagedSystemFolder(
+        string Name, string Path, bool IsDownloads);
 
     private static void RememberSize(Dictionary<string, long?> byPath, string path, long? size)
     {

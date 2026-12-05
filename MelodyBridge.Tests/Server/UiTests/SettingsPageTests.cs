@@ -519,7 +519,20 @@ public class SettingsPageTests
                 Assert.That(cut.Markup, Does.Contain("Music library folder"));
                 Assert.That(cut.Markup, Does.Contain("Opus archive"));
             }, TimeSpan.FromSeconds(3));
-            cut.FindAll("button").First(b => b.TextContent.Trim() == "Save profile").Click();
+            cut.WaitForAssertion(() =>
+            {
+                var saves = cut.FindAll("button")
+                    .Where(b => b.TextContent.Trim() == "Save profile").ToList();
+                Assert.That(saves, Has.Count.EqualTo(1),
+                    "the profile editor is ready before it is saved");
+                Assert.That(saves[0].HasAttribute("disabled"), Is.False);
+            }, TimeSpan.FromSeconds(3));
+            cut.FindAll("button").Single(b => b.TextContent.Trim() == "Save profile").Click();
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.FindAll("button")
+                        .Any(b => b.TextContent.Trim() == "Save profile"), Is.False,
+                    "the save closed the profile editor"),
+                TimeSpan.FromSeconds(5));
 
             cut.WaitForAssertion(() =>
             {

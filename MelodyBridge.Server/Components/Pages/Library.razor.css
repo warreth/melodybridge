@@ -233,3 +233,27 @@
     justify-content: flex-end;
     width: 34px;
 }
+
+/* Two groups in one section: folders the user added, then the folders the
+   app manages for built-in playlists. The managed rows carry no edit or
+   remove action. */
+.lib-group { margin-top: .85rem; }
+.lib-group + .lib-group {
+    padding-top: .9rem;
+    border-top: 1px solid var(--border);
+}
+.lib-group-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .75rem;
+    margin-bottom: .4rem;
+}
+.lib-group-head h3 { margin: 0; font-size: .84rem; font-weight: 650; }
+.lib-group-head span { color: var(--muted-2); font-size: .72rem; }
+
+.lib-row.is-managed {
+    border-left: 3px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+    background: var(--surface-3);
+}
+.lib-row-icon.managed { color: var(--accent-text); }

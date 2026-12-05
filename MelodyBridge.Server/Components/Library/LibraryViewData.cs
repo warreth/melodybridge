@@ -14,6 +14,16 @@ public sealed record LibraryFolder(
     bool Missing,
     bool Live);
 
+/// <summary>One folder the app manages for a built-in playlist. It is shown
+/// in its own group and never counts as a user music folder.</summary>
+public sealed record LibraryManagedFolder(
+    string Name,
+    string Path,
+    int Files,
+    string Size,
+    bool Exists,
+    bool IsDownloads);
+
 /// <summary>One place archive copies are written: the default archive or a
 /// named profile. The editing dialogs live outside the layouts, so every
 /// layout only has to render this.</summary>
@@ -65,6 +75,7 @@ public sealed record LibraryLooseArchive(
 public sealed class LibraryViewData
 {
     public IReadOnlyList<LibraryFolder> Folders { get; init; } = [];
+    public IReadOnlyList<LibraryManagedFolder> ManagedFolders { get; init; } = [];
     public IReadOnlyList<LibraryDestination> Destinations { get; init; } = [];
     public IReadOnlyList<ManagedJellyfinLibrary> ManagedLibraries { get; init; } = [];
     public IReadOnlyList<LibraryLooseArchive> LooseArchives { get; init; } = [];
@@ -78,6 +89,7 @@ public sealed class LibraryViewData
 
     /// <summary>Folders that hold tracks, which is what a reader calls "my library".</summary>
     public int MusicFolderCount { get; init; }
+    public int ManagedFolderCount => ManagedFolders.Count;
     public int ArchiveLocationCount { get; init; }
     public string LastScanText { get; init; } = "never";
 
