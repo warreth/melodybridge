@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guide | MelodyBridge</title>
+  <meta name="description" content="A short MelodyBridge guide: Docker folders, Simple and Advanced mode, accounts, downloads, Liked Songs, two-way sync and publishing.">
+  <meta name="theme-color" content="#0F766E">
+  <link rel="canonical" href="https://melodybridge.app/guide.html">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/melody-tokens.css">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <nav class="family" aria-label="Melody sites">
+        <a class="family-link is-active" href="https://melodybridge.app" aria-current="page">
+          <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect width="24" height="24" rx="5.5" fill="#0F766E"/>
+            <g fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 18h18"/>
+              <path d="M5 18v-5a7 7 0 0 1 14 0v5"/>
+              <path d="M9 18v-4"/>
+              <path d="M12 18v-7"/>
+              <path d="M15 18v-4"/>
+            </g>
+          </svg>
+          MelodyBridge
+        </a>
+        <a class="family-link" href="https://brain.melodybridge.app">
+          <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect width="24" height="24" rx="5.5" fill="#E6F4F2"/>
+            <g fill="none" stroke="#0F766E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.3 4.7a3 3 0 0 0-2.8 2.1 3.2 3.2 0 0 0-1.8 5.5 3.2 3.2 0 0 0 2.6 5.5 3 3 0 0 0 4-1.6V6.2a2 2 0 0 0-2-1.5Z"/>
+              <path d="M14.7 4.7a3 3 0 0 1 2.8 2.1 3.2 3.2 0 0 1 1.8 5.5 3.2 3.2 0 0 1-2.6 5.5 3 3 0 0 1-4-1.6V6.2a2 2 0 0 1 2-1.5Z"/>
+              <path d="M6.6 9.5h2.2"/>
+              <path d="M6.9 13.8h1.9"/>
+              <path d="M17.4 9.5h-2.2"/>
+              <path d="M17.1 13.8h-1.9"/>
+            </g>
+          </svg>
+          MelodyBrain
+        </a>
+      </nav>
+
+      <nav class="site-nav" aria-label="Main">
+        <a class="site-link" href="guide.html" aria-current="page">Guide</a>
+        <a class="site-link" href="api.html">API</a>
+        <a class="site-link github" href="https://github.com/warreth/melodybridge" rel="noopener">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          GitHub
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero">
+      <div class="container">
+        <p class="eyebrow">Guide</p>
+        <h1>A short guide to the app.</h1>
+        <p>Docker, modes, accounts, downloads, likes and publishing. If you read one section, read the first.</p>
+      </div>
+    </section>
+
+    <div class="container guide-layout">
+      <aside class="toc">
+        <p>On this page</p>
+        <nav aria-label="Guide sections">
+          <a href="#docker">Docker and folders</a>
+          <a href="#modes">Simple and Advanced</a>
+          <a href="#accounts">Accounts and sources</a>
+          <a href="#downloads">Downloads and quality</a>
+          <a href="#library">Library and archives</a>
+          <a href="#liked">Liked Songs</a>
+          <a href="#two-way-sync">Two-way sync</a>
+          <a href="#publishing">Publishing</a>
+          <a href="#upgrading">Upgrading and backups</a>
+          <a href="#settings">Settings and help</a>
+        </nav>
+      </aside>
+
+      <article>
+        <section class="guide-section" id="docker">
+          <h2>Docker and folders</h2>
+          <p>MelodyBridge runs in one container next to FlareSolverr. Start from an empty folder:</p>
+          <pre class="code-block"><span class="prompt">$</span>mkdir melodybridge &amp;&amp; cd melodybridge
+<span class="prompt">$</span>wget https://melodybridge.app/compose.yml
+<span class="prompt">$</span>docker compose up -d</pre>
+          <p>Open <code>http://localhost:3333</code>. The first start creates a <code>data</code> folder with three subfolders:</p>
+          <div class="table-wrap">
+            <table class="folder-table">
+              <thead>
+                <tr><th>Host folder</th><th>Inside the app</th><th>What lives there</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>./data/music</code></td><td><code>/music</code></td><td>Downloaded tracks, one folder per playlist</td></tr>
+                <tr><td><code>./data/playlists</code></td><td><code>/app/playlists</code></td><td>M3U files written by publish jobs</td></tr>
+                <tr><td><code>./data/app</code></td><td><code>/app/state</code></td><td>SQLite database, covers and tool logins</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Paths you type in settings are always the right-hand column. The app cannot see your host paths. Point Jellyfin, Plex or Navidrome at <code>./data/music</code> on the host side.</p>
+          <div class="note"><strong>Local only.</strong> The compose file binds to <code>127.0.0.1:3333</code>. Put a reverse proxy with authentication and TLS in front before other machines can reach it.</div>
+          <p>FlareSolverr is included for the Lucida plugin. It stays on the internal network and is never published to the host. If you use Podman, the same commands work with <code>podman compose</code>.</p>
+        </section>
+
+        <section class="guide-section" id="modes">
+          <h2>Simple and Advanced</h2>
+          <p>The first start asks which interface you want. You can switch at any time with the toggle at the top of the sidebar.</p>
+          <ul>
+            <li><strong>Simple</strong> keeps the app to playlists, downloads, attention, plugins and sync jobs. The dashboard shows a two-step checklist.</li>
+            <li><strong>Advanced</strong> adds the library tools, one-song downloads, sync diagnostics, API access, logs and every settings tab.</li>
+          </ul>
+          <p>Neither mode changes what the app can do. Simple hides the tools you do not need on day one.</p>
+        </section>
+
+        <section class="guide-section" id="accounts">
+          <h2>Accounts and sources</h2>
+          <p>Public Spotify and YouTube links work without a login. A source account adds private playlists, saved songs and a wider search.</p>
+          <p>Open <strong>Settings, Accounts</strong> for Spotify, YouTube, Apple Music, Tidal, Qobuz and Deezer. Web sessions for Spotify and Apple are unofficial: they use a browser cookie you copy in. Public links need none of that.</p>
+          <p>Open <strong>Plugins</strong> to set which download sources are enabled and in what order. The waterfall tries them from top to bottom and stops at the first file that passes your quality bar.</p>
+
+          <h3 id="qobuz">Qobuz</h3>
+          <p>Paste an X-User-Auth-Token from a signed-in Qobuz browser session. qobuz-dlp runs inside the image, so there is no extra tool to install.</p>
+
+          <h3 id="tidal">Tidal and Rhythmax</h3>
+          <p>Tidal takes a token or an <code>auth.json</code> file. Rhythmax uses the same Tidal login and appears as a separate plugin route.</p>
+
+          <h3 id="deezer">Deezer</h3>
+          <p>Deezer takes the <code>arl</code> cookie from a signed-in browser session. deemix does the download.</p>
+
+          <h3 id="jumo">Jumo</h3>
+          <p>No account. Jumo searches public Qobuz pages and downloads what it finds.</p>
+
+          <h3 id="lucida">Lucida</h3>
+          <p>Lucida searches public music sites and solves a Cloudflare challenge through FlareSolverr. The compose file starts the solver for you.</p>
+
+          <h3 id="flacmusic">FLAC Music</h3>
+          <p>No account. A public search route for lossless files when the main sources come up empty.</p>
+
+          <h3 id="slskd">Soulseek</h3>
+          <p>Connect your own slskd instance with its URL, API key and download folder. MelodyBridge uses the files slskd already saves.</p>
+        </section>
+
+        <section class="guide-section" id="downloads">
+          <h2>Downloads and quality</h2>
+          <p>Open <strong>Playlists</strong>, paste a link and press <strong>Fetch and save</strong>. The track list is stored in the local database. Open the playlist and press <strong>Download missing</strong> to start the waterfall.</p>
+          <p>Every playlist gets its own folder under the music path, named after the playlist. A file carries the title, artist, album, track number and a <code>MELODY_ID</code> that links it to its row. Re-adding a playlist finds those files instead of downloading them again.</p>
+          <h3 id="quality">Quality and checks</h3>
+          <p>Quality is a per-playlist setting. Presets cover space saver, high quality and lossless, or type an exact format such as <code>flac</code> or <code>opus:192</code>.</p>
+          <ul>
+            <li><strong>Strict quality</strong> accepts only the chosen quality. A track that no source can deliver fails with the reason.</li>
+            <li><strong>Fallback</strong> steps down to the best lower quality an enabled plugin declares, never above your choice.</li>
+            <li><strong>Quality check</strong> probes the real bitrate and length, then runs a spectral check. A file that claims 320 kbps but holds less is flagged for review.</li>
+          </ul>
+          <p>Need one song? Open <strong>Downloads</strong>, press <strong>Download a song</strong>, search by artist and title, or paste a YouTube, SoundCloud or Bandcamp link. The file lands in the built-in Downloads playlist until you like it or add it to a fixed playlist.</p>
+        </section>
+
+        <section class="guide-section" id="library">
+          <h2>Library and archives</h2>
+          <p>Every playlist downloads into its own folder under the music path. The file carries a <code>MELODY_ID</code> tag that ties it to its row, so a re-added playlist finds the music instead of downloading it again. The library scan runs at startup and after every change, and repairs file links it can prove.</p>
+          <p><strong>Hardlink duplicates</strong> is optional. When the same recording already exists in the right quality, a second playlist gets a hard link to the same bytes. A different quality pauses the track for a choice instead of guessing. On a different drive the file downloads normally.</p>
+          <p><strong>Archive copies</strong> give a download a second home. Set a default archive folder and format under Settings, Default paths, or add named profiles on the Library page. Copies are local ffmpeg conversions from the one download, so a FLAC archive and an Opus stream copy do not mean two internet fetches. A managed Jellyfin library can keep its own album layout from the same files.</p>
+        </section>
+
+        <section class="guide-section" id="liked">
+          <h2>Liked Songs</h2>
+          <p><strong>Liked Songs</strong> is a built-in playlist beside Downloads. It cannot be removed. Spotify, YouTube and Apple Music accounts can link their saved songs to it, and the import can merge older playlists into the same list.</p>
+          <p>A song in Liked Songs gets its own file and managed link, so it behaves like any other track: download it, archive it, or publish it. A like on a connected Jellyfin or Subsonic server can add the song to the same list.</p>
+          <p>Importing liked songs as a separate playlist is still possible. The import dialog offers <strong>Liked Songs</strong> or <strong>New playlist</strong>; pick one destination for the import.</p>
+        </section>
+
+        <section class="guide-section" id="two-way-sync">
+          <h2>Two-way sync</h2>
+          <p>For Jellyfin and Subsonic servers, a small poller runs every five minutes. New items on the server become local rows. A song the server marks as a favorite lands in Liked Songs. A heart you remove in MelodyBridge is sent back to the server.</p>
+          <p>An existing row that a server favorite touches is pinned, so a later cleanup does not take it away. If the server already has a file at a lower quality, MelodyBridge may upgrade that row once; it never replaces a file silently on every sync.</p>
+          <p>Plex heart sync is not available yet. Plex playlists and publication work normally.</p>
+        </section>
+
+        <section class="guide-section" id="publishing">
+          <h2>Publishing</h2>
+          <p>Publishing has two parts. A <strong>media server connection</strong> holds one Jellyfin, Plex or Subsonic server URL and its credentials, under Settings, Media servers. A <strong>publish profile</strong> adds the playlist name, the source copy and the path rules for one destination.</p>
+          <p>Open <strong>Sync jobs</strong>, create a job and tick one or more publish profiles. One job can write an M3U file and push the same playlist to Jellyfin, Plex and Navidrome. Each destination keeps its own naming, so changing the M3U player's mount does not change what Jellyfin sees.</p>
+          <ul>
+            <li><strong>M3U</strong> files go to the playlists folder, <code>/app/playlists</code> in Docker.</li>
+            <li><strong>Jellyfin and Subsonic</strong> publish through the server API. Favorites can follow.</li>
+            <li><strong>Plex</strong> publishes playlists through its API. Heart sync stays out of scope.</li>
+            <li><strong>Schedules</strong> run a job every few hours or on a fixed daily time.</li>
+          </ul>
+          <p>If the server runs on the same machine as Docker, use <code>http://host.docker.internal:8096</code> for Jellyfin, <code>:32400</code> for Plex or <code>:4533</code> for Navidrome.</p>
+        </section>
+
+        <section class="guide-section" id="upgrading">
+          <h2>Upgrading and backups</h2>
+          <p>Pull the new image and restart the stack:</p>
+          <pre class="code-block"><span class="prompt">$</span>docker compose pull
+<span class="prompt">$</span>docker compose up -d</pre>
+          <p>The database migrates itself on start. Your music, playlists and app state stay in <code>./data</code>; an image update does not touch them.</p>
+          <p>Back up <code>./data/app</code> before a big upgrade. It holds the SQLite database and the tool logins. The music folder is yours to back up like any other library. If you use the beta channel, expect rougher edges between releases.</p>
+        </section>
+
+        <section class="guide-section" id="settings">
+          <h2>Settings and help</h2>
+          <p>Settings covers accounts, paths, quality, network access, notifications and appearance. Advanced holds download limits, dedup, logging, maintenance and the API key. The <a href="api.html">API page</a> lists the external endpoints.</p>
+          <p>The appearance tab offers light, dark and auto, plus an accent color. The default teal is the one used across the Melody sites.</p>
+          <p>Something broken? Open <strong>Needs attention</strong> first; failed downloads, quality reviews and login problems land there with a reason. For bugs and feature requests, use the <a href="https://github.com/warreth/melodybridge/issues" rel="noopener">GitHub issue tracker</a>.</p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="footer-brand" href="https://melodybridge.app">
+        <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect width="24" height="24" rx="5.5" fill="#0F766E"/>
+          <g fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 18h18"/>
+            <path d="M5 18v-5a7 7 0 0 1 14 0v5"/>
+            <path d="M9 18v-4"/>
+            <path d="M12 18v-7"/>
+            <path d="M15 18v-4"/>
+          </g>
+        </svg>
+        MelodyBridge
+      </a>
+      <nav class="footer-links" aria-label="Project links">
+        <a href="guide.html">Guide</a>
+        <a href="api.html">API</a>
+        <a href="https://github.com/warreth/melodybridge/blob/main/docs/developer.md">Developer guide</a>
+        <a href="https://github.com/warreth/melodybridge" rel="noopener">GitHub</a>
+        <a href="https://github.com/sponsors/warreth" rel="noopener">Sponsor</a>
+      </nav>
+      <p class="footer-note">AGPL v3. Built in spare time.</p>
+    </div>
+  </footer>
+</body>
+</html>
