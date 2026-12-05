@@ -9,8 +9,9 @@
   <link rel="canonical" href="https://melodybridge.app/">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="assets/melody-tokens.css">
-  <link rel="stylesheet" href="assets/style.css">
+  <link rel="stylesheet" href="melody-tokens.css">
+  <link rel="stylesheet" href="melody-site.css">
+  <script src="install-modal.js" defer></script>
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="MelodyBridge">
@@ -68,17 +69,17 @@
 
   <main id="main">
     <section class="hero">
-      <div class="container hero-grid">
-        <div>
+      <div class="container">
+        <div class="hero-copy">
           <p class="eyebrow">Self-hosted music toolbox</p>
           <h1>Your playlists, on your own machine.</h1>
           <p class="lede">
-            Paste a playlist link, download the tracks, and keep the files
-            where you want them. MelodyBridge runs in Docker beside the media
-            server you already use.
+            Paste a playlist link, download the tracks, and keep the files where
+            you want them. MelodyBridge runs in Docker beside the media server
+            you already use.
           </p>
           <div class="hero-actions">
-            <a class="button primary" href="#quick-start">Start with Docker</a>
+            <button class="button primary" type="button" data-install-open>Install with Docker</button>
             <a class="button secondary" href="guide.html">Read the guide</a>
           </div>
           <p class="hero-meta">Docker or Podman. State in <code class="inline">./data</code>. Listens on localhost only.</p>
@@ -166,67 +167,26 @@
     </section>
 
     <section class="section" id="quick-start">
-      <div class="container quick-grid">
-        <div class="quick-copy">
-          <p class="section-note">Quick start</p>
-          <h2>One compose file, one local folder.</h2>
-          <p>
-            You need Docker and nothing else. The compose file starts
-            MelodyBridge and FlareSolverr, the Cloudflare solver used by the
-            Lucida plugin. Everything the app keeps stays in
-            <code class="inline">./data</code> next to the file.
-          </p>
-          <ol class="quick-list">
-            <li>Download the compose file and start the stack.</li>
-            <li>Open <code class="inline">http://localhost:3333</code>.</li>
-            <li>Add a playlist and press <strong>Download missing</strong>.</li>
-          </ol>
-          <p class="terminal-note">Podman works the same: <code>podman compose up -d</code>.</p>
-        </div>
-
-        <div>
-          <div class="terminal">
-            <div class="terminal-head">
-              <div class="terminal-tabs" role="tablist" aria-label="Quick start option">
-                <button class="terminal-tab" type="button" role="tab" id="tab-bridge" aria-selected="true" aria-controls="terminal-bridge" data-panel="terminal-bridge">MelodyBridge</button>
-                <button class="terminal-tab" type="button" role="tab" id="tab-stack" aria-selected="false" aria-controls="terminal-stack" data-panel="terminal-stack" tabindex="-1">Full stack</button>
-              </div>
-              <button class="copy-button" type="button" data-copy-button>Copy</button>
-            </div>
-
-            <div class="terminal-body" id="terminal-bridge" role="tabpanel" aria-labelledby="tab-bridge" data-copy="mkdir melodybridge &amp;&amp; cd melodybridge
-wget https://melodybridge.app/compose.yml
-docker compose up -d">
-              <pre><code><span class="prompt">$</span>mkdir melodybridge &amp;&amp; cd melodybridge</code></pre>
-              <pre><code><span class="prompt">$</span>wget https://melodybridge.app/compose.yml</code></pre>
-              <pre><code><span class="prompt">$</span>docker compose up -d</code></pre>
-              <pre><code class="out">melodybridge is up - open http://localhost:3333</code></pre>
-            </div>
-
-            <div class="terminal-body" id="terminal-stack" role="tabpanel" aria-labelledby="tab-stack" data-copy="mkdir melodybridge &amp;&amp; cd melodybridge
-wget https://melodybridge.app/compose-stack.yml
-docker compose -f compose-stack.yml up -d" hidden>
-              <pre><code><span class="prompt">$</span>mkdir melodybridge &amp;&amp; cd melodybridge</code></pre>
-              <pre><code><span class="prompt">$</span>wget https://melodybridge.app/compose-stack.yml</code></pre>
-              <pre><code><span class="prompt">$</span>docker compose -f compose-stack.yml up -d</code></pre>
-              <pre><code class="out">melodybridge on :3333, melodybrain on :8080</code></pre>
-            </div>
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <p class="section-note">Quick start</p>
+            <h2>One compose file, one local folder.</h2>
           </div>
-          <p class="terminal-note">
-            The full stack adds MelodyBrain in the same network. It presets
-            <code class="long">MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true</code> so Brain
-            can import your media server connection, and a local API key so
-            the two containers can talk. Change that key before you expose
-            either port.
-          </p>
-          <span class="sr-only" id="copy-status" aria-live="polite"></span>
         </div>
+        <p class="lede quick-lede">
+          You need Docker and nothing else. The standalone file starts MelodyBridge
+          and FlareSolverr. The full stack adds MelodyBrain in the same network.
+          Everything the apps keep stays in local folders next to the compose file.
+        </p>
+        <button class="button primary" type="button" data-install-open>Get compose file</button>
+        <p class="hero-meta">Podman works the same. The app binds to localhost only.</p>
       </div>
     </section>
 
-    <section class="brain-band" aria-labelledby="brain-title">
-      <div class="container brain-grid">
-        <div class="brain-mark" aria-hidden="true">
+    <section class="cross-band" aria-labelledby="brain-title">
+      <div class="container cross-grid">
+        <div class="cross-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9.3 4.7a3 3 0 0 0-2.8 2.1 3.2 3.2 0 0 0-1.8 5.5 3.2 3.2 0 0 0 2.6 5.5 3 3 0 0 0 4-1.6V6.2a2 2 0 0 0-2-1.5Z"/>
             <path d="M14.7 4.7a3 3 0 0 1 2.8 2.1 3.2 3.2 0 0 1 1.8 5.5 3.2 3.2 0 0 1-2.6 5.5 3 3 0 0 1-4-1.6V6.2a2 2 0 0 1 2-1.5Z"/>
@@ -236,7 +196,7 @@ docker compose -f compose-stack.yml up -d" hidden>
             <path d="M17.1 13.8h-1.9"/>
           </svg>
         </div>
-        <div class="brain-copy">
+        <div class="cross-copy">
           <h2 id="brain-title">Looking for what to play next?</h2>
           <p>MelodyBrain is the discovery side of the family: a local model, Song Radio, mixes and Smart Shuffle for Jellyfin and Navidrome. It can send missing tracks to MelodyBridge for download.</p>
         </div>
@@ -271,6 +231,31 @@ docker compose -f compose-stack.yml up -d" hidden>
     </div>
   </footer>
 
-  <script src="assets/site.js" defer></script>
+  <script type="application/json" id="install-config">
+  {
+    "baseUrl": "https://melodybridge.app/",
+    "folder": "melodybridge",
+    "defaultChannel": "stable",
+    "standalone": {
+      "title": "Only MelodyBridge",
+      "short": "Standalone",
+      "description": "MelodyBridge downloads playlists, checks the files and publishes them to your media server.",
+      "meta": "2 containers: melodybridge, flaresolverr",
+      "files": { "stable": "compose.yml", "beta": "compose-beta.yml" },
+      "urls": ["http://localhost:3333"],
+      "paths": "./data/music, ./data/playlists, ./data/app"
+    },
+    "fullStack": {
+      "title": "MelodyBridge + MelodyBrain",
+      "short": "Full stack",
+      "badge": "Both apps",
+      "description": "Discover new tracks and send the missing ones straight to MelodyBridge Downloads.",
+      "meta": "3 containers: melodybridge, flaresolverr, melodybrain",
+      "files": { "stable": "compose-stack.yml", "beta": "compose-stack-beta.yml" },
+      "urls": ["http://localhost:3333", "http://localhost:8080"],
+      "paths": "./melodybridge/data, ./melodybrain/data, ./melodybrain/models"
+    }
+  }
+  </script>
 </body>
 </html>
