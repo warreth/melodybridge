@@ -28,7 +28,6 @@
     --danger-soft: var(--status-red-soft);
     --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 10px 24px rgba(15, 23, 42, .08);
     --radius: var(--radius-md);
-    --sidebar-width: 248px;
 }
 
 :root[data-theme="dark"] {
@@ -878,7 +877,15 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
 .empty-state .empty-title { font-size: .95rem; color: var(--text); }
 .empty-state .empty-desc { font-size: .85rem; color: var(--muted-2); line-height: 1.5; }
 .empty-state .empty-actions { margin-top: .5rem; display: flex; gap: .5rem; justify-content: center; }
+/* An empty state inside a panel is breathing room, not a second card. */
+.panel-card .empty-state {
+    padding: 2rem 1rem;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
 :root[data-theme="light"] .empty-state { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
+:root[data-theme="light"] .panel-card .empty-state { background: transparent; }
 .result-box {
     margin: 0;
     white-space: pre-wrap;
@@ -2159,17 +2166,17 @@ td.file-path {
 /* ── Toasts ──────────────────────────────────────────────────────── */
 .toast-stack {
     position: fixed;
-    right: 1rem;
-    bottom: 1rem;
+    right: 1.25rem;
+    bottom: 1.25rem;
     /* Below a wizard/modal: a sticky error must never cover the picker's
        Download button. The history panel still keeps the full list. */
     z-index: 90;
     display: grid;
     gap: .5rem;
     width: min(22rem, calc(100vw - 2rem));
-    max-height: min(55vh, 28rem);
+    max-height: min(42vh, 22rem);
     overflow-y: auto;
-    padding-left: .15rem;
+    padding: .15rem;
 }
 .toast-item {
     display: flex;

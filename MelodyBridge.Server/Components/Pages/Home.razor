@@ -441,7 +441,7 @@ else
         <StatCard IconName="@(attentionTotal > 0 ? "alert" : "check-circle")"
                   Label="Needs attention" Value="@attentionTotal.ToString()"
                   Caption="@(attentionTotal == 0 ? "Nothing waiting" : "Open issues across the app")"
-                  Href="/attention" Tone="@(attentionTotal > 0 ? "danger" : "success")" />
+                  Href="/attention" Tone="@(attentionTotal > 0 ? "danger" : null)" />
     </section>
 
     @if (!IsSimple)
