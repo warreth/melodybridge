@@ -1,32 +1,28 @@
 #!/usr/bin/env bash
-# Fails when the production compose in this repo has drifted from the
-# copy served at https://melodybridge.app/compose.yml (repo
-# warreth/melodybridge.app). Docs and landing page tell users to wget
-# that file, so the two must stay identical.
+# Fails when the production compose and the copy served from the site
+# have drifted. The site tells users to wget
+# https://melodybridge.app/compose.yml, so the two files must stay
+# identical. Both live in this repo, so the check needs no network.
 #
-# Usage: scripts/check-compose-drift.sh [url]
-#   url - optional override, defaults to the live landing site. Point it
-#         at a local checkout to test before the app repo is pushed:
-#         scripts/check-compose-drift.sh file://$(pwd)/../melodybridge.app/compose.yml
+# Usage: scripts/check-compose-drift.sh
 set -euo pipefail
 
-URL="${1:-https://melodybridge.app/compose.yml}"
 LOCAL="compose.yml"
-TMP="$(mktemp)"
-trap 'rm -f "$TMP"' EXIT
+PUBLISHED="site/compose.yml"
 
-echo "Fetching $URL ..."
-if ! curl -fsSL "$URL" -o "$TMP"; then
-  echo "FAIL: could not fetch $URL" >&2
-  echo "If the app repo has not been pushed yet, pass the local copy:" >&2
-  echo "  scripts/check-compose-drift.sh file://$(pwd)/../melodybridge.app/compose.yml" >&2
+if [ ! -f "$LOCAL" ]; then
+  echo "FAIL: $LOCAL is missing" >&2
+  exit 1
+fi
+if [ ! -f "$PUBLISHED" ]; then
+  echo "FAIL: $PUBLISHED is missing" >&2
   exit 1
 fi
 
-if diff -u "$LOCAL" "$TMP"; then
-  echo "OK: compose.yml matches the published copy"
+if diff -u "$LOCAL" "$PUBLISHED"; then
+  echo "OK: $PUBLISHED matches $LOCAL"
 else
-  echo "FAIL: compose.yml has drifted from the published copy at $URL" >&2
-  echo "Copy this repo's compose.yml into warreth/melodybridge.app and push." >&2
+  echo "FAIL: $PUBLISHED has drifted from $LOCAL" >&2
+  echo "Copy compose.yml to site/compose.yml and commit both." >&2
   exit 1
 fi

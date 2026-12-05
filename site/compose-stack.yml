@@ -1,0 +1,99 @@
+# Full stack: MelodyBridge with FlareSolverr and MelodyBrain, all on one
+# internal network and all state in local ./data folders.
+# Start with:  docker compose -f compose-stack.yml up -d
+# MelodyBridge: http://localhost:3333
+# MelodyBrain:  http://localhost:8080
+#
+# The API key below is for the private container network and the local
+# browser only. Change it in both services before you expose the stack.
+
+services:
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: mb_flaresolverr
+    environment:
+      - LOG_LEVEL=info
+      - TZ=Europe/Brussels
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8191/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      melodybridge:
+        aliases:
+          - flaresolverr
+
+  melodybridge:
+    image: ghcr.io/warreth/melodybridge:latest
+    container_name: melodybridge
+    depends_on:
+      flaresolverr:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:3333:80"
+    environment:
+      - ASPNETCORE_URLS=http://+:80
+      - TZ=Europe/Brussels
+      - FlareSolverr__Url=auto
+      - MELODYBRIDGE_DB=/app/state/melodybridge.db
+      # MelodyBrain reads the shared media connection through the v1 API.
+      - MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true
+      - MELODYBRIDGE_API_KEY=${MELODYBRIDGE_API_KEY:-melodybridge-local-key}
+    volumes:
+      - ./data/music:/music
+      - ./data/playlists:/app/playlists
+      - ./data/app:/app/state
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - melodybridge
+
+  # The MelodyBrain image runs as uid 1654. Docker creates missing bind
+  # folders as root, so this short one-shot step gives the app its folders
+  # before the API starts.
+  brain-folders:
+    image: alpine:3.20
+    container_name: mb_brain_folders
+    command: ["sh", "-c", "mkdir -p /data /models && chown -R 1654:1654 /data /models"]
+    volumes:
+      - ./data/brain:/data
+      - ./data/models:/models
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+
+  melodybrain:
+    image: ghcr.io/warreth/melodybrain:latest
+    container_name: melodybrain
+    depends_on:
+      melodybridge:
+        condition: service_healthy
+      brain-folders:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - TZ=Europe/Brussels
+      # Internal port 80: the app listens there inside the container.
+      - DOWNLOADER_URL=http://melodybridge:80
+      - MELODYBRIDGE_API_KEY=${MELODYBRIDGE_API_KEY:-melodybridge-local-key}
+    volumes:
+      - ./data/brain:/app/data
+      - ./data/models:/app/models
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - melodybridge
+
+networks:
+  melodybridge:
+    name: melodybridge
