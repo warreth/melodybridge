@@ -9,20 +9,29 @@ set -euo pipefail
 
 LOCAL="compose.yml"
 PUBLISHED="site/compose.yml"
+ROOT_COPY="docker-compose.yml"
 
 if [ ! -f "$LOCAL" ]; then
   echo "FAIL: $LOCAL is missing" >&2
   exit 1
 fi
-if [ ! -f "$PUBLISHED" ]; then
-  echo "FAIL: $PUBLISHED is missing" >&2
-  exit 1
-fi
+for copy in "$PUBLISHED" "$ROOT_COPY"; do
+  if [ ! -f "$copy" ]; then
+    echo "FAIL: $copy is missing" >&2
+    exit 1
+  fi
+done
 
-if diff -u "$LOCAL" "$PUBLISHED"; then
-  echo "OK: $PUBLISHED matches $LOCAL"
-else
-  echo "FAIL: $PUBLISHED has drifted from $LOCAL" >&2
-  echo "Copy compose.yml to site/compose.yml and commit both." >&2
+status=0
+for copy in "$PUBLISHED" "$ROOT_COPY"; do
+  if diff -u "$LOCAL" "$copy"; then
+    echo "OK: $copy matches $LOCAL"
+  else
+    echo "FAIL: $copy has drifted from $LOCAL" >&2
+    status=1
+  fi
+done
+if [ "$status" -ne 0 ]; then
+  echo "Copy compose.yml to both published copies and commit them." >&2
   exit 1
 fi

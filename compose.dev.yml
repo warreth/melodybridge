@@ -1,0 +1,65 @@
+# Development compose: always rebuilds MelodyBridge from the repo and runs
+# it with verbose logging, next to FlareSolverr.
+# Start with:  docker compose -f compose.dev.yml up -d --build
+# The app listens on http://localhost:3333.
+
+services:
+  # Solves Cloudflare challenges for the Lucida plugin. Runs on the
+  # same network as the app, which finds it by its Docker DNS name.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: melodybridge_dev_flaresolverr
+    environment:
+      - LOG_LEVEL=info
+      - TZ=Europe/Brussels
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8191/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - melodybridge
+
+  melodybridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: melodybridge:dev
+    container_name: melodybridge_dev
+    depends_on:
+      flaresolverr:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "3333:80"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - ASPNETCORE_DETAILEDERRORS=true
+      - ASPNETCORE_URLS=http://+:80
+      # The Logs page is for the app's own work. Framework Debug lines
+      # (HTTP, hosting, EF) used to bury every plugin message; warnings
+      # and errors still reach the page.
+      - Logging__LogLevel__Default=Information
+      - Logging__LogLevel__Microsoft=Warning
+      - Logging__LogLevel__System=Warning
+      - MELODYBRIDGE_DB=/app/state/melodybridge.db
+    # Local ./data bind mounts, so a dev checkout is self-contained.
+    # The right side is the path you type in the app; never use the host
+    # path there. The state mount must not cover /app itself: that would
+    # hide the application binaries inside the image.
+    volumes:
+      - ./data/music:/music
+      - ./data/playlists:/app/playlists
+      - ./data/app:/app/state
+    restart: unless-stopped
+    networks:
+      - melodybridge
+
+# One explicit network so the app can always resolve the solver by
+# its service name, even when the user changes container names.
+networks:
+  melodybridge:
+    name: melodybridge

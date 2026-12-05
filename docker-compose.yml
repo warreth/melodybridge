@@ -1,14 +1,17 @@
-# Development compose: always rebuilds MelodyBridge from the repo and runs
-# it with verbose logging, next to FlareSolverr.
-# Start with:  docker compose -f docker-compose.yml up -d --build
-# The app listens on http://localhost:3333.
+# Production compose for end users: MelodyBridge from GHCR plus
+# FlareSolverr on one internal network. Start with:  docker compose up -d
+# Then open http://localhost:3333 and configure Jellyfin in Settings.
+# The app publishes on 127.0.0.1 only; put a reverse proxy in front of it
+# before you expose it to other machines.
 
 services:
-  # Solves Cloudflare challenges for the Lucida plugin. Runs on the
-  # same network as the app, which finds it by its Docker DNS name.
+  # Cloudflare solver for the Lucida plugin. Only reachable on the
+  # internal compose network, never published to the host. The app
+  # probes both of its names there: the service name and the container
+  # name below.
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:latest
-    container_name: melodybridge_dev_flaresolverr
+    container_name: mb_flaresolverr
     environment:
       - LOG_LEVEL=info
       - TZ=Europe/Brussels
@@ -19,47 +22,50 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    security_opt:
+      - no-new-privileges:true
     networks:
-      - melodybridge
+      melodybridge:
+        # Explicit alias so the plain service name resolves too, whatever
+        # the container is named.
+        aliases:
+          - flaresolverr
 
   melodybridge:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: melodybridge:dev
-    container_name: melodybridge_dev
+    image: ghcr.io/warreth/melodybridge:latest
+    container_name: melodybridge
     depends_on:
       flaresolverr:
         condition: service_healthy
+    # Reaches a Jellyfin running on the host through this alias.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "3333:80"
+      # Local only. Change to "3333:80" if another machine must reach it,
+      # ideally behind a reverse proxy with authentication and TLS.
+      - "127.0.0.1:3333:80"
     environment:
-      - ASPNETCORE_ENVIRONMENT=Development
-      - ASPNETCORE_DETAILEDERRORS=true
+      # Where the server listens inside the container.
       - ASPNETCORE_URLS=http://+:80
-      # The Logs page is for the app's own work. Framework Debug lines
-      # (HTTP, hosting, EF) used to bury every plugin message; warnings
-      # and errors still reach the page.
-      - Logging__LogLevel__Default=Information
-      - Logging__LogLevel__Microsoft=Warning
-      - Logging__LogLevel__System=Warning
+      - TZ=Europe/Brussels
+      - FlareSolverr__Url=auto
+      # SQLite database and runtime state on the mounted folder.
       - MELODYBRIDGE_DB=/app/state/melodybridge.db
-    # Local ./data bind mounts, so a dev checkout is self-contained.
-    # The right side is the path you type in the app; never use the host
-    # path there. The state mount must not cover /app itself: that would
-    # hide the application binaries inside the image.
+    # Every path on the right is inside the container. In the app, type
+    # those container paths (/music, /app/playlists), never the host
+    # paths on the left.
     volumes:
       - ./data/music:/music
       - ./data/playlists:/app/playlists
       - ./data/app:/app/state
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     networks:
       - melodybridge
 
-# One explicit network so the app can always resolve the solver by
-# its service name, even when the user changes container names.
+# One explicit network so the app can always resolve the solver by its
+# service name, whatever the containers are named.
 networks:
   melodybridge:
     name: melodybridge
