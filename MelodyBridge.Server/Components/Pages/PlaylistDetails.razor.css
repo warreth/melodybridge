@@ -170,22 +170,22 @@
 /* Archive destinations are a short checklist, not a form. Each row carries
    the name, the folder and the format so the choice is obvious without
    opening another editor. */
-.archive-choice-list { display: grid; gap: .45rem; }
+.archive-choice-list { display: grid; gap: 0; border-top: 1px solid var(--border); }
 .archive-choice {
     display: flex;
     align-items: center;
     gap: .7rem;
-    padding: .65rem .7rem;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface-2);
+    padding: .65rem .2rem;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
     cursor: pointer;
-    transition: border-color .15s ease, background-color .15s ease;
+    transition: background-color .15s ease;
 }
-.archive-choice:hover { border-color: var(--border-strong); }
+.archive-choice:hover { background: var(--surface-2); }
 .archive-choice:has(input:checked) {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-    background: color-mix(in srgb, var(--accent) 7%, var(--surface-2));
+    background: var(--accent-soft);
 }
 .archive-choice input {
     width: 16px;

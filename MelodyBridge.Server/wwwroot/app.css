@@ -1,72 +1,40 @@
 :root {
-    color-scheme: dark;
-    --bg: #09090b;
-    --surface: rgba(24, 24, 27, .55);
-    --surface-2: #131318;
-    --surface-3: #1a1a20;
-    /* Settings surfaces sit above the page: a touch lighter than the
-       background, with a soft shadow so a settings card reads as its own
-       block instead of blending into the page. */
-    --surface-raised: #17171c;
-    --shadow-raised: inset 0 1px 0 rgba(255, 255, 255, .03), 0 12px 28px rgba(0, 0, 0, .35);
-    --border: rgba(39, 39, 42, .6);
-    --border-strong: #3f3f46;
-    --text: #fafafa;
-    --muted: #a1a1aa;
-    --muted-2: #8b8b96;
-    --accent: #2dd4bf;
-    --accent-strong: #14b8a6;
-    --accent-soft: rgba(45, 212, 191, .10);
-    --accent-hover: #0d9488;
-    /* Text on an accent-filled surface, and readable accent text on the
-       page background. Dark theme accents are bright, so filled buttons
-       take near-black text (white on #14b8a6 is only 2.5:1). */
-    --accent-contrast: #09090b;
+    /* The palette itself lives in css/melody-tokens.css. These names are
+       the app's older surface vocabulary, kept as aliases so every page
+       and component keeps working while the shared tokens become the
+       only place colors are written down. */
+    color-scheme: light;
+    --bg: var(--bg-canvas);
+    --surface: var(--bg-surface);
+    --surface-2: var(--bg-subtle);
+    --surface-3: color-mix(in srgb, var(--bg-subtle) 72%, var(--border-hairline));
+    --surface-raised: var(--bg-surface);
+    --shadow-raised: 0 1px 3px rgba(16, 24, 40, .08), 0 12px 28px rgba(16, 24, 40, .10);
+    --border: var(--border-hairline);
+    --border-strong: color-mix(in srgb, var(--text-muted) 30%, var(--border-hairline));
+    --text: var(--text-primary);
+    --muted: var(--text-secondary);
+    /* The shared muted token is exact at #64748B, which is fine on the
+       light canvas and too faint for 11px text on the dark canvas. Mix
+       it toward the secondary text for small print in both themes. */
+    --muted-2: color-mix(in srgb, var(--text-muted) 45%, var(--text-secondary));
+    --accent-strong: var(--accent);
     --accent-text: var(--accent);
-    --success: #34d399;
-    --success-soft: rgba(52, 211, 153, .10);
-    --warning: #fbbf24;
-    --warning-soft: rgba(251, 191, 36, .10);
-    --danger: #fb7185;
-    --danger-soft: rgba(251, 113, 133, .10);
-    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 12px 28px rgba(0, 0, 0, .25);
-    --radius: 10px;
+    --success: var(--status-green-ink);
+    --success-soft: var(--status-green-soft);
+    --warning: var(--status-amber-ink);
+    --warning-soft: var(--status-amber-soft);
+    --danger: var(--status-red-ink);
+    --danger-soft: var(--status-red-soft);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 10px 24px rgba(15, 23, 42, .08);
+    --radius: var(--radius-md);
     --sidebar-width: 248px;
 }
 
-:root[data-theme="light"] {
-    color-scheme: light;
-    --bg: #fafafa;
-    --surface: #ffffff;
-    --surface-2: #f4f4f5;
-    --surface-3: #ebebeb;
-    --surface-raised: #ffffff;
-    --shadow-raised: 0 1px 3px rgba(16, 24, 40, .08), 0 12px 28px rgba(16, 24, 40, .10);
-    --border: #e4e4e7;
-    --border-strong: #d4d4d8;
-    --text: #18181b;
-    --muted: #52525b;
-    /* 4.5:1 on surface-2 (#f4f4f5), not only on the page background: the
-       small print sits inside cards most of the time. */
-    --muted-2: #6b6b74;
-    --accent: #0f766e;
-    --accent-strong: #0f766e;
-    --accent-soft: rgba(15, 118, 110, .10);
-    --accent-hover: #115e59;
-    /* Light accents are dark enough for white text; accent text leans on
-       the strong shade where the palette defines a lighter accent. */
-    --accent-contrast: #ffffff;
-    --accent-text: var(--accent-strong);
-    /* Status text is read at 11-12px on a tinted pill, so it needs 4.5:1
-       against the transparent tint, which the mid-600 shades miss. */
-    --success: #047857;
-    --success-soft: rgba(5, 150, 105, .10);
-    --warning: #a34a08;
-    --warning-soft: rgba(180, 83, 9, .10);
-    --danger: #be123c;
-    --danger-soft: rgba(225, 29, 72, .10);
-    --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 10px 24px rgba(15, 23, 42, .08);
+:root[data-theme="dark"] {
+    color-scheme: dark;
+    --shadow-raised: inset 0 1px 0 rgba(255, 255, 255, .03), 0 12px 28px rgba(0, 0, 0, .35);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 12px 28px rgba(0, 0, 0, .25);
 }
 
 /* Accent palettes: the base teal ships on :root; data-accent on the
@@ -75,16 +43,16 @@
    first, then each palette's light-mode pair (same pattern as
    data-theme). */
 :root[data-accent="teal"] {
-    --accent: #2dd4bf;
-    --accent-strong: #14b8a6;
-    --accent-soft: rgba(45, 212, 191, .10);
-    --accent-hover: #0d9488;
+    --accent: #14B8A6;
+    --accent-strong: #14B8A6;
+    --accent-soft: rgba(20, 184, 166, .14);
+    --accent-hover: #0D9488;
 }
 :root[data-accent="teal"][data-theme="light"] {
-    --accent: #0f766e;
-    --accent-strong: #0f766e;
+    --accent: #0F766E;
+    --accent-strong: #0F766E;
     --accent-soft: rgba(15, 118, 110, .10);
-    --accent-hover: #115e59;
+    --accent-hover: #115E59;
 }
 :root[data-accent="blue"] {
     --accent: #60a5fa;
@@ -189,7 +157,7 @@
 html, body {
     margin: 0;
     min-height: 100%;
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: var(--font-sans);
     background: var(--bg);
     color: var(--text);
 }
@@ -203,7 +171,21 @@ h2 { font-size: 1rem; line-height: 1.3; font-weight: 650; margin-bottom: .35rem;
 h3 { font-size: .9rem; font-weight: 600; }
 p { color: var(--muted); line-height: 1.55; }
 small { color: var(--muted-2); }
-code { color: var(--text); background: var(--accent-soft); border-radius: 6px; padding: .08rem .35rem; }
+code { color: var(--text); background: var(--accent-soft); border-radius: var(--radius-sm); padding: .08rem .35rem; }
+/* Counts, sizes and times line up in columns instead of wobbling as the
+   digits change. */
+.stat-card strong,
+.version-badge,
+.bell-count,
+.attention-count,
+.active-run-count,
+.status-chip strong,
+.progress-count,
+.download-run-meta,
+.table-pager,
+.updated-note {
+    font-variant-numeric: tabular-nums;
+}
 /* Navigation focuses the page heading for screen readers; the UA ring
    around a non-interactive title reads as a glitch, so it stays off. */
 h1:focus { outline: none; }
@@ -226,7 +208,7 @@ h1:focus { outline: none; }
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    padding: 1rem;
+    padding: .9rem .8rem;
     background: var(--surface);
     border-right: 1px solid var(--border);
 }
@@ -236,22 +218,22 @@ h1:focus { outline: none; }
 /* The topbar used to repeat the page h1; that duplication is gone, so
    only the action-row helper remains (pages put their buttons in it). */
 .topbar-actions { display: flex; align-items: center; gap: .65rem; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
-.app-content { width: min(1180px, calc(100vw - var(--sidebar-width) - 3rem)); padding: 1.5rem; }
+.app-content { width: min(1240px, calc(100vw - var(--sidebar-width) - 3rem)); padding: 1.75rem 2rem 2.5rem; }
 
 .brand-block {
     display: flex;
     align-items: center;
-    gap: .75rem;
-    padding: .35rem .25rem 1rem;
-    margin-bottom: .75rem;
+    gap: .7rem;
+    padding: .25rem .3rem 1rem;
+    margin-bottom: .55rem;
     border-bottom: 1px solid var(--border);
     text-decoration: none;
 }
 
 .brand-logo {
-    width: 36px;
-    height: 36px;
-    border-radius: 9px;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
     display: block;
 }
 
@@ -286,36 +268,42 @@ h1:focus { outline: none; }
 }
 
 .nav-section-header {
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: var(--muted);
-    letter-spacing: 0;
-    padding: 0 0.75rem;
-    margin-bottom: 0.3rem;
+    font-size: .68rem;
+    font-weight: 650;
+    color: var(--muted-2);
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    padding: 0 .6rem;
+    margin-bottom: .2rem;
 }
 
 .app-nav .nav-link {
-    min-height: 36px;
+    min-height: 34px;
     display: flex;
-    gap: .65rem;
+    gap: .6rem;
     align-items: center;
-    padding: .45rem .65rem;
-    border-radius: 8px;
+    padding: .42rem .6rem;
+    border-radius: var(--radius-sm);
     color: var(--muted);
     text-decoration: none;
-    font-size: .9rem;
+    font-size: .875rem;
     font-weight: 500;
 }
 
 .app-nav .nav-link span {
-    width: 20px;
+    width: 18px;
     display: inline-grid;
     place-items: center;
     color: var(--muted-2);
 }
 
 .app-nav .nav-link:hover { background: var(--surface-2); color: var(--text); }
-.app-nav .nav-link.active { background: var(--accent-soft); color: var(--accent-text); }
+.app-nav .nav-link.active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 600;
+    box-shadow: inset 2px 0 0 var(--accent);
+}
 .app-nav .nav-link.active span { color: var(--accent-text); }
 
 /* A login problem on any plugin follows the user everywhere: a small
@@ -342,10 +330,11 @@ h1:focus { outline: none; }
     gap: .65rem;
     align-items: center;
     justify-content: space-between;
-    padding: .6rem .75rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface-2);
+    padding: .7rem .3rem 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
 }
 .sidebar-footer small { display: block; color: var(--muted-2); }
 .sidebar-tools { display: flex; align-items: center; gap: .15rem; }
@@ -378,7 +367,7 @@ h1:focus { outline: none; }
     border-radius: 6px;
     line-height: 1;
 }
-.theme-toggle:hover { background: var(--bg); color: var(--text); }
+.theme-toggle:hover { background: var(--surface-2); color: var(--text); }
 
 .eyebrow {
     display: block;
@@ -409,16 +398,38 @@ h1:focus { outline: none; }
 .playlist-cover:hover { box-shadow: 0 0 0 2px var(--accent-soft); }
 
 .hero-panel {
-    min-height: 260px;
+    min-height: 240px;
     display: grid;
     grid-template-columns: minmax(0, 1fr) 280px;
-    gap: 1.25rem;
-    align-items: end;
+    gap: 1.5rem;
+    align-items: center;
     padding: 1.5rem;
 }
 .hero-panel p { max-width: 680px; font-size: 1rem; }
-.hero-card { padding: 1rem; background: var(--surface-2); box-shadow: none; }
+/* The "running" note is part of the hero, not another card inside it:
+   a hairline column keeps the two halves readable without boxing the
+   smaller one. */
+.hero-card {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: .2rem 0 .2rem 1.35rem;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
 .hero-card strong { display: block; margin-top: .6rem; }
+@media (max-width: 800px) {
+    .hero-panel { grid-template-columns: minmax(0, 1fr); align-items: start; }
+    .hero-card {
+        padding: 1rem 0 0;
+        border-left: 0;
+        border-top: 1px solid var(--border);
+    }
+}
 .hero-actions { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: 1rem; }
 
 .page-title {
@@ -444,7 +455,7 @@ h1:focus { outline: none; }
 .updated-note { font-variant-numeric: tabular-nums; }
 
 .panel-card,
-.stat-card { padding: 1rem; }
+.stat-card { padding: 1.15rem; }
 .stat-card { min-height: 0; }
 .panel-header { display: flex; justify-content: space-between; gap: 1rem; align-items: start; margin-bottom: 1rem; }
 /* A card that holds one short message (the error page, the OAuth
@@ -583,21 +594,25 @@ a:focus-visible {
 .account-card { display: flex; flex-direction: column; gap: .6rem; padding: 1rem; border: 1px solid var(--border); border-radius: var(--radius); }
 .account-card .pill { align-self: flex-start; }
 .account-card label { margin: 0; }
+/* Settings accounts sit inside a settings card. Split them with one
+   hairline instead of drawing a second card around each provider. */
+.settings-card .account-grid { gap: 0 1.5rem; }
+.settings-card .account-card {
+    padding: 1rem 0 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+}
+.settings-card .account-card:hover { border-color: var(--border); }
 
 .qi-warn { color: var(--warning); font-weight: 600; margin-left: .5rem; }
 
-.pill.ok { color: var(--success); background: var(--success-soft); border-color: rgba(52, 211, 153, .2); }
-.pill.warn, .pill.warning { color: var(--warning); background: var(--warning-soft); border-color: rgba(251, 191, 36, .2); }
-.pill.err { color: var(--danger); background: var(--danger-soft); border-color: rgba(251, 113, 133, .2); }
+.pill.ok { color: var(--success); background: var(--success-soft); border-color: color-mix(in srgb, var(--success) 24%, transparent); }
+.pill.warn, .pill.warning { color: var(--warning); background: var(--warning-soft); border-color: color-mix(in srgb, var(--warning) 24%, transparent); }
+.pill.err { color: var(--danger); background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 24%, transparent); }
 .pill.neutral { color: var(--muted); background: var(--surface-2); border-color: var(--border); }
 .pill.info { color: var(--accent-strong); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 20%, transparent); }
-:root[data-theme="light"] .pill.neutral { background: #f4f4f5; color: #52525b; border-color: #e4e4e7; }
-/* Light theme pill text: the dark-theme success/warning/danger shades sit
-   just under AA on white, so the light theme uses deeper ones. */
-:root[data-theme="light"] .pill.ok { color: #065f46; border-color: rgba(6, 95, 70, .25); }
-:root[data-theme="light"] .pill.warn,
-:root[data-theme="light"] .pill.warning { color: #92400e; border-color: rgba(146, 64, 14, .25); }
-:root[data-theme="light"] .pill.err { color: #be123c; border-color: rgba(190, 18, 60, .25); }
 
 .status-dot { width: 9px; height: 9px; border-radius: 999px; display: inline-block; }
 .status-dot.online { background: var(--success); }
@@ -689,20 +704,21 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
 .account-connect { display: grid; gap: .85rem; }
 .account-connect label { display: grid; gap: .4rem; }
 .provider-icon { font-size: 1.3rem; line-height: 1; }
-/* Connection rows (dashboard): icon column, flexible info, right pill. */
+/* Connection rows (dashboard): icon column, flexible info, right pill.
+   Flat rows with hairlines instead of a card per connection. */
 .connection-row {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: .75rem;
     align-items: center;
-    padding: .75rem;
-    border-radius: 8px;
-    background: var(--surface-3);
-    border-bottom: 1px solid rgba(39, 39, 42, .4);
+    padding: .65rem .2rem;
+    border-radius: 0;
+    background: transparent;
+    border-bottom: 1px solid var(--border);
 }
 .connection-row small { font-size: .78rem; color: var(--muted); margin: 0; }
 .connection-row .pill { justify-self: end; }
-.connection-row.enabled { border-left: 3px solid var(--accent-soft); }
+.connection-row.enabled { box-shadow: inset 2px 0 0 var(--accent-soft); padding-left: .55rem; }
 .connection-group .connection-row:last-child { border-bottom: 0; }
 .connection-icon { color: var(--muted); flex-shrink: 0; }
 .connection-info { min-width: 0; }
@@ -727,9 +743,8 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
 .quality-badge.warn {
     color: var(--warning);
     background: var(--warning-soft);
-    border-color: rgba(251, 191, 36, .25);
+    border-color: color-mix(in srgb, var(--warning) 24%, transparent);
 }
-:root[data-theme="light"] .quality-badge.warn { color: #92400e; }
 .pill.outline {
     background: transparent;
     border: 1px solid var(--border);
@@ -802,7 +817,7 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
 
 /* Help tips: a question-mark button next to a feature or setting. Hover
    or keyboard focus shows the short explanation; clicking opens the
-   matching page on docs.melodybridge.app, anchors included. */
+   matching section on melodybridge.app, anchors included. */
 .title-with-help { display: flex; align-items: center; gap: .45rem; }
 .field-with-help { display: flex; align-items: flex-start; gap: .35rem; }
 .field-with-help > label { flex: 1; min-width: 0; }
@@ -863,7 +878,7 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
 .empty-state .empty-title { font-size: .95rem; color: var(--text); }
 .empty-state .empty-desc { font-size: .85rem; color: var(--muted-2); line-height: 1.5; }
 .empty-state .empty-actions { margin-top: .5rem; display: flex; gap: .5rem; justify-content: center; }
-:root[data-theme="light"] .empty-state { background: rgba(24, 24, 27, .03); }
+:root[data-theme="light"] .empty-state { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
 .result-box {
     margin: 0;
     white-space: pre-wrap;
@@ -2638,7 +2653,7 @@ input::placeholder, textarea::placeholder { color: var(--muted-2); opacity: 1; }
     border-radius: 6px;
 }
 :root[data-theme="light"] .skeleton {
-    background: linear-gradient(90deg, #e4e4e7 25%, #d4d4d8 50%, #e4e4e7 75%);
+    background: linear-gradient(90deg, var(--surface-2) 25%, var(--border) 50%, var(--surface-2) 75%);
     background-size: 200% 100%;
 }
 @keyframes skeleton-shimmer {
@@ -2769,4 +2784,17 @@ svg.icon { flex-shrink: 0; }
         margin-left: auto;
     }
     .entity-row-meta { white-space: normal; }
+}
+
+/* Respect the OS motion preference: keep state changes instant and stop
+   decorative pulses instead of guessing what a visitor can tolerate. */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+        transition-duration: .01ms !important;
+    }
 }

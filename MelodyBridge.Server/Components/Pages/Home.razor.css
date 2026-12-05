@@ -50,41 +50,51 @@
 .login-issue span { color: var(--muted); font-size: .78rem; line-height: 1.4; overflow-wrap: anywhere; }
 .login-issue .btn-modern { flex-shrink: 0; margin-left: auto; }
 
-/* First-run profile explainer: connection, archive and publish profiles. */
+/* First-run profile explainer: three flat columns divided by hairlines,
+   so the guide does not become cards inside a card. */
 .profile-guide { margin-top: 1rem; }
 .profile-explainer {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: .6rem;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
 }
 .profile-explainer > div {
-    padding: .7rem .8rem;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface-2);
+    padding: .15rem 1rem;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
 }
+.profile-explainer > div:first-child { padding-left: 0; border-left: 0; }
 .profile-explainer strong { display: block; margin-bottom: .2rem; font-size: .86rem; }
 .profile-explainer p { margin: 0; color: var(--muted); font-size: .78rem; line-height: 1.45; }
+@media (max-width: 720px) {
+    .profile-explainer { grid-template-columns: minmax(0, 1fr); }
+    .profile-explainer > div { padding: .65rem 0; border-left: 0; border-top: 1px solid var(--border); }
+    .profile-explainer > div:first-child { padding-top: 0; border-top: 0; }
+}
 
 /* First-run lossless sources: direct links to the three token flows. */
 .lossless-setup { margin-top: 1rem; }
 .lossless-links {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: .5rem;
+    gap: 0 1rem;
     margin-top: .75rem;
+    border-top: 1px solid var(--border);
 }
 .lossless-links a {
     display: grid;
     gap: .1rem;
-    padding: .6rem .7rem;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface-2);
+    padding: .6rem .15rem;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
     color: var(--text);
     text-decoration: none;
 }
-.lossless-links a:hover { border-color: var(--accent); }
+.lossless-links a:hover { background: var(--surface-2); }
 .lossless-links strong { font-size: .84rem; }
 .lossless-links span { color: var(--muted); font-size: .76rem; }
 .lossless-guides { display: flex; flex-wrap: wrap; gap: .35rem .9rem; margin-top: .6rem; }
@@ -212,21 +222,22 @@
 .attention-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: .5rem;
+    gap: 0 .9rem;
 }
 .attention-item {
     display: flex;
     align-items: center;
     gap: .65rem;
     min-width: 0;
-    padding: .6rem .7rem;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
+    padding: .6rem .2rem;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
     color: var(--text);
     text-decoration: none;
 }
-.attention-item:hover { border-color: var(--border-strong); }
+.attention-item:hover { background: var(--surface-2); }
 .attention-count {
     display: grid;
     place-items: center;
@@ -255,10 +266,11 @@
 .activity-live {
     display: grid;
     gap: .55rem;
-    padding: .7rem .75rem;
-    border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border));
-    border-radius: 10px;
-    background: var(--surface-2);
+    padding: .15rem 0 .15rem .8rem;
+    border: 0;
+    border-left: 2px solid var(--accent);
+    border-radius: 0;
+    background: transparent;
 }
 .activity-live-head {
     display: flex;
@@ -295,9 +307,10 @@
     display: flex;
     align-items: center;
     gap: .5rem;
-    padding: .65rem .75rem;
-    border: 1px dashed var(--border);
-    border-radius: 9px;
+    padding: .6rem .2rem;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
     color: var(--muted);
     font-size: .8rem;
 }
@@ -362,12 +375,18 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: .75rem;
 }
+/* Dashboard playlists are a flat list inside the section panel, not a
+   grid of cards inside another card. */
 .dashboard-playlist {
     display: grid;
     grid-template-columns: 64px minmax(0, 1fr);
     gap: .7rem;
     align-items: start;
-    padding: .7rem;
+    padding: .7rem .2rem;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
 }
 .dashboard-playlists .dashboard-cover {
     width: 64px;

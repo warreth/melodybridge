@@ -125,7 +125,7 @@
 .accent-orange { --swatch: #f97316; }
 .accent-amber { --swatch: #f59e0b; }
 .accent-slate { --swatch: #94a3b8; }
-:root[data-theme="light"] .accent-teal { --swatch: #0f766e; }
+:root[data-theme="light"] .accent-teal { --swatch: #0F766E; }
 :root[data-theme="light"] .accent-cyan { --swatch: #0e7490; }
 :root[data-theme="light"] .accent-blue { --swatch: #2563eb; }
 :root[data-theme="light"] .accent-green { --swatch: #15803d; }

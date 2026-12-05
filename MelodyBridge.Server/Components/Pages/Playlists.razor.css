@@ -42,18 +42,19 @@
 
 /* Quick publish dialog: one row per playlist and per target, with the
    checkbox and the copy on one line. */
-.publish-list { display: grid; gap: .4rem; }
+.publish-list { display: grid; gap: 0; border-top: 1px solid var(--border); }
 .publish-option {
     display: flex;
     align-items: flex-start;
     gap: .6rem;
-    padding: .55rem .65rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface-2);
+    padding: .6rem .2rem;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
     cursor: pointer;
 }
-.publish-option:hover { border-color: var(--border-strong); }
+.publish-option:hover { background: var(--surface-2); }
 .publish-option.on { border-color: var(--accent-strong); background: var(--accent-soft); }
 .publish-option.excluded { opacity: .6; cursor: default; }
 .publish-option input[type="checkbox"] {

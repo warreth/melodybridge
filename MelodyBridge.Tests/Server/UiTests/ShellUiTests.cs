@@ -91,9 +91,8 @@ public class ShellUiTests
         Assert.That(cut.FindAll(".brand-block img.brand-logo"), Is.Empty,
             "a fixed-color bitmap cannot follow the theme");
         Assert.That(mark.QuerySelectorAll(".brand-logo-bg").Length, Is.EqualTo(1));
-        Assert.That(mark.QuerySelectorAll(".brand-logo-line").Length, Is.EqualTo(1));
-        Assert.That(mark.QuerySelectorAll(".brand-logo-ink").Length, Is.EqualTo(2),
-            "both note heads paint with the contrast color");
+        Assert.That(mark.QuerySelectorAll(".brand-logo-line").Length, Is.EqualTo(5),
+            "the bridge deck, arch and three hangers paint with the contrast color");
     }
 
     [Test]
