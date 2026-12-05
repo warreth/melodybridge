@@ -42,15 +42,54 @@ internal sealed class PlaylistQueries
         _verification = verification ?? (() => new Audio.VerificationOptions(Audio.SpectrumMode.Off));
     }
 
-    /// <summary>All persisted playlists (without tracks), newest sync first.</summary>
+    /// <summary>All persisted playlists (without tracks), newest sync first.
+    /// The track count comes from the rows on every read; a stale stored
+    /// value from an older version or an interrupted import is corrected on
+    /// the returned entities, so a page can never show zero for a full list.
+    /// The read does not write the stored column.</summary>
     public async Task<List<PlaylistEntity>> GetAllAsync(CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await db.Playlists
+        var playlists = await db.Playlists
             .AsNoTracking()
             .OrderByDescending(p => p.LastSyncAt ?? DateTime.MinValue)
             .ToListAsync(ct);
+        await RefreshTrackCountsAsync(db, playlists, ct);
+        return playlists;
     }
+
+    private async Task RefreshTrackCountsAsync(
+        MelodyBridgeDbContext db, IReadOnlyList<PlaylistEntity> playlists,
+        CancellationToken ct)
+    {
+        if (playlists.Count == 0) return;
+        var ids = playlists.Select(playlist => playlist.Id).ToList();
+        var counts = (await db.Tracks.AsNoTracking()
+                .Where(track => track.PlaylistEntityId != null
+                    && ids.Contains(track.PlaylistEntityId))
+                .GroupBy(track => track.PlaylistEntityId!)
+                .Select(group => new { Id = group.Key, Count = group.Count() })
+                .ToListAsync(ct))
+            .ToDictionary(row => row.Id, row => row.Count, StringComparer.Ordinal);
+        foreach (var playlist in playlists)
+        {
+            var actual = counts.GetValueOrDefault(playlist.Id);
+            if (playlist.TrackCount == actual
+                || KeepsDeclaredPartialCount(playlist, actual))
+            {
+                continue;
+            }
+            playlist.TrackCount = actual;
+        }
+    }
+
+    /// <summary>A partial fetch stores the source's declared total on
+    /// purpose, so the badge shows what is still missing. That value is
+    /// not stale and must survive a read.</summary>
+    private static bool KeepsDeclaredPartialCount(PlaylistEntity playlist, int actual)
+        => playlist.TrackCount > actual
+           && playlist.LastSyncStatus == SyncStatus.CompletedWithWarning
+           && !string.IsNullOrWhiteSpace(playlist.SyncWarning);
 
     /// <summary>
     /// Download counters and the bytes the finished files take on disk,
@@ -333,7 +372,7 @@ internal sealed class PlaylistQueries
     public async Task<PlaylistEntity?> GetForDisplayAsync(string id, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await db.Playlists
+        var playlist = await db.Playlists
             .AsNoTracking()
             .Where(p => p.Id == id)
             .Select(p => new PlaylistEntity
@@ -402,6 +441,13 @@ internal sealed class PlaylistQueries
                     .ToList(),
             })
             .FirstOrDefaultAsync(ct);
+        if (playlist is not null)
+        {
+            var actual = playlist.Tracks.Count;
+            if (!KeepsDeclaredPartialCount(playlist, actual))
+                playlist.TrackCount = actual;
+        }
+        return playlist;
     }
 
     /// <summary>

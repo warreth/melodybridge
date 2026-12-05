@@ -627,6 +627,91 @@ public class LikedSongsTests
     }
 
     [Test]
+    public async Task Migration_DuplicateLegacyRowsShareOneClaimAndFinishWithTheRightCount()
+    {
+        _rig = DownloadsTestRig.Create();
+        var legacy = await _rig.AddPlaylistAsync(
+            "Liked Songs", sourceUrl: "spotify:liked", quality: "preset:lossless");
+        await _rig.Liked.EnsureAsync();
+        var source = _rig.AudioFile("migration-duplicate", "flac");
+        var path = DownloadsTestRig.Place(
+            source, Path.Combine(_rig.MusicPath, "Liked Songs"), "Repeat Favorite.flac",
+            "isrc:USDUP000001", "USDUP000001");
+        await _rig.AddTrackAsync(
+            legacy.Id, "Artist", "Repeat Favorite", "isrc:USDUP000001", path,
+            isrc: "USDUP000001");
+        await _rig.AddTrackAsync(
+            legacy.Id, "Artist", "Repeat Favorite", "isrc:USDUP000001", path,
+            isrc: "USDUP000001");
+
+        var result = await _rig.Migration.MigrateAsync(legacy.Id, keepLegacyCopy: false);
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        var rows = await db.Tracks.AsNoTracking()
+            .Where(track => track.PlaylistEntityId == SystemPlaylists.LikedId)
+            .ToListAsync();
+        var claims = await db.PlaylistTrackSources.AsNoTracking().ToListAsync();
+        var stored = await db.Playlists.AsNoTracking()
+            .SingleAsync(p => p.Id == SystemPlaylists.LikedId);
+        var all = await _rig.Store.GetAllAsync();
+        var displayed = await _rig.Store.GetForDisplayAsync(SystemPlaylists.LikedId);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Migrated, Is.EqualTo(1));
+            Assert.That(result.Merged, Is.EqualTo(1),
+                "the second legacy row joins the row the first one moved");
+            Assert.That(rows, Has.Count.EqualTo(1), "the duplicate recording is one row");
+            Assert.That(File.Exists(path), Is.True, "the existing file is kept");
+            Assert.That(claims, Has.Count.EqualTo(1),
+                "the two legacy rows claim the same track and source once");
+            Assert.That(stored.TrackCount, Is.EqualTo(1));
+            Assert.That(all.Single(p => p.Id == SystemPlaylists.LikedId).TrackCount,
+                Is.EqualTo(1));
+            Assert.That(displayed, Is.Not.Null);
+            Assert.That(displayed!.TrackCount, Is.EqualTo(1));
+            Assert.That(displayed.Tracks, Has.Count.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task PlaylistReads_ReturnTheLiveTrackCount()
+    {
+        _rig = DownloadsTestRig.Create();
+        await _rig.Liked.EnsureAsync();
+        var source = _rig.AudioFile("counted", "flac");
+        var first = DownloadsTestRig.Place(
+            source, Path.Combine(_rig.MusicPath, "Liked Songs"), "Counted One.flac",
+            "isrc:USCOUNT0001", "USCOUNT0001");
+        var second = DownloadsTestRig.Place(
+            source, Path.Combine(_rig.MusicPath, "Liked Songs"), "Counted Two.flac",
+            "isrc:USCOUNT0002", "USCOUNT0002");
+        await _rig.AddTrackAsync(
+            SystemPlaylists.LikedId, "Artist", "Counted One", "isrc:USCOUNT0001", first,
+            isrc: "USCOUNT0001");
+        await _rig.AddTrackAsync(
+            SystemPlaylists.LikedId, "Artist", "Counted Two", "isrc:USCOUNT0002", second,
+            isrc: "USCOUNT0002");
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var row = await db.Playlists.FirstAsync(p => p.Id == SystemPlaylists.LikedId);
+            row.TrackCount = 0;
+            await db.SaveChangesAsync();
+        }
+
+        var all = await _rig.Store.GetAllAsync();
+        var displayed = await _rig.Store.GetForDisplayAsync(SystemPlaylists.LikedId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(all.Single(p => p.Id == SystemPlaylists.LikedId).TrackCount,
+                Is.EqualTo(2), "the list read returns the row count, not the stale column");
+            Assert.That(displayed, Is.Not.Null);
+            Assert.That(displayed!.TrackCount, Is.EqualTo(2),
+                "the playlist page gets the real count");
+        });
+    }
+
+    [Test]
     public async Task Migration_KeepCopyLeavesTheLegacyPlaylistAsAPlainCopy()
     {
         _rig = DownloadsTestRig.Create();

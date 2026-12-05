@@ -256,6 +256,9 @@ public class PlaylistRefreshSnapshotTests
             var store = NewStore(factory, provider);
 
             var playlist = await store.AddOrRefreshAsync("stub:playlist");
+            var listed = (await store.GetAllAsync())
+                .Single(candidate => candidate.Id == playlist.Id);
+            var displayed = await store.GetForDisplayAsync(playlist.Id);
 
             await using var db = await factory.CreateDbContextAsync();
             var rows = await db.Tracks.AsNoTracking()
@@ -268,6 +271,11 @@ public class PlaylistRefreshSnapshotTests
                     "the real mapping path marks source rows explicitly");
                 Assert.That(playlist.TrackCount, Is.EqualTo(5),
                     "the badge keeps the source's declared total on a partial fetch");
+                Assert.That(listed.TrackCount, Is.EqualTo(5),
+                    "a read keeps the declared total instead of treating it as stale");
+                Assert.That(displayed, Is.Not.Null);
+                Assert.That(displayed!.TrackCount, Is.EqualTo(5),
+                    "the playlist page keeps the declared total too");
                 Assert.That(playlist.LastSyncStatus, Is.EqualTo(SyncStatus.CompletedWithWarning));
             });
         }

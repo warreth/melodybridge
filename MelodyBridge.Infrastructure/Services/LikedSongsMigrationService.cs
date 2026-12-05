@@ -334,12 +334,22 @@ public sealed class LikedSongsMigrationService
         var copies = await db.TrackArchiveCopies
             .Where(copy => copy.TrackId == fromTrackId)
             .ToListAsync(ct);
+        if (copies.Count == 0) return;
+        // The target can already hold a copy from the database or from an
+        // earlier legacy row in this same merge. Both count: a duplicate
+        // insert would hit the unique (track, profile) index.
+        var profiles = (await db.TrackArchiveCopies.AsNoTracking()
+                .Where(copy => copy.TrackId == toTrackId)
+                .Select(copy => copy.ProfileId)
+                .ToListAsync(ct))
+            .ToHashSet(StringComparer.Ordinal);
+        profiles.UnionWith(db.ChangeTracker.Entries<TrackArchiveCopyEntity>()
+            .Where(entry => entry.State != EntityState.Deleted
+                && entry.Entity.TrackId == toTrackId)
+            .Select(entry => entry.Entity.ProfileId));
         foreach (var copy in copies)
         {
-            var exists = await db.TrackArchiveCopies.AnyAsync(candidate =>
-                candidate.TrackId == toTrackId
-                && candidate.ProfileId == copy.ProfileId, ct);
-            if (exists) continue;
+            if (!profiles.Add(copy.ProfileId)) continue;
             copy.TrackId = toTrackId;
             copy.UpdatedAt = DateTime.UtcNow;
         }

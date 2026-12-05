@@ -662,6 +662,34 @@ public class ApiV1TrackFlowTests
     }
 
     [Test]
+    public async Task Playlists_ReportTheLiveTrackCountNotTheStaleColumn()
+    {
+        await _rig.Liked.EnsureAsync();
+        var source = _rig.AudioFile("api-count", "flac");
+        var path = DownloadsTestRig.Place(
+            source, Path.Combine(_rig.MusicPath, "Liked Songs"), "Api Count.flac",
+            "isrc:USAPICOUNT1", "USAPICOUNT1");
+        await _rig.AddTrackAsync(
+            SystemPlaylists.LikedId, "Artist", "Api Count", "isrc:USAPICOUNT1", path,
+            isrc: "USAPICOUNT1");
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var row = await db.Playlists.FirstAsync(p => p.Id == SystemPlaylists.LikedId);
+            row.TrackCount = 0;
+            await db.SaveChangesAsync();
+        }
+
+        var controller = NewController();
+        var playlists = await controller.Playlists(CancellationToken.None);
+        using var json = JsonDocument.Parse(
+            JsonSerializer.Serialize(((OkObjectResult)playlists).Value));
+        var liked = json.RootElement.EnumerateArray()
+            .First(entry => entry.GetProperty("id").GetString() == SystemPlaylists.LikedId);
+        Assert.That(liked.GetProperty("track_count").GetInt32(), Is.EqualTo(1),
+            "the API reports the rows, not the stale stored count");
+    }
+
+    [Test]
     public async Task DefaultConnection_GetAndPostSubsonic()
     {
         var controller = NewController();

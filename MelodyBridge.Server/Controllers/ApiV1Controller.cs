@@ -88,6 +88,7 @@ public sealed class ApiV1Controller : ControllerBase
                 name = p.Name,
                 is_system_downloads = p.IsSystemDownloads,
                 is_system_liked = p.IsSystemLiked,
+                track_count = p.TrackCount,
                 quality = ApiTrackFormats.QualityName(p.PreferredFormat),
                 quality_stored = p.PreferredFormat,
             }));

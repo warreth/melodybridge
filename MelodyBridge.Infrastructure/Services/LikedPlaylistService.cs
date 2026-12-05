@@ -349,6 +349,14 @@ public sealed class LikedPlaylistService
         MelodyBridgeDbContext db, int trackId, string sourceId, string? externalId,
         CancellationToken ct = default)
     {
+        // A merge can claim the same track and source several times before
+        // the first row is saved. The unique index only sees the database,
+        // so a pending duplicate would fail the whole transaction.
+        var pending = db.ChangeTracker.Entries<PlaylistTrackSourceEntity>()
+            .Any(entry => entry.State != EntityState.Deleted
+                && entry.Entity.TrackId == trackId
+                && entry.Entity.PlaylistSourceId == sourceId);
+        if (pending) return;
         var exists = await db.PlaylistTrackSources.AnyAsync(
             link => link.TrackId == trackId && link.PlaylistSourceId == sourceId, ct);
         if (exists) return;
