@@ -1,10 +1,10 @@
 // Screenshots every page of the MelodyBridge web UI, in both themes,
-// and writes optimized WebP copies into docs/public/screens.
+// and writes optimized WebP copies into site/assets/screens.
 //
 // Usage:
 //   node scripts/take-screenshots.mjs [base-url] [--theme=light|dark|both] [--out=dir] [--playlist=/playlists/<id>]
 //
-// Defaults: base http://127.0.0.1:3333, both themes, docs/public/screens.
+// Defaults: base http://127.0.0.1:3333, both themes, site/assets/screens.
 // The app follows the browser's preferred scheme when nothing is stored,
 // so each theme pass seeds localStorage mb-theme before navigating. On
 // load the app auto-focuses the page heading, which leaves a
@@ -14,9 +14,9 @@
 // the script reads the first playlist card on the playlists page and
 // reuses that path for both shots.
 //
-// Playwright comes from the npx cache, so no project dependency grows.
-// On a host where that cache sits elsewhere (or Playwright is installed
-// in a scratch folder), point PLAYWRIGHT_MODULE at its package.json.
+// Playwright is not a project dependency. Install it in a scratch folder
+// (or use npx) and point PLAYWRIGHT_MODULE at its package.json, or put
+// `playwright` on the module path.
 // CHROMIUM_PATH selects a specific Chromium build (for example a musl
 // build on Alpine, where Playwright's own binary cannot run).
 // Raw 2x PNGs land in .shots/ (gitignored); dark WebP overwrites the
@@ -26,14 +26,13 @@ import { createRequire } from 'node:module'
 import { mkdirSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
-const req = createRequire(
-  process.env.PLAYWRIGHT_MODULE || '/home/w/.npm/_npx/e41f203b7505f1fb/node_modules/playwright/package.json')
-const { chromium } = req('playwright')
+const req = createRequire(import.meta.url)
+const { chromium } = req(process.env.PLAYWRIGHT_MODULE || 'playwright')
 
 const args = process.argv.slice(2)
 const baseUrl = args.find(a => !a.startsWith('--')) || 'http://127.0.0.1:3333'
 const themeArg = (args.find(a => a.startsWith('--theme=')) || '--theme=both').split('=')[1]
-const outArg = (args.find(a => a.startsWith('--out=')) || '--out=docs/public/screens').split('=')[1]
+const outArg = (args.find(a => a.startsWith('--out=')) || '--out=site/assets/screens').split('=')[1]
 const playlistPath = args.find(a => a.startsWith('--playlist='))?.split('=')[1] ?? null
 const themes = themeArg === 'both' ? ['light', 'dark'] : [themeArg]
 
@@ -216,4 +215,4 @@ function convert(raw, target) {
       { stdio: 'ignore' })
   }
 }
-console.log('Done. Docs copies in', outArg)
+console.log('Done. Site copies in', outArg)

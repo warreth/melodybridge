@@ -11,13 +11,13 @@ dotnet run --project MelodyBridge.Server
 ```
 
 yt-dlp must be on PATH (`pip3 install --user --break-system-packages yt-dlp`).
-Docker users can skip all of that: see the [Docker guide](docs/docker.md)
-for the dev compose file that builds from your checkout.
+Docker users can skip all of that: `compose.yml` runs the published image,
+`docker-compose.yml` builds from your checkout for development.
 
 ## Tests
 
 ```bash
-dotnet test MelodyBridge.sln   # fast suite
+dotnet test MelodyBridge.sln --filter "FullyQualifiedName!~Tests.Integration&Category!=Live"
 ```
 
 Live tests need yt-dlp and ffmpeg on PATH and hit the real network. The
@@ -35,18 +35,29 @@ The rules that matter: real SQLite files (never the InMemory provider for
 persistence logic), assertions read back from disk or a fresh DbContext,
 and downloaded files validated by their actual bytes.
 
-## Docs
+## Site
 
-The documentation site lives in [docs/](docs/) and builds with VitePress:
+The website in [site/](site/) is plain HTML, CSS and JavaScript. There is no
+build step and no package manager:
 
 ```bash
-npm install
-npm run docs:dev    # preview on http://localhost:5173
-npm run docs:check  # link + structure validation
-npm run docs:build  # production build, also a dead-link check
+node scripts/check-site.mjs
+python3 -m http.server 8000 -d site
 ```
 
-CI builds the docs on every push to main that touches them.
+Open http://localhost:8000. The check covers local links, required files,
+the sitemap, the published compose copy and the copy rules. GitHub Pages
+deploys `site/` from `main` through `.github/workflows/pages.yml`.
+
+The production compose file is `compose.yml`. The copy users download is
+`site/compose.yml`; the two must stay identical:
+
+```bash
+bash scripts/check-compose-drift.sh
+```
+
+`docker-compose.yml` is the development build file and is intentionally not
+the published copy.
 
 ## Pull requests
 

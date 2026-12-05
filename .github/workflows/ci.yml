@@ -90,8 +90,8 @@ jobs:
         run: dotnet test MelodyBridge.sln -c Release --no-build
           --filter "Category=PlaylistStore|Category=Live"
 
-  # The docs tell users to wget https://melodybridge.app/compose.yml,
-  # so that published copy must never drift from this repo's compose.yml.
+  # The site tells users to wget https://melodybridge.app/compose.yml,
+  # so site/compose.yml must never drift from this repo's compose.yml.
   # Fails loudly with a diff when it does.
   compose-drift:
     runs-on: ubuntu-latest
@@ -101,22 +101,17 @@ jobs:
       - name: Compare against the published copy
         run: ./scripts/check-compose-drift.sh
 
-  # The docs build is also the link check: VitePress fails on dead links.
-  docs:
+  # The static site has no build step. This check covers required files,
+  # local links and assets, the sitemap, the published compose copy and
+  # the copy rules for the pages.
+  site:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
 
-      - run: npm ci --no-audit --no-fund
-
-      # Relative-link check: catches stale refs between md/html files
-      - run: npm run docs:check
-
-      # Build doubles as the internal dead-link check (VitePress fails on dead links)
-      - run: npm run docs:build
+      - run: node scripts/check-site.mjs

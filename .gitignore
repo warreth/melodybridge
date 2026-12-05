@@ -10,6 +10,9 @@
 # Media-server live-test scratch (containers, fixtures, configs)
 .mb-live/
 
+# Local Docker state from the dev compose file
+/data/
+
 # Build results
 [Dd]ebug/
 [Dd]ebugPublic/
@@ -67,10 +70,6 @@ MelodyBridge.Server/melodybridge.db
 MelodyBridge.Server/melodybridge.db-shm
 MelodyBridge.Server/melodybridge.db-wal
 
-# VitePress build output
-docs/.vitepress/dist/
-docs/.vitepress/cache/
-
 # Playwright browser/cache scratch (screenshot tooling)
 .pwtmp/
 
@@ -89,8 +88,7 @@ scripts/shot-syncjobs.mjs
 # Stashed checkout of another head for reference
 .ref-head/
 
-# pnpm artifacts from the screenshot scratch (package.json /
-# package-lock.json are the committed docs-tooling pair)
+# pnpm artifacts from the screenshot scratch
 pnpm-lock.yaml
 pnpm-workspace.yaml
 
