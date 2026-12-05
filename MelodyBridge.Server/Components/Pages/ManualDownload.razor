@@ -276,7 +276,7 @@
             TargetQualityLabel: QualityPresets.LabelFor(quality),
             SearchAsync: (onCandidate, ct) => Manual.SearchAsync(raw, wanted, onCandidate, ct),
             ProbeAsync: (candidate, ct) => Manual.ProbeAsync(candidate, ct),
-            DownloadAsync: candidate => DownloadPickedAsync(raw, wanted, candidate),
+            DownloadAsync: (candidate, phases) => DownloadPickedAsync(raw, wanted, candidate, phases),
             Intro: "Results appear as each plugin answers. Pick the exact recording; " +
                 "nothing is downloaded until you choose one.");
         return Task.CompletedTask;
@@ -285,11 +285,12 @@
     private void ClosePicker() => pickerRequest = null;
 
     private async Task<SourcePickResult> DownloadPickedAsync(
-        string rawQuery, DownloadQuality wanted, DownloadCandidate candidate)
+        string rawQuery, DownloadQuality wanted, DownloadCandidate candidate,
+        IProgress<SourcePickPhase>? phases)
     {
         lastResult = null;
         var result = await Manual.DownloadCandidateAsync(
-            rawQuery, candidate, TargetDirectory, wanted, selectedPlaylistId);
+            rawQuery, candidate, TargetDirectory, wanted, selectedPlaylistId, phases);
         if (!result.Success)
             return SourcePickResult.Failed(result.Error ?? "The download did not complete.");
 

@@ -144,7 +144,7 @@ public class DownloadQueueUiTests
         // First track done → pace measured → the ETA line appears in the
         // live progress panel.
         var ok = await WaitMarkupAsync(
-            m => m.Contains("ETA ") && m.Contains("in queue"),
+            m => m.Contains("pr-eta") && m.Contains("in queue"),
             TimeSpan.FromSeconds(10), () => cut.Markup);
 
         Assert.That(ok, Is.True,

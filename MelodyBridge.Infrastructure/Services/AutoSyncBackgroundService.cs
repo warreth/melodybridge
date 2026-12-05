@@ -114,7 +114,7 @@ public class AutoSyncBackgroundService : BackgroundService
                         {
                             _logger.LogInformation(
                                 "Auto-syncing Liked source {Source}", source.DisplayName);
-                            await likedSongs.SyncSourceAsync(source.Id, stoppingToken);
+                            await likedSongs.SyncSourceAsync(source.Id, ct: stoppingToken);
                         }
                         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                         {

@@ -1,0 +1,159 @@
+@using System.Globalization
+
+@* One progress shape for every job: an import, a source pick or a playlist
+   download. The head says what runs, the bar says how far, the meta line says
+   how many and which item, and the stage chips explain what the bar measures. *@
+<div class="progress-reporter @StateClass @Class" role="group">
+    <div class="pr-head">
+        <span class="pr-mark" aria-hidden="true">
+            @if (!string.IsNullOrWhiteSpace(Brand))
+            {
+                <BrandIcon Name="@Brand" Size="18" />
+            }
+            else
+            {
+                <Icon Name="@MarkIcon" Size="16" />
+            }
+        </span>
+        <div class="pr-copy">
+            <strong>@Title</strong>
+            @if (!string.IsNullOrWhiteSpace(Subtitle))
+            {
+                <span>@Subtitle</span>
+            }
+        </div>
+        @if (!string.IsNullOrWhiteSpace(EtaLabel))
+        {
+            <span class="pr-eta">
+                <Icon Name="@EtaIcon" Size="13" />
+                @EtaLabel
+            </span>
+        }
+    </div>
+
+    <div class="pr-track @(Determinate ? null : "is-indeterminate")"
+         role="progressbar"
+         aria-label="@(AriaLabel ?? Title)"
+         aria-valuemin="@(Determinate ? 0 : null)"
+         aria-valuemax="@(Determinate ? BarTotal : null)"
+         aria-valuenow="@(Determinate ? AriaValueNow : null)"
+         aria-valuetext="@BarValueText">
+        <span class="pr-fill" style="@(Determinate ? $"width:{WidthText}%" : null)"></span>
+    </div>
+
+    @if (Stages is { Count: > 0 })
+    {
+        <div class="pr-stages">
+            @foreach (var stage in Stages)
+            {
+                <span class="pr-stage @StageClass(stage.State)">@stage.Label</span>
+            }
+        </div>
+    }
+
+    <div class="pr-meta">
+        @if (!string.IsNullOrWhiteSpace(MetaLead))
+        {
+            <span class="pr-lead">@MetaLead</span>
+        }
+        @if (Total > 0)
+        {
+            <span><strong>@Processed</strong> of @Total @Unit</span>
+        }
+        @if (!string.IsNullOrWhiteSpace(Current))
+        {
+            <span class="pr-current" title="@Current">@Current</span>
+        }
+        @if (Failed > 0)
+        {
+            <span class="pr-fail">@Failed failed</span>
+        }
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(LiveText))
+    {
+        <span class="visually-hidden" aria-live="polite">@LiveText</span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string? Subtitle { get; set; }
+    [Parameter] public string MarkIcon { get; set; } = "music";
+    [Parameter] public string? Brand { get; set; }
+    [Parameter] public ProgressReporterState State { get; set; } = ProgressReporterState.Running;
+    [Parameter] public int Done { get; set; }
+    [Parameter] public int Total { get; set; }
+    [Parameter] public int Failed { get; set; }
+    [Parameter] public string Unit { get; set; } = "items";
+    [Parameter] public string? Current { get; set; }
+    [Parameter] public string? MetaLead { get; set; }
+    [Parameter] public string? EtaLabel { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public IReadOnlyList<ProgressStage>? Stages { get; set; }
+    [Parameter] public string? LiveText { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private int Processed => Done + Failed;
+    private bool IsTerminal => State is ProgressReporterState.Complete
+        or ProgressReporterState.Failed;
+    private int BarTotal => Math.Max(IsTerminal ? 1 : 0, Math.Max(Total, Processed));
+    private bool Determinate => State is not ProgressReporterState.Indeterminate && BarTotal > 0;
+    private int AriaValueNow => IsTerminal ? BarTotal : Processed;
+    private double Percent => State switch
+    {
+        ProgressReporterState.Complete or ProgressReporterState.Failed => 100,
+        _ when BarTotal <= 0 => 0,
+        _ => Math.Clamp(100.0 * Processed / BarTotal, 0, 100),
+    };
+    private string WidthText => Percent.ToString("0.#", CultureInfo.InvariantCulture);
+    private string EtaIcon => State switch
+    {
+        ProgressReporterState.Paused => "pause",
+        ProgressReporterState.Stalled => "alert",
+        ProgressReporterState.Complete => "check-circle",
+        ProgressReporterState.Failed => "alert",
+        _ => "clock",
+    };
+
+    private string StateClass => State switch
+    {
+        ProgressReporterState.Indeterminate => "is-indeterminate",
+        ProgressReporterState.Paused => "is-paused",
+        ProgressReporterState.Stalled => "is-stalled",
+        ProgressReporterState.Complete => "is-complete",
+        ProgressReporterState.Failed => "is-failed",
+        _ => "is-running",
+    };
+
+    private string BarValueText
+    {
+        get
+        {
+            if (IsTerminal && Total <= 0 && Processed == 0)
+                return State == ProgressReporterState.Complete ? "Complete" : "Failed";
+            if (!Determinate)
+            {
+                return State switch
+                {
+                    ProgressReporterState.Complete => "Complete",
+                    ProgressReporterState.Failed => "Failed",
+                    ProgressReporterState.Paused => "Paused",
+                    ProgressReporterState.Stalled => "Still working",
+                    _ => string.IsNullOrWhiteSpace(Current) ? "Working" : Current,
+                };
+            }
+
+            var text = $"{Processed} of {BarTotal} {Unit}";
+            return string.IsNullOrWhiteSpace(Current) ? text : $"{text}, {Current}";
+        }
+    }
+
+    private static string StageClass(ProgressStageState state) => state switch
+    {
+        ProgressStageState.Active => "on",
+        ProgressStageState.Done => "done",
+        ProgressStageState.Failed => "failed",
+        _ => "",
+    };
+}

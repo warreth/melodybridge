@@ -18,8 +18,9 @@ namespace MelodyBridge.Server.Components.Shared;
 /// </param>
 /// <param name="ProbeAsync">Reads one candidate's exact audio facts, best effort.</param>
 /// <param name="DownloadAsync">
-/// Performs the picked download. Downloaded and AlreadyRunning close the
-/// dialog; Failed keeps it open and shows the reason on the row.
+/// Performs the picked download and reports its real phases. Downloaded and
+/// AlreadyRunning close the dialog; Failed keeps it open and shows the reason
+/// on the row.
 /// </param>
 /// <param name="Intro">
 /// One line under the title. Playlist picks explain that the automatic
@@ -35,7 +36,7 @@ public sealed record SourcePickerRequest(
     string TargetQualityLabel,
     Func<Action<DownloadCandidate>, CancellationToken, Task<SourceSearchOutcome>> SearchAsync,
     Func<DownloadCandidate, CancellationToken, Task<CandidateAudioQuality?>> ProbeAsync,
-    Func<DownloadCandidate, Task<SourcePickResult>> DownloadAsync,
+    Func<DownloadCandidate, IProgress<SourcePickPhase>?, Task<SourcePickResult>> DownloadAsync,
     string? Intro = null);
 
 public enum SourcePickStatus

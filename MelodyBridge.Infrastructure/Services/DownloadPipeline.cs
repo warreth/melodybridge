@@ -693,7 +693,8 @@ internal sealed class DownloadPipeline
     /// "not-found".
     /// </summary>
     public async Task<string> DownloadChosenTrackAsync(
-        int trackId, DownloadCandidate candidate, CancellationToken ct = default)
+        int trackId, DownloadCandidate candidate,
+        IProgress<SourcePickPhase>? phases = null, CancellationToken ct = default)
     {
         using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
         int id;
@@ -791,7 +792,7 @@ internal sealed class DownloadPipeline
         string result;
         try
         {
-            result = await DownloadPickedTrackAsync(id, candidate, dir, preferredFormat, ct);
+            result = await DownloadPickedTrackAsync(id, candidate, dir, preferredFormat, phases, ct);
         }
         catch (Exception)
         {
@@ -874,7 +875,8 @@ internal sealed class DownloadPipeline
     /// post-download steps.
     /// </summary>
     private async Task<string> DownloadPickedTrackAsync(
-        int trackId, DownloadCandidate candidate, string dir, string preferredFormat, CancellationToken ct)
+        int trackId, DownloadCandidate candidate, string dir, string preferredFormat,
+        IProgress<SourcePickPhase>? phases, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
         var track = await db.Tracks.FindAsync(new object[] { trackId }, CancellationToken.None);
@@ -899,6 +901,7 @@ internal sealed class DownloadPipeline
             var query = new TrackQuery(track.Artist!, track.Title!, primary, expectedDuration, track.Isrc,
                 track.RecordingMbid);
 
+            phases?.Report(SourcePickPhase.Downloading);
             var path = await _downloadManager.DownloadCandidateAsync(
                 candidate, query, dir, track.MelodyId!, ct);
             if (path is null)
@@ -908,6 +911,8 @@ internal sealed class DownloadPipeline
                     ?? $"'{candidate.PluginName}' produced nothing for this pick";
                 return "failed";
             }
+
+            phases?.Report(SourcePickPhase.Verifying);
 
             // A picked download is always produced by the candidate's
             // plugin: that fact lands on the row through its own journal.

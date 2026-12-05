@@ -54,6 +54,16 @@
     </div>
 }
 
+@if (!loading && activeRuns.Count > 0)
+{
+    <section class="active-run-list" aria-label="Downloads in progress">
+        @foreach (var run in activeRuns)
+        {
+            <DownloadRunReporter Run="run" @key="run.PlaylistId" />
+        }
+    </section>
+}
+
 @if (!loading && playlists.Count > 0)
 {
     @if (selectionMode)
@@ -184,7 +194,7 @@ else if (playlistsView == "rows")
                         }
                         else
                         {
-                            <Icon Name="music" Size="18" />
+                            <Icon Name="@(playlist.IsSystemLiked ? "heart" : "music")" Size="18" />
                         }
                     </span>
                     <span class="entity-row-main">
@@ -193,6 +203,11 @@ else if (playlistsView == "rows")
                             {
                                 <Icon Name="pin" Size="12" Class="pin-mark" />
                                 <span class="visually-hidden">Pinned: </span>
+                            }
+                            @if (playlist.IsSystemLiked)
+                            {
+                                <Icon Name="heart" Size="12" Class="heart-mark" />
+                                <span class="visually-hidden">Liked Songs: </span>
                             }
                             @playlist.Name
                         </strong>
@@ -285,7 +300,9 @@ else
                     }
                     else
                     {
-                        <span class="playlist-cover-placeholder"><Icon Name="music" Size="28" Class="cover-placeholder-icon" /></span>
+                        <span class="playlist-cover-placeholder">
+                            <Icon Name="@(playlist.IsSystemLiked ? "heart" : "music")" Size="28" Class="cover-placeholder-icon" />
+                        </span>
                     }
                     @if (selectionMode)
                     {
@@ -326,7 +343,14 @@ else
                                aria-pressed="@(selectionMode ? (selected ? "true" : "false") : null)"
                                aria-disabled="@(selectionMode && busy ? "true" : null)"
                                @onclick="() => ToggleSelectionIfSelecting(playlist.Id)"
-                               @onkeydown="e => OnSelectionKeyDown(e, playlist.Id)">@playlist.Name</a>
+                               @onkeydown="e => OnSelectionKeyDown(e, playlist.Id)">
+                                @if (playlist.IsSystemLiked)
+                                {
+                                    <Icon Name="heart" Size="12" Class="heart-mark" />
+                                    <span class="visually-hidden">Liked Songs: </span>
+                                }
+                                @playlist.Name
+                            </a>
                         </h2>
                     </div>
                     @if (!selectionMode)
@@ -488,7 +512,7 @@ else
 @if (showAccountPanel)
 {
     <div class="wizard-overlay" @onclick="CloseAccountPanel">
-        <div class="wizard-modal wide" @onclick:stopPropagation="true">
+        <div class="wizard-modal wide import-modal" @onclick:stopPropagation="true">
             <div class="wizard-header">
                 <div>
                     <span class="eyebrow">Import</span>
@@ -497,170 +521,211 @@ else
                         <HelpTip Path="accounts" Text="Spotify needs a developer app and Premium. The web sessions for Spotify and Apple Music are unofficial cookies. Public and shared links need neither." />
                     </div>
                 </div>
-                <button class="icon-button" title="Close" aria-label="Close" @onclick="HideAccountPanel"><Icon Name="x" Size="18" /></button>
+                <button class="icon-button" title="Close" aria-label="Close"
+                        disabled="@(importingService is not null)" @onclick="HideAccountPanel">
+                    <Icon Name="x" Size="18" />
+                </button>
             </div>
             <div class="wizard-body">
+                @if (importingService is not null)
+                {
+                    <div class="import-busy">
+                        <ProgressReporter Title="@ImportBusyTitle"
+                                          Subtitle="@ImportBusySubtitle"
+                                          MarkIcon="@ImportBusyMark"
+                                          Brand="@ImportBusyBrand"
+                                          State="@ImportBusyState"
+                                          Done="@importDone"
+                                          Total="@importTotal"
+                                          Failed="@importFailed"
+                                          Unit="songs"
+                                          Current="@importCurrent"
+                                          MetaLead="@ImportMetaLead"
+                                          EtaLabel="@importEtaLabel"
+                                          LiveText="@importLiveText" />
+                        <div class="import-busy-actions">
+                            <button class="btn-modern secondary" @onclick="CancelImport"
+                                    disabled="@importingStopping">
+                                <Icon Name="pause" Size="14" />
+                                @(importingStopping ? "Stopping..." : "Stop import")
+                            </button>
+                            <span class="import-busy-hint">
+                                Keep this dialog open until the import finishes.
+                            </span>
+                        </div>
+                    </div>
+                }
                 <TabStrip Tabs="ImportTabs" ActiveId="@importTab"
                            OnSelect="id => importTab = id" AriaLabel="Where the music comes from" />
 
                 @if (importTab == "accounts")
                 {
-                    <div class="hint-box liked-import-choice">
-                        <strong>Where should liked songs land?</strong>
-                        <label class="radio-row">
-                            <input type="radio" name="likedImport" checked="@likedImportMerge"
-                                   @onchange="() => likedImportMerge = true" />
-                            <span>Add to the built-in <strong>Liked Songs</strong> playlist (recommended). Overlapping songs from several services become one row.</span>
-                        </label>
-                        <label class="radio-row">
-                            <input type="radio" name="likedImport" checked="@(!likedImportMerge)"
-                                   @onchange="() => likedImportMerge = false" />
-                            <span>Import as a separate playlist. This does not touch your hearts or the built-in Liked Songs.</span>
-                        </label>
-                    </div>
-                    <div class="account-grid import-account-grid">
-                        @foreach (var entry in accountPanels)
-                        {
-                            <div class="account-card">
-                                <AccountCardHead Name="@entry.Name" Brand="@entry.Brand">
-                                    @if (entry.Unofficial)
-                                    {
-                                        <span class="account-badges">
-                                            <StatusPill Variant="warn">unofficial</StatusPill>
-                                            <StatusPill Variant="@(entry.Connected ? "ok" : "neutral")">
-                                                @(entry.Connected ? "connected" : "not connected")
+                    @if (importingService is null)
+                    {
+
+                        <div class="import-dest">
+                            <div class="import-dest-head">
+                                <span class="eyebrow">Destination</span>
+                                <span class="import-dest-hint">For liked songs</span>
+                            </div>
+                            <div class="import-dest-grid" role="radiogroup" aria-label="Where liked songs land">
+                                <label class="import-dest-option @(likedImportMerge ? "is-on" : null)">
+                                    <input type="radio" name="likedImport" checked="@likedImportMerge"
+                                           @onchange="() => likedImportMerge = true" />
+                                    <span class="import-radio" aria-hidden="true"></span>
+                                    <span class="import-dest-copy">
+                                        <span class="import-dest-title">Liked Songs</span>
+                                        <span class="import-dest-sub">Recommended. One shared playlist.</span>
+                                    </span>
+                                </label>
+                                <label class="import-dest-option @(!likedImportMerge ? "is-on" : null)">
+                                    <input type="radio" name="likedImport" checked="@(!likedImportMerge)"
+                                           @onchange="() => likedImportMerge = false" />
+                                    <span class="import-radio" aria-hidden="true"></span>
+                                    <span class="import-dest-copy">
+                                        <span class="import-dest-title">New playlist</span>
+                                        <span class="import-dest-sub">One per service, hearts untouched.</span>
+                                    </span>
+                                </label>
+                            </div>
+                            <p class="import-dest-summary">
+                                @(likedImportMerge
+                                    ? "Liked songs add to Liked Songs. Duplicate songs become one row."
+                                    : "Each service's liked songs become a new playlist. Hearts stay untouched.")
+                            </p>
+                        </div>
+
+                        <div class="import-service-list" aria-label="Connected services">
+                            @foreach (var service in importServices)
+                            {
+                                <div class="import-service" @key="service.Name">
+                                    <span class="import-service-mark" aria-hidden="true">
+                                        <BrandIcon Name="@service.Brand" Size="20" />
+                                    </span>
+                                    <div class="import-service-main">
+                                        <div class="import-service-title">
+                                            <strong>@service.Name</strong>
+                                            <StatusPill Variant="@(service.Connected ? "ok" : "neutral")">
+                                                @(service.Connected ? "connected" : "not connected")
                                             </StatusPill>
-                                        </span>
-                                    }
-                                    else
-                                    {
-                                        <StatusPill Variant="@(entry.Connected ? "ok" : "neutral")">
-                                            @(entry.Connected ? "connected" : "not connected")
-                                        </StatusPill>
-                                    }
-                                </AccountCardHead>
-                                @if (entry.Connected)
-                                {
-                                    <div class="flex-actions">
-                                        <button class="btn-modern secondary" @onclick="() => ImportLiked(entry.Name)" disabled="@busy">
-                                            @(LikedAlreadySaved(entry.Name)
-                                                ? $"Update {entry.LikedLabel}"
-                                                : $"Import {entry.LikedLabel}")
-                                        </button>
-                                        <button class="btn-modern secondary" @onclick="() => LoadAccountPlaylists(entry.Name)" disabled="@busy">
-                                            Show my playlists
-                                        </button>
+                                            @if (service.ShowRoute)
+                                            {
+                                                <span class="import-route @(service.RouteIsUnofficial ? "is-unofficial" : null)">
+                                                    <Icon Name="@service.RouteIcon" Size="12" />
+                                                    @service.RouteLabel
+                                                </span>
+                                            }
+                                        </div>
+                                        <p class="import-service-sub">@service.Subtitle</p>
                                     </div>
-                                    @if (entry.Unofficial)
-                                    {
-                                        <p class="account-note">
-                                            Runs on your web session, not the official API.
-                                            @if (entry.Name == AppleMusicAccountProvider.ProviderName)
-                                            {
-                                                <text>
-                                                    Library songs are every song saved to your
-                                                    library, not Apple's favorite songs.
-                                                </text>
-                                            }
-                                            @if (advancedMode)
-                                            {
-                                                <text>
-                                                    It can break when the service changes things,
-                                                    and the cookie is a live credential of your
-                                                    account: a burner account is safest.
-                                                </text>
-                                            }
-                                        </p>
-                                    }
-                                }
-                                else if (entry.Unofficial)
-                                {
-                                    <p class="account-note">
-                                        Not connected. <a href="/settings#accounts">Paste your
-                                        session cookie in Settings</a> to import private playlists
-                                        and saved songs, or paste a shared playlist link.
-                                    </p>
-                                }
-                                else
-                                {
-                                    <p class="account-note">
-                                        Not connected. <a href="/settings#accounts">Connect it in Settings</a>
-                                        to import your private playlists and liked songs.
-                                    </p>
-                                }
+                                    <div class="import-service-actions">
+                                        @if (service.Connected)
+                                        {
+                                            <button class="btn-modern primary" disabled="@busy"
+                                                    @onclick="() => ImportLiked(service.ProviderName)">
+                                                @(likedImportMerge ? "Add to Liked Songs" : "Import as playlist")
+                                            </button>
+                                            <button class="btn-modern ghost import-secondary" disabled="@busy"
+                                                    aria-label="Show my playlists" title="Show my playlists"
+                                                    @onclick="() => LoadAccountPlaylists(service.ProviderName)">
+                                                <span class="label-full">Show my playlists</span>
+                                                <span class="label-short">Show playlists</span>
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <a class="btn-modern primary-outline" href="/settings#accounts">
+                                                Connect in Settings
+                                            </a>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        <p class="import-cookie-note">
+                            <Icon Name="info" Size="14" />
+                            <span>
+                                <strong>Unofficial Spotify and Apple routes</strong> use a browser cookie
+                                that can break; a burner account is safest.
+                                <span class="import-cookie-more">
+                                    The web sessions are unofficial. Spotify's official login
+                                    needs Spotify Premium; a shared playlist link needs neither.
+                                </span>
+                            </span>
+                        </p>
+
+                        @if (accountListLoading)
+                        {
+                            <div class="import-list-loading" role="status">
+                                <span class="spinner" aria-hidden="true"></span>
+                                Loading your playlists...
                             </div>
                         }
-                    </div>
-                    <p class="account-note">
-                        Spotify's official login needs a developer app and
-                        <strong>Spotify Premium</strong>. The Spotify and Apple Music web
-                        sessions are unofficial, can break, and use a cookie from your own
-                        browser. Public and shared links need none of this. The
-                        <em>Files</em> tab needs neither.
-                    </p>
 
-                    @if (accountPlaylists is not null)
-                    {
-                        <div class="account-list-toolbar">
-                            <label class="selection-all">
-                                <input type="checkbox" checked="@AllAccountPlaylistsSelected"
-                                       @onchange="ToggleAllAccountPlaylists" />
-                                <span>Select all</span>
-                            </label>
-                            <span class="text-muted">@accountSelection.Count selected</span>
-                            <button class="btn-modern secondary small" @onclick="ImportSelectedAccountPlaylists"
-                                    disabled="@(busy || accountSelection.Count == 0)">
-                                @(busy ? "Importing…" : accountSelection.Count == 0
-                                    ? "Import selected"
-                                    : $"Import {accountSelection.Count} selected")
-                            </button>
-                        </div>
-                        <div class="table-wrap">
-                            <table class="modern-table account-playlist-table">
-                                <thead>
-                                    <tr>
-                                        <th class="col-select">
-                                            <span class="visually-hidden">Select</span>
-                                        </th>
-                                        <th scope="col">Playlist</th>
-                                        <th scope="col" class="col-owner">Owner</th>
-                                        <th scope="col" class="col-tracks">Tracks</th>
-                                        <th scope="col">Status</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach (var pl in accountPlaylists)
-                                    {
-                                        var saved = savedAccountIds.Contains(pl.Id);
-                                        var selected = accountSelection.Contains(pl.Id);
-                                        <tr class="@(selected ? "selected" : null)">
-                                            <td class="col-select">
-                                                <input type="checkbox" checked="@selected"
-                                                       @onchange="e => ToggleAccountPlaylist(pl.Id, e)"
-                                                       aria-label="Select @pl.Name" />
-                                            </td>
-                                            <td><strong>@pl.Name</strong></td>
-                                            <td class="text-muted col-owner">@(pl.Owner ?? "-")</td>
-                                            <td class="text-muted col-tracks">@(pl.TrackCount > 0 ? pl.TrackCount.ToString() : "-")</td>
-                                            <td>
-                                                @if (saved)
-                                                {
-                                                    <StatusPill Variant="ok" Title="Already saved locally; importing again updates it">saved</StatusPill>
-                                                }
-                                                else
-                                                {
-                                                    <StatusPill Variant="neutral">new</StatusPill>
-                                                }
-                                            </td>
+                        @if (accountPlaylists is not null)
+                        {
+                            <div class="account-list-toolbar">
+                                <label class="selection-all">
+                                    <input type="checkbox" checked="@AllAccountPlaylistsSelected"
+                                           @onchange="ToggleAllAccountPlaylists" />
+                                    <span>Select all</span>
+                                </label>
+                                <span class="text-muted">@accountSelection.Count selected</span>
+                                <button class="btn-modern secondary small" @onclick="ImportSelectedAccountPlaylists"
+                                        disabled="@(busy || accountSelection.Count == 0)">
+                                    @(busy ? "Importing..." : accountSelection.Count == 0
+                                        ? "Import selected"
+                                        : $"Import {accountSelection.Count} selected")
+                                </button>
+                            </div>
+                            <div class="table-wrap" aria-busy="@(accountListLoading ? "true" : null)">
+                                <table class="modern-table account-playlist-table">
+                                    <thead>
+                                        <tr>
+                                            <th class="col-select">
+                                                <span class="visually-hidden">Select</span>
+                                            </th>
+                                            <th scope="col">Playlist</th>
+                                            <th scope="col" class="col-owner">Owner</th>
+                                            <th scope="col" class="col-tracks">Tracks</th>
+                                            <th scope="col">Status</th>
                                         </tr>
-                                    }
-                                </tbody>
-                            </table>
-                        </div>
-                    }
-                    @if (accountError is not null)
-                    {
-                        <div class="result-box error">@accountError</div>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var pl in accountPlaylists)
+                                        {
+                                            var saved = savedAccountIds.Contains(pl.Id);
+                                            var selected = accountSelection.Contains(pl.Id);
+                                            <tr class="@(selected ? "selected" : null)">
+                                                <td class="col-select">
+                                                    <input type="checkbox" checked="@selected"
+                                                           @onchange="e => ToggleAccountPlaylist(pl.Id, e)"
+                                                           aria-label="Select @pl.Name" />
+                                                </td>
+                                                <td><strong>@pl.Name</strong></td>
+                                                <td class="text-muted col-owner">@(pl.Owner ?? "-")</td>
+                                                <td class="text-muted col-tracks">@(pl.TrackCount > 0 ? pl.TrackCount.ToString() : "-")</td>
+                                                <td>
+                                                    @if (saved)
+                                                    {
+                                                        <StatusPill Variant="ok" Title="Already saved locally; importing again updates it">saved</StatusPill>
+                                                    }
+                                                    else
+                                                    {
+                                                        <StatusPill Variant="neutral">new</StatusPill>
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                        @if (accountError is not null)
+                        {
+                            <div class="result-box error">@accountError</div>
+                        }
                     }
                 }
                 else
@@ -986,16 +1051,73 @@ else
         new("files", "Files"),
     ];
     private string importTab = "accounts";
-    /// <summary>Advanced mode reveals the longer unofficial-cookie risk note.</summary>
-    private bool advancedMode;
-    private sealed record AccountPanel(
-        string Name, string Brand, bool Connected, bool Unofficial, string LikedLabel);
 
-    private List<AccountPanel> accountPanels = new();
+    private enum ImportRoute
+    {
+        OfficialApi,
+        WebSession,
+        Account,
+    }
+
+    /// <summary>One service row. The two Spotify account routes collapse into
+    /// one entry, but the provider name and source URL stay distinct so an
+    /// import updates the right snapshot.</summary>
+    private sealed record ImportService(
+        string ProviderName, string Name, string Brand, bool Connected,
+        ImportRoute Route, string LikedLabel)
+    {
+        public bool ShowRoute => Connected && Brand == "spotify";
+        public bool RouteIsUnofficial => Route == ImportRoute.WebSession;
+        public string RouteLabel => Route switch
+        {
+            ImportRoute.OfficialApi => "Official API",
+            ImportRoute.WebSession => "Web session",
+            _ => "Account",
+        };
+        public string RouteIcon => Route switch
+        {
+            ImportRoute.OfficialApi => "server",
+            ImportRoute.WebSession => "globe",
+            _ => "music",
+        };
+        public string Subtitle => Name switch
+        {
+            "Spotify" => Route == ImportRoute.WebSession
+                ? "Liked songs and private playlists, read through your browser session."
+                : "Liked songs and private playlists.",
+            "YouTube Music" => "Liked songs and playlists.",
+            "Apple Music" => "Every song saved to your library, not Apple's favorites.",
+            _ => "Liked songs.",
+        };
+    }
+
+    private List<ImportService> importServices = new();
+    private bool accountListLoading;
     private HashSet<string> savedAccountIds = new();
     private HashSet<string> savedSpotifyIds = new();
     private HashSet<string> savedYouTubeIds = new();
     private HashSet<string> savedAppleIds = new();
+
+    /// <summary>The one import the dialog is currently running. A separate
+    /// flag from busy, because loading an account playlist list is not an
+    /// import and never takes over the whole panel.</summary>
+    private ImportService? importingService;
+    private bool importingMerge;
+    private bool importingStopping;
+    private bool importComplete;
+    private bool importEtaStarted;
+    private int importDone;
+    private int importTotal;
+    private int importFailed;
+    private int importLastProcessed;
+    private int importLastFailed;
+    private string? importCurrent;
+    private string? importPhase;
+    private string? importEtaLabel = "Starting";
+    private string? importLiveText;
+    private readonly RollingEta importEta = new();
+    private CancellationTokenSource? importCts;
+    private CancellationTokenSource? importTicker;
 
     private Timer? refreshTimer;
     /// <summary>The store stamp the badge refresh last saw, so an idle tick skips its query.</summary>
@@ -1274,6 +1396,12 @@ else
     private List<PlaylistEntity> visiblePlaylists => needsAttentionOnly
         ? sortedPlaylists.Where(NeedsAttention).ToList()
         : sortedPlaylists;
+
+    /// <summary>Live playlist downloads, shown above the cards as the same
+    /// reporter PlaylistDetails uses. Finished runs are not repeated here.</summary>
+    private List<Application.Services.DownloadRun> activeRuns => Coordinator.Snapshot()
+        .Where(run => run.State is not Application.Services.DownloadRunState.Finished)
+        .ToList();
 
     private int NeedsAttentionCount => playlists.Count(NeedsAttention);
 
@@ -1732,7 +1860,6 @@ else
         {
             "default_quality", "music_path", "playlist_folders", "playlists_view", "playlists_sort",
             "playlists_card_size",
-            MelodyBridge.Server.Services.AdvancedMode.SettingKey,
         });
         await Load();
         var settings = await settingsTask;
@@ -1749,8 +1876,6 @@ else
         if (playlistsView is not ("cards" or "rows")) playlistsView = "cards";
         playlistSort = settings.GetValueOrDefault("playlists_sort", "recent");
         if (playlistSort is not ("recent" or "name" or "tracks")) playlistSort = "recent";
-        advancedMode = SettingsStore.ParseBool(
-            settings.GetValueOrDefault(MelodyBridge.Server.Services.AdvancedMode.SettingKey), false);
         playlistsCardSize = settings.GetValueOrDefault("playlists_card_size", "medium");
         if (playlistsCardSize is not ("small" or "medium" or "large"))
             playlistsCardSize = "medium";
@@ -1819,31 +1944,52 @@ else
         showAccountPanel = true;
         accountError = null;
         accountPlaylists = null;
+        accountListLoading = false;
         accountSelection.Clear();
         importTab = "accounts";
         _ = LoadAccountStatusAsync();
     }
 
-    private void HideAccountPanel() => showAccountPanel = false;
+    private void HideAccountPanel()
+    {
+        if (importingService is not null) return;
+        showAccountPanel = false;
+    }
 
-    private void CloseAccountPanel(EventArgs e) => showAccountPanel = false;
+    private void CloseAccountPanel(EventArgs e)
+    {
+        if (importingService is null) showAccountPanel = false;
+    }
 
     private async Task LoadAccountStatusAsync()
     {
-        accountPanels = new List<AccountPanel>
-        {
-            new(SpotifyAccountProvider.ProviderName, "spotify",
-                await SpotifyAccount.IsConnectedAsync(), false, "liked songs"),
-            new(YouTubeAccountProvider.ProviderName, "youtube",
-                await YouTubeAccount.IsConnectedAsync(), false, "liked songs"),
-            new(SpotifyUnofficialAccountProvider.ProviderName, "spotify",
-                await SpotifyWeb.IsConnectedAsync(), true, "liked songs"),
-            new(AppleMusicAccountProvider.ProviderName, "applemusic",
-                await AppleMusic.IsConnectedAsync(), true, "library songs"),
-        };
+        var spotifyOfficial = await SpotifyAccount.IsConnectedAsync();
+        var spotifyWeb = await SpotifyWeb.IsConnectedAsync();
+        var spotify = spotifyOfficial
+            ? new ImportService(
+                SpotifyAccountProvider.ProviderName, "Spotify", "spotify",
+                true, ImportRoute.OfficialApi, "liked songs")
+            : spotifyWeb
+                ? new ImportService(
+                    SpotifyUnofficialAccountProvider.ProviderName, "Spotify", "spotify",
+                    true, ImportRoute.WebSession, "liked songs")
+                : new ImportService(
+                    SpotifyAccountProvider.ProviderName, "Spotify", "spotify",
+                    false, ImportRoute.OfficialApi, "liked songs");
+
+        importServices =
+        [
+            spotify,
+            new ImportService(
+                YouTubeAccountProvider.ProviderName, "YouTube Music", "youtube",
+                await YouTubeAccount.IsConnectedAsync(), ImportRoute.Account, "liked songs"),
+            new ImportService(
+                AppleMusicAccountProvider.ProviderName, "Apple Music", "applemusic",
+                await AppleMusic.IsConnectedAsync(), ImportRoute.WebSession, "library songs"),
+        ];
         // One lookup per platform: liked songs are saved under their own
         // external id ("spotify-liked", "LL", "library-songs"), so the
-        // import button can say Update instead of Import when they are here.
+        // import button can still tell whether a separate import exists.
         savedSpotifyIds = await Store.GetSavedExternalIdsAsync(Platform.Spotify);
         savedYouTubeIds = await Store.GetSavedExternalIdsAsync(Platform.YouTubeMusic);
         savedAppleIds = await Store.GetSavedExternalIdsAsync(Platform.AppleMusic);
@@ -1852,7 +1998,8 @@ else
 
     private async Task LoadAccountPlaylists(string providerName)
     {
-        busy = true;
+        if (accountListLoading) return;
+        accountListLoading = true;
         accountError = null;
         accountSelection.Clear();
         try
@@ -1876,7 +2023,7 @@ else
         }
         finally
         {
-            busy = false;
+            accountListLoading = false;
             StateHasChanged();
         }
     }
@@ -1899,18 +2046,46 @@ else
 
     private async Task ImportLiked(string providerName)
     {
+        if (importingService is not null) return;
+        var service = importServices.FirstOrDefault(candidate =>
+                string.Equals(candidate.ProviderName, providerName, StringComparison.Ordinal))
+            ?? new ImportService(providerName, providerName, "music", true,
+                ImportRoute.Account, "liked songs");
         busy = true;
         accountError = null;
         importFailures.Clear();
+        importingService = service;
+        importingMerge = likedImportMerge;
+        importingStopping = false;
+        importComplete = false;
+        importEtaStarted = false;
+        importDone = 0;
+        importTotal = 0;
+        importFailed = 0;
+        importLastProcessed = 0;
+        importLastFailed = 0;
+        importCurrent = null;
+        importPhase = "fetching";
+        importEtaLabel = "Starting";
+        importLiveText = "Import started.";
+        importCts = new CancellationTokenSource();
+        importTicker = new CancellationTokenSource();
+        _ = TickImportAsync(importTicker.Token);
         try
         {
-            if (likedImportMerge)
+            var progress = new Progress<LikedImportProgress>(OnImportProgress);
+            if (importingMerge)
             {
                 var likedSongs = Services.GetService<MelodyBridge.Infrastructure.Services.LikedSongsService>()
                     ?? throw new InvalidOperationException(
                         "The Liked Songs service is not available in this build.");
                 var result = await likedSongs.ImportLikedAsync(
-                    providerName, mergeIntoLiked: true, TargetOrNull());
+                    providerName, mergeIntoLiked: true, TargetOrNull(), progress, importCts.Token);
+                importDone = result.Tracks;
+                importTotal = result.Tracks;
+                importPhase = "complete";
+                importComplete = true;
+                importLiveText = $"Import finished: {result.Tracks} songs, {result.Added} new, {result.Merged} already there.";
                 importResults =
                 [
                     new ImportedPlaylistResult(
@@ -1922,8 +2097,18 @@ else
             }
             else
             {
-                var wasSaved = LikedAlreadySaved(providerName);
-                var added = await Store.AddOrRefreshLikedAsync(providerName, TargetOrNull());
+                var existing = IsSpotifyAccountProvider(providerName)
+                    ? ExistingSpotifyLikedPlaylist()
+                    : null;
+                var wasSaved = existing is not null || LikedAlreadySaved(providerName);
+                UpdateImportDisplay();
+                var added = await Store.AddOrRefreshLikedAsync(
+                    providerName, TargetOrNull(), existing?.Id, importCts.Token, progress);
+                importDone = added.TrackCount;
+                importTotal = added.TrackCount;
+                importPhase = "complete";
+                importComplete = true;
+                importLiveText = $"Import finished: {added.TrackCount} songs.";
                 importResults =
                 [
                     new ImportedPlaylistResult(added.Id, added.Name, added.TrackCount, !wasSaved),
@@ -1933,16 +2118,166 @@ else
             showImportResult = true;
             await Load(showSkeleton: false);
         }
+        catch (OperationCanceledException) when (importCts is { IsCancellationRequested: true })
+        {
+            accountError = importingMerge
+                ? "Import stopped. Anything already saved to Liked Songs stays; the rest was not imported."
+                : "Import stopped before the playlist was saved.";
+        }
         catch (Exception ex)
         {
             accountError = ex.Message;
         }
         finally
         {
+            try { importTicker?.Cancel(); }
+            catch (ObjectDisposedException) { /* the component disposed it first */ }
+            importTicker?.Dispose();
+            importTicker = null;
+            importCts?.Dispose();
+            importCts = null;
+            importingService = null;
+            importingStopping = false;
+            importComplete = false;
+            importPhase = null;
+            importDone = 0;
+            importTotal = 0;
+            importFailed = 0;
+            importCurrent = null;
+            importEtaLabel = null;
+            importLiveText = null;
             busy = false;
             StateHasChanged();
         }
     }
+
+    /// <summary>Feeds one service progress report into the busy panel. The
+    /// callback runs on the renderer's context, so the UI state is safe.</summary>
+    private void OnImportProgress(LikedImportProgress report)
+    {
+        _ = InvokeAsync(() =>
+        {
+            if (importingService is null) return;
+            importPhase = report.Phase;
+            importDone = report.Done;
+            importTotal = report.Total;
+            importFailed = report.Failed;
+            importCurrent = report.Current;
+            if (report.Total > 0 && !importEtaStarted)
+            {
+                importEta.Start(report.Total);
+                importEtaStarted = true;
+            }
+            if (importEtaStarted)
+            {
+                var processed = report.Done + report.Failed;
+                while (importLastProcessed < processed)
+                {
+                    importLastProcessed++;
+                    var failed = report.Failed > importLastFailed;
+                    importEta.Complete(failed);
+                    if (failed) importLastFailed++;
+                }
+            }
+            UpdateImportDisplay();
+            StateHasChanged();
+        });
+    }
+
+    private async Task TickImportAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(1000, ct);
+                await InvokeAsync(() =>
+                {
+                    UpdateImportDisplay();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            // The import finished or the page went away.
+        }
+    }
+
+    private void UpdateImportDisplay()
+    {
+        if (importComplete)
+        {
+            importEtaLabel = $"Done in {ProgressEtaText.FormatElapsed(importEtaStarted ? importEta.Elapsed : TimeSpan.Zero)}";
+            return;
+        }
+        if (importingStopping)
+        {
+            importEtaLabel = "Stopping";
+            return;
+        }
+        importEtaLabel = importPhase switch
+        {
+            "fetching" => "Fetching",
+            "saving" => "Saving",
+            _ when importEtaStarted => ProgressEtaText.LabelFor(importEta),
+            _ => "Starting",
+        };
+    }
+
+    private void CancelImport()
+    {
+        if (importingService is null || importingStopping) return;
+        importingStopping = true;
+        importLiveText = "Import stopping.";
+        importEtaLabel = "Stopping";
+        importCts?.Cancel();
+        StateHasChanged();
+    }
+
+    private string ImportBusyTitle
+    {
+        get
+        {
+            if (importComplete)
+                return importingMerge ? "Imported Liked Songs" : "Imported liked songs";
+            if (importPhase == "fetching") return "Fetching liked songs";
+            if (importPhase == "saving") return "Saving Liked Songs";
+            return importingMerge
+                ? "Importing Liked Songs"
+                : $"Importing {importingService?.Name ?? "liked"} songs";
+        }
+    }
+
+    private string? ImportBusySubtitle => importingService is null
+        ? null
+        : importingService.Brand == "spotify"
+            ? $"{importingService.Name} · {importingService.RouteLabel}"
+            : importingService.Name;
+
+    private string ImportBusyMark => importingService?.Brand ?? "music";
+
+    private string? ImportBusyBrand => importingService?.Brand;
+
+    private ProgressReporterState ImportBusyState
+    {
+        get
+        {
+            if (importComplete) return ProgressReporterState.Complete;
+            if (importingStopping) return ProgressReporterState.Paused;
+            if (!importEtaStarted || importTotal <= 0 || importPhase == "fetching")
+                return ProgressReporterState.Indeterminate;
+            if (importEta.IsStalled) return ProgressReporterState.Stalled;
+            return ProgressReporterState.Running;
+        }
+    }
+
+    private string? ImportMetaLead => importPhase switch
+    {
+        "fetching" => "Reading the account",
+        "saving" => "Linking files",
+        _ => null,
+    };
 
     /// <summary>The public URL for one account playlist, shared by batch
     /// import so the providers never drift apart.</summary>
@@ -2035,13 +2370,32 @@ else
     private bool LikedAlreadySaved(string providerName)
         => providerName switch
         {
-            SpotifyAccountProvider.ProviderName => savedSpotifyIds.Contains("spotify-liked"),
+            SpotifyAccountProvider.ProviderName =>
+                savedSpotifyIds.Contains(SpotifyAccountProvider.LikedId),
             SpotifyUnofficialAccountProvider.ProviderName =>
                 savedSpotifyIds.Contains(SpotifyUnofficialAccountProvider.LikedId),
             AppleMusicAccountProvider.ProviderName =>
                 savedAppleIds.Contains(AppleMusicAccountProvider.LikedId),
             _ => savedYouTubeIds.Contains("LL"),
         };
+
+    /// <summary>True only for the two Spotify account routes. The shared
+    /// separate-liked row belongs to Spotify; YouTube and Apple have their own
+    /// liked ids and must not reuse it.</summary>
+    private static bool IsSpotifyAccountProvider(string providerName)
+        => providerName is SpotifyAccountProvider.ProviderName
+            or SpotifyUnofficialAccountProvider.ProviderName;
+
+    /// <summary>The separate Spotify liked playlist already on disk, whichever
+    /// account route created it. A new route updates that row instead of
+    /// adding a second copy of the same library.</summary>
+    private PlaylistEntity? ExistingSpotifyLikedPlaylist()
+        => playlists.FirstOrDefault(playlist =>
+            playlist.SourcePlatform == Platform.Spotify
+            && (string.Equals(playlist.ExternalId, SpotifyAccountProvider.LikedId,
+                    StringComparison.Ordinal)
+                || string.Equals(playlist.ExternalId, SpotifyUnofficialAccountProvider.LikedId,
+                    StringComparison.Ordinal)));
 
     /// <summary>The playlist's schedule, legacy rows included (interval kept working).</summary>
     private static ScanSchedule ScheduleOf(PlaylistEntity playlist)
@@ -2160,5 +2514,12 @@ else
         }
     }
 
-    public void Dispose() => refreshTimer?.Dispose();
+    public void Dispose()
+    {
+        refreshTimer?.Dispose();
+        try { importTicker?.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
+        importTicker?.Dispose();
+        try { importCts?.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
+        importCts?.Dispose();
+    }
 }

@@ -138,7 +138,7 @@ internal sealed class PlaylistSnapshots
                 AppleMusicAccountProvider.ProviderName => Platform.AppleMusic,
                 _ => throw new InvalidOperationException($"Unknown account '{likedAccount.Name}'."),
             };
-            return await SaveSnapshotAsync(likedPlatform, liked, sourceUrl, targetDirectory, ct);
+            return await SaveSnapshotAsync(likedPlatform, liked, sourceUrl, targetDirectory, ct: ct);
         }
 
         // Apple Music library playlists have no public URL. The account
@@ -159,7 +159,7 @@ internal sealed class PlaylistSnapshots
                     "Apple Music did not hand over that library playlist. "
                     + "Reconnect the web session or paste a shared link instead.");
             return await SaveSnapshotAsync(
-                Platform.AppleMusic, libraryPlaylist, sourceUrl, targetDirectory, ct);
+                Platform.AppleMusic, libraryPlaylist, sourceUrl, targetDirectory, ct: ct);
         }
 
         var provider = ResolveProvider(sourceUrl)
@@ -168,19 +168,22 @@ internal sealed class PlaylistSnapshots
 
         var playlist = await FetchWithAccountFallbackAsync(provider, sourceUrl, ct);
         return await SaveSnapshotAsync(
-            provider.Platform, playlist, sourceUrl, targetDirectory, ct);
+            provider.Platform, playlist, sourceUrl, targetDirectory, ct: ct);
     }
 
     /// <summary>
     /// The logged-in user's liked songs, imported through their account.
     /// </summary>
     public async Task<PlaylistEntity> AddOrRefreshLikedAsync(
-        string providerName, string? targetDirectory = null, CancellationToken ct = default)
+        string providerName, string? targetDirectory = null,
+        string? existingPlaylistId = null, CancellationToken ct = default,
+        IProgress<LikedImportProgress>? progress = null)
     {
         var account = _accountProviders.FirstOrDefault(
             a => a.Name.Equals(providerName, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException($"No account provider '{providerName}'.");
 
+        progress?.Report(new LikedImportProgress(0, 0, 0, null, "fetching"));
         var playlist = await account.GetLikedPlaylistAsync(ct);
         return (await SaveSnapshotAsync(
             playlist: playlist,
@@ -194,7 +197,9 @@ internal sealed class PlaylistSnapshots
             },
             sourceUrl: playlist.SourceUrl,
             targetDirectory: targetDirectory,
-            ct: ct)).Entity;
+            existingPlaylistId: existingPlaylistId,
+            ct: ct,
+            progress: progress)).Entity;
     }
 
     /// <summary>
@@ -263,11 +268,24 @@ internal sealed class PlaylistSnapshots
 
     private async Task<(PlaylistEntity Entity, bool NewlySaved)> SaveSnapshotAsync(
         Platform providerPlatform, Playlist playlist, string? sourceUrl,
-        string? targetDirectory = null, CancellationToken ct = default)
+        string? targetDirectory = null, string? existingPlaylistId = null,
+        CancellationToken ct = default,
+        IProgress<LikedImportProgress>? progress = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
-        var entity = await db.Playlists
+        PlaylistEntity? entity = null;
+        if (!string.IsNullOrWhiteSpace(existingPlaylistId))
+        {
+            // A separate spotify liked import can move from the official
+            // account to the web session. The grouped service row must update
+            // that playlist, not create a second one under the other route's
+            // external id.
+            entity = await db.Playlists
+                .Include(p => p.Tracks)
+                .FirstOrDefaultAsync(p => p.Id == existingPlaylistId, ct);
+        }
+        entity ??= await db.Playlists
             .Include(p => p.Tracks)
             .FirstOrDefaultAsync(p => p.SourcePlatform == providerPlatform &&
                                      p.ExternalId == playlist.Id, ct);
@@ -283,6 +301,8 @@ internal sealed class PlaylistSnapshots
 
         entity.Name = playlist.Name ?? entity.Name;
         entity.Description = playlist.Description;
+        entity.SourceUrl = sourceUrl ?? entity.SourceUrl;
+        entity.SourcePlatform = providerPlatform;
         entity.ExternalId = playlist.Id;
         entity.CoverImageUrl = playlist.CoverImageUrl;
         entity.Owner = playlist.Owner;
@@ -333,6 +353,7 @@ internal sealed class PlaylistSnapshots
         //  Mirror   : removed-from-source tracks are deleted entirely.
         var mode = PlaylistRules.ParseSyncMode(entity.SyncMode);
         var incoming = playlist.Tracks ?? [];
+        progress?.Report(new LikedImportProgress(0, incoming.Count, 0, null, "merging"));
         var incomingIds = incoming
             .Select(t => t.PlatformSongID?.ID ?? t.SongID?.ID)
             .Where(id => id is not null)
@@ -437,12 +458,19 @@ internal sealed class PlaylistSnapshots
             if (prior is null)
             {
                 rebuilt.Add(mapped);
-                continue;
+            }
+            else
+            {
+                ApplySourceMetadata(prior, mapped);
+                reusedTrackIds.Add(prior.Id);
+                rebuilt.Add(prior);
             }
 
-            ApplySourceMetadata(prior, mapped);
-            reusedTrackIds.Add(prior.Id);
-            rebuilt.Add(prior);
+            progress?.Report(new LikedImportProgress(
+                i + 1, incoming.Count, 0,
+                string.Join(" - ", new[] { mapped.Artist, mapped.Title }
+                    .Where(part => !string.IsNullOrWhiteSpace(part))),
+                "merging"));
         }
 
         // Rows the source no longer lists (and duplicate leftovers) go.
@@ -474,6 +502,7 @@ internal sealed class PlaylistSnapshots
             : rebuilt.Count;
 
         if (isNew) db.Playlists.Add(entity);
+        progress?.Report(new LikedImportProgress(incoming.Count, incoming.Count, 0, null, "saving"));
         await SqliteDatabase.RetryBusyAsync(async () =>
         {
             await db.SaveChangesAsync(ct);
@@ -501,6 +530,7 @@ internal sealed class PlaylistSnapshots
             }
         }
 
+        progress?.Report(new LikedImportProgress(incoming.Count, incoming.Count, 0, null, "complete"));
         var trackCount = entity.Tracks.Count;
         var platformLabel = providerPlatform == Platform.Unknown ? "Imported" : providerPlatform.ToString();
         _logger.LogInformation("{Action} playlist '{Name}' ({Platform}) with {Count} {TrackWord}",

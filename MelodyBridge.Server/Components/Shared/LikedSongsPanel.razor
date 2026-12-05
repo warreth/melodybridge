@@ -29,6 +29,19 @@
     {
         <div class="hint-box result-box ok">@message</div>
     }
+    @if (importing || importComplete)
+    {
+        <ProgressReporter Title="@importTitle"
+                          Subtitle="@importSubtitle"
+                          MarkIcon="heart"
+                          State="@ImportState"
+                          Done="@importDone"
+                          Total="@importTotal"
+                          Failed="@importFailed"
+                          Unit="songs"
+                          Current="@importCurrent"
+                          EtaLabel="@importEtaLabel" Class="panel-progress" />
+    }
 
     @if (sources.Count == 0)
     {
@@ -166,6 +179,20 @@
     private List<MediaServerProfile> mediaProfiles = new();
     private List<IAccountSourceProvider> connectedAccounts = new();
     private bool busy;
+    private bool importing;
+    private bool importComplete;
+    private bool importEtaStarted;
+    private int importDone;
+    private int importTotal;
+    private int importFailed;
+    private int importLastProcessed;
+    private int importLastFailed;
+    private string? importCurrent;
+    private string? importPhase;
+    private string? importTitle;
+    private string? importSubtitle;
+    private string? importEtaLabel;
+    private readonly RollingEta importEta = new();
     private string? error;
     private string? message;
 
@@ -214,20 +241,120 @@
         }
     }
 
+    private ProgressReporterState ImportState
+    {
+        get
+        {
+            if (importComplete) return ProgressReporterState.Complete;
+            if (!importEtaStarted || importTotal <= 0) return ProgressReporterState.Indeterminate;
+            return ProgressReporterState.Running;
+        }
+    }
+
+    private void BeginImport(string title, string subtitle)
+    {
+        importing = true;
+        importComplete = false;
+        importEtaStarted = false;
+        importDone = 0;
+        importTotal = 0;
+        importFailed = 0;
+        importLastProcessed = 0;
+        importLastFailed = 0;
+        importCurrent = null;
+        importPhase = "fetching";
+        importTitle = title;
+        importSubtitle = subtitle;
+        importEtaLabel = "Starting";
+        importEta.Start(0);
+    }
+
+    private void OnImportProgress(LikedImportProgress report)
+    {
+        _ = InvokeAsync(() =>
+        {
+            if (!importing) return;
+            importPhase = report.Phase;
+            importDone = report.Done;
+            importTotal = report.Total;
+            importFailed = report.Failed;
+            importCurrent = report.Current;
+            if (report.Total > 0 && !importEtaStarted)
+            {
+                importEta.Start(report.Total);
+                importEtaStarted = true;
+            }
+            if (importEtaStarted)
+            {
+                var processed = report.Done + report.Failed;
+                while (importLastProcessed < processed)
+                {
+                    importLastProcessed++;
+                    var failed = report.Failed > importLastFailed;
+                    importEta.Complete(failed);
+                    if (failed) importLastFailed++;
+                }
+            }
+            importEtaLabel = importPhase switch
+            {
+                "fetching" => "Fetching",
+                "saving" => "Saving",
+                _ when importEtaStarted => ProgressEtaText.LabelFor(importEta),
+                _ => "Starting",
+            };
+            StateHasChanged();
+        });
+    }
+
+    private void FinishImport(string title, string? subtitle, int tracks, string summary)
+    {
+        importing = false;
+        importComplete = true;
+        importTitle = title;
+        importSubtitle = subtitle;
+        importDone = tracks;
+        importTotal = tracks;
+        importCurrent = summary;
+        importEtaLabel = $"Done in {ProgressEtaText.FormatElapsed(importEta.Elapsed)}";
+    }
+
+    private void FailImport()
+    {
+        importing = false;
+        importComplete = false;
+    }
+
+    private static string RouteLabel(string providerName) => providerName switch
+    {
+        "Spotify" => "Spotify · Official API",
+        "Spotify (unofficial)" => "Spotify · Web session",
+        "Apple Music" => "Apple Music · Web session",
+        "YouTube" => "YouTube Music · Account",
+        _ => providerName,
+    };
+
     private async Task AddSource(string providerName)
     {
         if (busy) return;
         busy = true;
         error = null;
         message = null;
+        BeginImport($"Importing {providerName} liked songs", RouteLabel(providerName));
         try
         {
-            var result = await Songs.ImportLikedAsync(providerName, mergeIntoLiked: true);
-            message = $"{result.Added} new, {result.Merged} already there.";
+            var progress = new Progress<LikedImportProgress>(OnImportProgress);
+            var result = await Songs.ImportLikedAsync(
+                providerName, mergeIntoLiked: true, progress: progress);
+            FinishImport(
+                $"Imported {result.PlaylistName}",
+                RouteLabel(providerName),
+                result.Tracks,
+                $"{result.Added} new, {result.Merged} already there.");
             await LoadAsync();
         }
         catch (Exception ex)
         {
+            FailImport();
             error = ex.Message;
         }
         finally
@@ -239,19 +366,35 @@
     private async Task SyncSource(string sourceId)
     {
         if (busy) return;
+        var source = sources.FirstOrDefault(candidate => candidate.Id == sourceId);
         busy = true;
         error = null;
         message = null;
+        BeginImport(
+            $"Refreshing {source?.DisplayName ?? "Liked Songs"}",
+            source?.Provider ?? "Liked Songs");
         try
         {
-            var result = await Songs.SyncSourceAsync(sourceId);
-            message = result is null
-                ? "The account for this source is not connected."
-                : $"{result.Added} new, {result.Merged} already there.";
-            await LoadAsync();
+            var progress = new Progress<LikedImportProgress>(OnImportProgress);
+            var result = await Songs.SyncSourceAsync(sourceId, progress);
+            if (result is null)
+            {
+                FailImport();
+                message = "The account for this source is not connected.";
+            }
+            else
+            {
+                FinishImport(
+                    $"Refreshed {source?.DisplayName ?? "Liked Songs"}",
+                    source?.Provider,
+                    importTotal,
+                    $"{result.Added} new, {result.Merged} already there.");
+                await LoadAsync();
+            }
         }
         catch (Exception ex)
         {
+            FailImport();
             error = ex.Message;
         }
         finally

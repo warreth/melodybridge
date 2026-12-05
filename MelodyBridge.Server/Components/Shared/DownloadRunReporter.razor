@@ -1,0 +1,61 @@
+@using MelodyBridge.Application.Services
+@using MelodyBridge.Core
+
+@* The playlist run in the shared reporter shape. Every number comes from the
+   coordinator snapshot; nothing here invents byte progress. *@
+<ProgressReporter Title="@Title"
+                 Subtitle="@Subtitle"
+                 MarkIcon="download"
+                 State="@State"
+                 Done="@Run.Done"
+                 Total="@Run.Total"
+                 Failed="@Run.Failed"
+                 Unit="tracks"
+                 Current="@Run.CurrentTrack"
+                 MetaLead="@MetaLead"
+                 EtaLabel="@EtaLabel"
+                 LiveText="@LiveText" />
+
+@code {
+    [Parameter, EditorRequired] public DownloadRun Run { get; set; } = default!;
+
+    private string Title => Run.State == DownloadRunState.Finished
+        ? $"Downloaded {Run.PlaylistName}"
+        : $"Downloading {Run.PlaylistName}";
+
+    private string Subtitle => Run.Total == 1 ? "1 track" : $"{Run.Total} tracks";
+
+    private ProgressReporterState State => Run.State switch
+    {
+        DownloadRunState.Finished => ProgressReporterState.Complete,
+        DownloadRunState.Paused => ProgressReporterState.Paused,
+        DownloadRunState.Cancelling => ProgressReporterState.Paused,
+        _ => ProgressReporterState.Running,
+    };
+
+    private string? MetaLead => Run.Total > 0
+        && Run.QueueLength > 0
+        && Run.QueueLength < Run.Total
+            ? Run.QueueLength == 1 ? "1 in queue" : $"{Run.QueueLength} in queue"
+            : null;
+
+    private string EtaLabel => Run.State switch
+    {
+        DownloadRunState.Finished =>
+            $"Done in {ProgressEtaText.FormatElapsed(DateTime.UtcNow - Run.StartedAtUtc)}",
+        DownloadRunState.Paused => "Paused",
+        DownloadRunState.Cancelling => "Stopping",
+        _ when Run.EtaSeconds is { } seconds =>
+            ProgressEtaText.FormatEta(
+                TimeSpan.FromSeconds(seconds), false,
+                DateTime.UtcNow - Run.StartedAtUtc),
+        _ => "Estimating",
+    };
+
+    private string? LiveText => Run.State switch
+    {
+        DownloadRunState.Finished =>
+            $"Download finished: {Run.Done} of {Run.Total} tracks, {Run.Failed} failed.",
+        _ => null,
+    };
+}

@@ -132,6 +132,68 @@ public class LikedSongsTests
     }
 
     [Test]
+    public async Task ImportLiked_ReportsFetchAndThenEveryMergedTrack()
+    {
+        var spotify = new FakeLikedAccount("Spotify", "spotify:liked",
+            LikedTrack("progress-a", "First Song", "Artist", "USPROG00001"),
+            LikedTrack("progress-b", "Second Song", "Artist", "USPROG00002"));
+        _rig = DownloadsTestRig.Create(spotify);
+        var reports = new RecordingProgress();
+
+        await _rig.Songs.ImportLikedAsync("Spotify", progress: reports);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reports.Items.First().Phase, Is.EqualTo("fetching"),
+                "the fetch starts with an indeterminate report");
+            var merging = reports.Items.Where(report => report.Phase == "merging").ToList();
+            Assert.That(merging, Is.Not.Empty);
+            Assert.That(merging.First().Total, Is.EqualTo(2),
+                "the total arrives as soon as the fetch returns");
+            Assert.That(merging.Last().Done, Is.EqualTo(2));
+            Assert.That(merging.Last().Current, Is.EqualTo("Artist - Second Song"),
+                "the report names the track that just finished");
+        });
+    }
+
+    [Test]
+    public async Task SeparateLikedImport_ReportsFetchMergeAndComplete()
+    {
+        var spotify = new FakeLikedAccount("Spotify", "spotify:liked",
+            LikedTrack("separate-a", "First Song", "Artist", "USSEP00001"),
+            LikedTrack("separate-b", "Second Song", "Artist", "USSEP00002"));
+        _rig = DownloadsTestRig.Create(spotify);
+        var reports = new RecordingProgress();
+        var store = new PlaylistStore(
+            _rig.DbFactory,
+            Array.Empty<ISourceProvider>(),
+            _rig.DownloadManager,
+            NullLogger<PlaylistStore>.Instance,
+            accountProviders: new IAccountSourceProvider[] { spotify },
+            settings: _rig.Settings);
+
+        var playlist = await store.AddOrRefreshLikedAsync(
+            "Spotify", progress: reports);
+
+        var merging = reports.Items.Where(report => report.Phase == "merging").ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(playlist.TrackCount, Is.EqualTo(2));
+            Assert.That(reports.Items.First().Phase, Is.EqualTo("fetching"),
+                "the separate import starts with the fetch report");
+            Assert.That(merging, Is.Not.Empty);
+            Assert.That(merging.First().Total, Is.EqualTo(2),
+                "the total arrives before the rows are merged");
+            Assert.That(merging.Last().Done, Is.EqualTo(2));
+            Assert.That(merging.Last().Current, Is.EqualTo("Artist - Second Song"),
+                "the current item uses the same format as the merge import");
+            Assert.That(reports.Items.Last().Phase, Is.EqualTo("complete"),
+                "a successful save ends with the complete report");
+            Assert.That(reports.Items.Last().Done, Is.EqualTo(2));
+        });
+    }
+
+    [Test]
     public async Task AutoSyncSources_AreDueOnlyAfterTheirInterval()
     {
         var spotify = new FakeLikedAccount("Spotify", "spotify:liked",
@@ -808,6 +870,20 @@ internal sealed class ActiveLikedTrigger : IDownloadTrigger
         => Task.FromResult(false);
 
     public void Start(string playlistId) { }
+}
+
+internal sealed class RecordingProgress : IProgress<LikedImportProgress>
+{
+    private readonly List<LikedImportProgress> _items = new();
+    public IReadOnlyList<LikedImportProgress> Items
+    {
+        get { lock (_items) return _items.ToList(); }
+    }
+
+    public void Report(LikedImportProgress value)
+    {
+        lock (_items) _items.Add(value);
+    }
 }
 
 internal sealed class FakeLikedAccount : IAccountSourceProvider

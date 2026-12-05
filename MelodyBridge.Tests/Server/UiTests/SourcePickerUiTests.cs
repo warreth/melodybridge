@@ -965,9 +965,15 @@ public class SourcePickerUiTests
         await cut.InvokeAsync(() => cut.Find(".source-candidate .btn-modern.primary").Click());
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("Downloading…"),
+            Assert.That(cut.Find(".progress-reporter .pr-copy strong").TextContent,
+                Is.EqualTo("Downloading"),
                 "the pick shows progress instead of looking frozen");
-            Assert.That(cut.FindAll(".source-progress"), Has.Count.EqualTo(1));
+            Assert.That(cut.Find(".progress-reporter .pr-copy span").TextContent,
+                Does.Contain("Pick plugin · The Artist - The Real Song"),
+                "the plugin and track identify the download without widening the title");
+            Assert.That(cut.FindAll(".progress-reporter"), Has.Count.EqualTo(1));
+            Assert.That(cut.FindAll(".pr-stage.on").Single().TextContent, Is.EqualTo("Download"));
+            Assert.That(cut.FindAll(".pr-eta").Single().TextContent, Does.Contain("Step 2 of 3"));
         }, TimeSpan.FromSeconds(5));
 
         gate.SetResult();
@@ -1043,7 +1049,8 @@ public class SourcePickerUiTests
 
         await cut.InvokeAsync(() => cut.Find(".source-candidate .btn-modern.primary").Click());
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Downloading…")), TimeSpan.FromSeconds(5));
+            Assert.That(cut.Find(".progress-reporter .pr-copy strong").TextContent,
+                Is.EqualTo("Downloading")), TimeSpan.FromSeconds(5));
 
         // Navigating away disposes the page while the pick is still
         // running; its completion must not throw out of the continuation.

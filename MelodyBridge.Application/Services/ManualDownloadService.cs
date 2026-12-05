@@ -73,7 +73,8 @@ public sealed class ManualDownloadService
     /// <summary>Downloads one candidate picked from <see cref="SearchAsync"/>.</summary>
     public async Task<ManualDownloadResult> DownloadCandidateAsync(
         string rawQuery, DownloadCandidate candidate, string? targetDirectory,
-        DownloadQuality quality, string? playlistId = null, CancellationToken ct = default)
+        DownloadQuality quality, string? playlistId = null,
+        IProgress<SourcePickPhase>? phases = null, CancellationToken ct = default)
     {
         using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
         var (artist, title) = ParseQuery(rawQuery);
@@ -81,7 +82,7 @@ public sealed class ManualDownloadService
             return ManualDownloadResult.Failed("Type a title first.");
         return await DownloadCandidateCoreAsync(
             candidate, artist, title, quality, targetDirectory, playlistId,
-            candidate.Duration, ct);
+            candidate.Duration, phases, ct);
     }
 
     /// <summary>
@@ -150,7 +151,8 @@ public sealed class ManualDownloadService
     private async Task<ManualDownloadResult> DownloadCandidateCoreAsync(
         DownloadCandidate candidate, string? artist, string title,
         DownloadQuality quality, string? targetDirectory, string? playlistId,
-        TimeSpan? expectedDuration, CancellationToken ct)
+        TimeSpan? expectedDuration, IProgress<SourcePickPhase>? phases,
+        CancellationToken ct)
     {
         var directory = ResolveDirectory(targetDirectory);
         if (directory.Error is { Length: > 0 } directoryError)
@@ -161,6 +163,7 @@ public sealed class ManualDownloadService
         string? path;
         try
         {
+            phases?.Report(SourcePickPhase.Downloading);
             path = await _downloads.DownloadCandidateAsync(
                 candidate, query, directory.Path!, melodyId, ct);
         }
@@ -181,6 +184,7 @@ public sealed class ManualDownloadService
             return ManualDownloadResult.Failed(reason);
         }
 
+        phases?.Report(SourcePickPhase.Verifying);
         var result = await Finish(
             path, artist, title, melodyId, expectedDuration, directory.Path!, ct);
         await AttachAsync(playlistId, result, melodyId, artist, title,

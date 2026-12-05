@@ -136,28 +136,9 @@ else
 
     @if (run is { } active && active.State is not Application.Services.DownloadRunState.Finished)
     {
-        <section class="panel-card download-live">
-            <div class="download-live-head">
-                <strong>
-                    @(run.State == Application.Services.DownloadRunState.Paused
-                        ? "Paused"
-                        : "Downloading"):
-                    @run.Done of @run.Total
-                </strong>
-                <span>@run.Failed failed · @LivePercent%</span>
-            </div>
-            <div class="progress-track">
-                <div class="progress-fill" style="width:@LivePercent%"></div>
-            </div>
-            @if (!string.IsNullOrEmpty(run.CurrentTrack))
-            {
-                <div class="qi-meta">Now: @run.CurrentTrack</div>
-            }
-            @if (run.State == Application.Services.DownloadRunState.Running && run.EtaUtc is { } eta)
-            {
-                <div class="qi-meta text-muted">ETA @eta.ToLocalTime().ToString("t") · @run.QueueLength in queue</div>
-            }
-        </section>
+        <div class="download-live-reporter">
+            <DownloadRunReporter Run="active" />
+        </div>
     }
 
     <section class="settings-card playlist-settings-card">
@@ -992,13 +973,6 @@ else
         });
     }
 
-    /// <summary>
-    /// The run's own percent. The queue-based formula lives on
-    /// DownloadRun now, so every surface agrees and a finished-looking bar
-    /// cannot hide a track that is still downloading.
-    /// </summary>
-    private int LivePercent => run?.Percent ?? 0;
-
     private async Task Refresh()
     {
         // A refresh replaces the track snapshot. Doing that under a live
@@ -1595,7 +1569,7 @@ else
             TargetQualityLabel: QualityLabel(editQuality),
             SearchAsync: (onCandidate, ct) => Store.SearchCandidatesDetailedAsync(track.Id, onCandidate, ct),
             ProbeAsync: (candidate, ct) => Store.ProbeCandidateQualityAsync(candidate.PluginId, candidate.SourceUrl, ct),
-            DownloadAsync: candidate => DownloadPickerCandidateAsync(track, candidate));
+            DownloadAsync: (candidate, phases) => DownloadPickerCandidateAsync(track, candidate, phases));
     }
 
     private void CloseSourcePicker() => pickerRequest = null;
@@ -1607,13 +1581,14 @@ else
     /// a failure keeps it open with the real reason on that row.
     /// </summary>
     private async Task<SourcePickResult> DownloadPickerCandidateAsync(
-        TrackEntity track, DownloadCandidate candidate)
+        TrackEntity track, DownloadCandidate candidate,
+        IProgress<SourcePickPhase>? phases)
     {
         var trackId = track.Id;
         retryingTrackIds.Add(trackId);
         try
         {
-            var result = await Store.DownloadCandidateAsync(trackId, candidate);
+            var result = await Store.DownloadCandidateAsync(trackId, candidate, phases);
             switch (result)
             {
                 case "downloaded":

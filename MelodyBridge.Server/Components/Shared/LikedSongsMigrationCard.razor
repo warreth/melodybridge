@@ -21,9 +21,25 @@
         {
             <div class="hint-box result-box error">@error</div>
         }
-        @if (message is { Length: > 0 })
+        @if (busy)
         {
-            <div class="hint-box result-box ok">@message</div>
+            <ProgressReporter Title="Merging into Liked Songs"
+                              Subtitle="@mergingCandidateName"
+                              MarkIcon="heart"
+                              State="@ProgressReporterState.Indeterminate"
+                              EtaLabel="Working" Class="panel-progress" />
+        }
+        else if (summaryTitle is not null)
+        {
+            <ProgressReporter Title="@summaryTitle"
+                              Subtitle="@summarySubtitle"
+                              MarkIcon="heart"
+                              State="@ProgressReporterState.Complete"
+                              Done="@summaryTracks"
+                              Total="@summaryTracks"
+                              Unit="tracks"
+                              Current="@summaryText"
+                              EtaLabel="@summaryEta" Class="panel-progress" />
         }
         @foreach (var candidate in candidates)
         {
@@ -60,7 +76,13 @@
     private bool keepCopy = true;
     private bool busy;
     private string? error;
-    private string? message;
+    private string? mergingCandidateName;
+    private string? summaryTitle;
+    private string? summarySubtitle;
+    private string? summaryText;
+    private string? summaryEta;
+    private int summaryTracks;
+    private DateTime summaryStartedAtUtc;
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
@@ -79,12 +101,18 @@
         if (busy) return;
         busy = true;
         error = null;
-        message = null;
+        summaryTitle = null;
+        mergingCandidateName = candidate.Name;
+        summaryStartedAtUtc = DateTime.UtcNow;
         try
         {
             var result = await Migration.MigrateAsync(candidate.Id, keepCopy);
-            message = $"{result.Migrated} moved, {result.Merged} merged, "
-                      + $"{result.FilesReused} file(s) reused without a download.";
+            summaryTitle = "Merged into Liked Songs";
+            summarySubtitle = candidate.Name;
+            summaryTracks = result.Migrated + result.Merged;
+            summaryText = $"{result.Migrated} moved, {result.Merged} merged, "
+                          + $"{result.FilesReused} file(s) reused without a download.";
+            summaryEta = $"Done in {ProgressEtaText.FormatElapsed(DateTime.UtcNow - summaryStartedAtUtc)}";
             if (!keepCopy)
             {
                 Navigation.NavigateTo("/playlists/" + SystemPlaylists.LikedId);

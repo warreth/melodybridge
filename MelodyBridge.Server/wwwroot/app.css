@@ -1119,6 +1119,7 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
     color: var(--accent-contrast);
 }
 .pin-mark { color: var(--accent-text); margin-right: .25rem; vertical-align: -1px; }
+.heart-mark { color: var(--accent-text); margin-right: .25rem; vertical-align: -1px; }
 .list-toolbar + .content-grid,
 .list-toolbar + .entity-rows,
 .selection-bar + .content-grid,

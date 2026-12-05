@@ -190,3 +190,253 @@
     margin-top: 0.2rem;
     accent-color: var(--accent);
 }
+
+/* Import dialog: two compact destination tiles and one row per service. */
+.import-dest {
+    display: grid;
+    gap: .5rem;
+}
+.import-dest-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+}
+.import-dest-head .eyebrow { margin: 0; }
+.import-dest-hint { color: var(--muted-2); font-size: .72rem; }
+
+.import-dest-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem;
+}
+.import-dest-option {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: .5rem;
+    min-height: 62px;
+    padding: .6rem .65rem;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface-2);
+    cursor: pointer;
+    transition: border-color .15s ease, background-color .15s ease;
+}
+.import-dest-option:hover { border-color: var(--border-strong); }
+.import-dest-option.is-on { border-color: var(--accent); background: var(--accent-soft); }
+.import-dest-option input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+.import-radio {
+    width: 17px;
+    height: 17px;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    margin-top: .1rem;
+    border: 1px solid var(--border-strong);
+    border-radius: 50%;
+    background: var(--bg);
+}
+.import-radio::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: transparent;
+}
+.import-dest-option.is-on .import-radio { border-color: var(--accent-strong); }
+.import-dest-option.is-on .import-radio::after { background: var(--accent-strong); }
+.import-dest-option input:focus-visible + .import-radio {
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.import-dest-copy { display: grid; gap: .12rem; min-width: 0; }
+.import-dest-title {
+    color: var(--text);
+    font-size: .84rem;
+    font-weight: 650;
+    line-height: 1.2;
+}
+.import-dest-sub {
+    color: var(--muted);
+    font-size: .71rem;
+    line-height: 1.35;
+}
+.import-dest-summary {
+    margin: 0;
+    color: var(--muted-2);
+    font-size: .75rem;
+    line-height: 1.4;
+}
+
+.import-service-list { display: grid; gap: .4rem; }
+.import-service {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .7rem;
+    padding: .62rem .7rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-2);
+}
+.import-service:hover { border-color: var(--border-strong); }
+.import-service-mark {
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface-3);
+}
+.import-service-main { display: grid; gap: .16rem; min-width: 0; }
+.import-service-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .3rem;
+    min-width: 0;
+}
+.import-service-title strong { font-size: .89rem; line-height: 1.2; }
+.import-service-sub {
+    margin: 0;
+    color: var(--muted);
+    font-size: .75rem;
+    line-height: 1.4;
+}
+.import-service-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: .35rem;
+}
+
+.import-route {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    padding: .1rem .42rem;
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    border-radius: 999px;
+    color: var(--accent-text);
+    font-size: .67rem;
+    font-weight: 650;
+    line-height: 1.25;
+    white-space: nowrap;
+}
+.import-route.is-unofficial {
+    color: var(--warning);
+    border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+}
+
+.import-cookie-note {
+    display: flex;
+    align-items: flex-start;
+    gap: .45rem;
+    margin: .05rem 0 0;
+    color: var(--muted-2);
+    font-size: .72rem;
+    line-height: 1.45;
+    text-wrap: pretty;
+}
+.import-cookie-note .icon { margin-top: .08rem; flex: 0 0 auto; }
+.import-cookie-note strong { color: var(--muted); font-weight: 600; }
+.import-cookie-more { display: block; margin-top: .1rem; }
+
+.import-secondary .label-short { display: none; }
+
+.import-busy { display: grid; gap: .75rem; }
+.import-busy-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .55rem;
+}
+.import-busy-hint {
+    color: var(--muted-2);
+    font-size: .73rem;
+    line-height: 1.4;
+}
+
+.import-list-loading {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    color: var(--muted);
+    font-size: .8rem;
+}
+
+.active-run-list {
+    display: grid;
+    gap: .5rem;
+    margin-top: .8rem;
+}
+
+@media (max-width: 700px) {
+    .import-service {
+        grid-template-columns: 30px minmax(0, 1fr);
+        align-items: start;
+        gap: .5rem;
+        padding: .55rem .6rem;
+    }
+    .import-service-mark { width: 30px; height: 30px; }
+    .import-service-actions { grid-column: 2; justify-content: flex-start; }
+}
+
+@media (max-width: 640px) {
+    .import-dest-option {
+        min-height: 54px;
+        padding: .45rem .5rem;
+        gap: .4rem;
+    }
+    .import-dest-title { font-size: .78rem; }
+    .import-dest-sub { font-size: .67rem; }
+    .import-dest-summary { font-size: .7rem; line-height: 1.35; }
+    .import-service-list { gap: .3rem; }
+    .import-service {
+        grid-template-columns: 28px minmax(0, 1fr);
+        gap: .45rem;
+        padding: .5rem .55rem;
+    }
+    .import-service-mark { width: 28px; height: 28px; border-radius: 8px; }
+    .import-service-mark .brand-icon { width: 18px; height: 18px; }
+    .import-service-title strong { font-size: .85rem; }
+    .import-service-sub { font-size: .69rem; line-height: 1.35; }
+    .import-service-actions { gap: .3rem; }
+    .import-service-actions .btn-modern {
+        flex: 0 1 auto;
+        padding: .3rem .35rem;
+        font-size: .74rem;
+    }
+    .import-service-actions .btn-modern.ghost {
+        padding-left: .25rem;
+        padding-right: .25rem;
+        border-color: transparent;
+        background: transparent;
+        color: var(--muted);
+    }
+    .import-service-actions .btn-modern.ghost:hover {
+        color: var(--text);
+        background: transparent;
+        border-color: transparent;
+    }
+    .import-cookie-note { font-size: .69rem; }
+    .import-secondary .label-full { display: none; }
+    .import-secondary .label-short { display: inline; }
+}
+
+/* On a phone the import dialog is the whole task, so use the screen. The
+   body may scroll, but the cookie note must not look clipped at 800px. */
+@media (max-width: 640px) {
+    .import-modal { max-height: calc(100vh - .5rem); }
+    .import-modal .wizard-body { padding: .8rem .9rem .9rem; }
+    .import-modal .wizard-body > * + * { margin-top: .55rem; }
+    ::deep .import-modal .tab-link { min-height: 44px; }
+}

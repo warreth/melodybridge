@@ -15,6 +15,11 @@ public sealed record LikedImportResult(
     string PlaylistId, string PlaylistName, int Tracks, int Added, int Merged,
     int FilesReused, string? SourceId);
 
+/// <summary>One live report of a liked import or migration. A zero total
+/// means the fetch is still running and the bar is indeterminate.</summary>
+public readonly record struct LikedImportProgress(
+    int Done, int Total, int Failed, string? Current, string? Phase = null);
+
 /// <summary>
 /// Merges external liked-song sources and media-server hearts into the
 /// built-in Liked Songs playlist. Every incoming track is matched against
@@ -70,7 +75,7 @@ public sealed class LikedSongsService
     /// </summary>
     public async Task<LikedImportResult> ImportLikedAsync(
         string providerName, bool mergeIntoLiked = true, string? targetDirectory = null,
-        CancellationToken ct = default)
+        IProgress<LikedImportProgress>? progress = null, CancellationToken ct = default)
     {
         var account = FindAccount(providerName)
             ?? throw new InvalidOperationException($"No account provider '{providerName}'.");
@@ -82,7 +87,10 @@ public sealed class LikedSongsService
                 0, 0, null);
         }
 
+        progress?.Report(new LikedImportProgress(0, 0, 0, null, "fetching"));
         var fetched = await account.GetLikedPlaylistAsync(ct);
+        var incoming = fetched.Tracks ?? new();
+        progress?.Report(new LikedImportProgress(0, incoming.Count, 0, null, "merging"));
         var provider = ProviderKey(account.Name);
         var platform = PlatformFor(provider);
         var sourceUrl = string.IsNullOrWhiteSpace(fetched.SourceUrl)
@@ -94,8 +102,8 @@ public sealed class LikedSongsService
         try
         {
             var merge = await MergeTracksAsync(
-                source, fetched.Tracks ?? new(), platform,
-                complete: IsComplete(fetched), ct: ct);
+                source, incoming, platform,
+                complete: IsComplete(fetched), progress: progress, ct: ct);
             await MarkSourceAsync(source.Id, null, ct);
             var playlist = await _liked.EnsureAsync(ct);
             await PublishAsync(playlist.Id, ct);
@@ -112,7 +120,8 @@ public sealed class LikedSongsService
 
     /// <summary>Re-fetches one linked account source and merges again.</summary>
     public async Task<LikedMergeResult?> SyncSourceAsync(
-        string sourceId, CancellationToken ct = default)
+        string sourceId, IProgress<LikedImportProgress>? progress = null,
+        CancellationToken ct = default)
     {
         PlaylistSourceEntity? source;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
@@ -133,10 +142,13 @@ public sealed class LikedSongsService
         }
         try
         {
+            progress?.Report(new LikedImportProgress(0, 0, 0, null, "fetching"));
             var fetched = await account.GetLikedPlaylistAsync(ct);
+            var incoming = fetched.Tracks ?? new();
+            progress?.Report(new LikedImportProgress(0, incoming.Count, 0, null, "merging"));
             var result = await MergeTracksAsync(
-                source, fetched.Tracks ?? new(), PlatformFor(source.Provider),
-                complete: IsComplete(fetched), ct: ct);
+                source, incoming, PlatformFor(source.Provider),
+                complete: IsComplete(fetched), progress: progress, ct: ct);
             await MarkSourceAsync(sourceId, null, ct);
             var playlist = await _liked.EnsureAsync(ct);
             await PublishAsync(playlist.Id, ct);
@@ -164,7 +176,9 @@ public sealed class LikedSongsService
     /// </summary>
     public async Task<LikedMergeResult> MergeTracksAsync(
         PlaylistSourceEntity source, IReadOnlyList<Track> incoming,
-        Platform platform, bool complete = true, CancellationToken ct = default)
+        Platform platform, bool complete = true,
+        IProgress<LikedImportProgress>? progress = null,
+        CancellationToken ct = default)
     {
         if (_trigger?.IsActive(SystemPlaylists.LikedId) == true)
         {
@@ -183,7 +197,8 @@ public sealed class LikedSongsService
             Interlocked.Increment(ref _activeMerges);
             try
             {
-                return await MergeTracksCoreAsync(source, incoming, platform, complete, ct);
+                return await MergeTracksCoreAsync(
+                    source, incoming, platform, complete, progress, ct);
             }
             finally
             {
@@ -198,7 +213,8 @@ public sealed class LikedSongsService
 
     private async Task<LikedMergeResult> MergeTracksCoreAsync(
         PlaylistSourceEntity source, IReadOnlyList<Track> incoming,
-        Platform platform, bool complete, CancellationToken ct)
+        Platform platform, bool complete,
+        IProgress<LikedImportProgress>? progress, CancellationToken ct)
     {
         await _liked.EnsureAsync(ct);
         var added = 0;
@@ -208,6 +224,7 @@ public sealed class LikedSongsService
         var incomingMelodies = new HashSet<string>(StringComparer.Ordinal);
         foreach (var track in incoming)
         {
+            ct.ThrowIfCancellationRequested();
             var externalId = track.PlatformSongID?.ID ?? track.SongID?.ID;
             if (!string.IsNullOrWhiteSpace(externalId)) incomingIds.Add(externalId);
             var mapped = PlaylistRules.MapTrack(
@@ -244,6 +261,7 @@ public sealed class LikedSongsService
 
             for (var index = 0; index < incoming.Count; index++)
             {
+                ct.ThrowIfCancellationRequested();
                 var mapped = PlaylistRules.MapTrack(
                     incoming[index], platform, SystemPlaylists.LikedId, position++);
                 // MapTrack leaves the owner unset; the snapshot pipeline
@@ -300,6 +318,12 @@ public sealed class LikedSongsService
                         linkedByTrack[match.Id] = addedLink;
                     }
                 }
+
+                progress?.Report(new LikedImportProgress(
+                    index + 1, incoming.Count, 0,
+                    string.Join(" - ", new[] { mapped.Artist, mapped.Title }
+                        .Where(part => !string.IsNullOrWhiteSpace(part))),
+                    "merging"));
             }
 
             if (complete
@@ -339,6 +363,9 @@ public sealed class LikedSongsService
                 return true;
             }, ct: ct);
         }
+
+        progress?.Report(new LikedImportProgress(
+            incoming.Count, incoming.Count, 0, null, "saving"));
 
         // New rows did not have database ids while the merge ran. Link any
         // source claim that is still missing now that the ids exist.
@@ -535,7 +562,7 @@ public sealed class LikedSongsService
 
     private Task<PlaylistEntity> AddSeparateAsync(
         string providerName, string? targetDirectory, CancellationToken ct)
-        => _store.AddOrRefreshLikedAsync(providerName, targetDirectory, ct);
+        => _store.AddOrRefreshLikedAsync(providerName, targetDirectory, ct: ct);
 
     private async Task MarkSourceAsync(string sourceId, string? error, CancellationToken ct)
     {

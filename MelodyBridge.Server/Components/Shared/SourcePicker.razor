@@ -88,9 +88,26 @@
                         </div>
                     </div>
                 }
-                @if (downloadingCandidate)
+                @if (activePick is { } picked)
                 {
-                    <div class="source-progress" aria-hidden="true"><span></span></div>
+                    <ProgressReporter Title="@(pickPhase == SourcePickPhase.Verifying
+                                          ? "Checking the file"
+                                          : "Downloading")"
+                                      Subtitle="@($"{picked.PluginName} · {TrackLine(request)}")"
+                                      MarkIcon="@(pickPhase == SourcePickPhase.Verifying ? "check-circle" : "download")"
+                                      State="@ProgressReporterState.Indeterminate"
+                                      AriaLabel="@(pickPhase == SourcePickPhase.Verifying
+                                          ? "Verifying the downloaded file"
+                                          : "Downloading chosen candidate")"
+                                      EtaLabel="@(pickPhase == SourcePickPhase.Verifying
+                                          ? "Step 3 of 3"
+                                          : "Step 2 of 3")"
+                                      Stages="@SourceStages(pickPhase == SourcePickPhase.Verifying ? 3 : 2)"
+                                      MetaLead="@($"{downloadElapsedSeconds} s elapsed")"
+                                      Current="@(pickPhase == SourcePickPhase.Verifying
+                                          ? "Tags, duration and quality."
+                                          : "Waiting for the file")"
+                                      Class="panel-progress" />
                 }
                 @if (!searchingSources && sourceCandidates.Count > 0)
                 {
@@ -124,16 +141,15 @@
                 }
                 @if (searchingSources)
                 {
-                    <div class="source-searching">
-                        <span class="spinner"></span>
-                        <span>
-                            Searching every enabled plugin…
-                            @if (sourceCandidates.Count > 0)
-                            {
-                                <span>@sourceCandidates.Count result@(sourceCandidates.Count == 1 ? "" : "s") so far</span>
-                            }
-                        </span>
-                    </div>
+                    <ProgressReporter Title="Finding a source"
+                                      Subtitle="@TrackLine(request)"
+                                      MarkIcon="search"
+                                      State="@ProgressReporterState.Indeterminate"
+                                      AriaLabel="Searching for a source"
+                                      EtaLabel="Step 1 of 3"
+                                      Stages="@SourceStages(1)"
+                                      MetaLead="@($"{Registry.GetEnabled().Count} plugins queried")"
+                                      Current="@SourceResultsText" />
                 }
                 else if (sourceCandidates.Count == 0)
                 {
@@ -243,7 +259,7 @@
                         </div>
                         @if (busy)
                         {
-                            <span class="source-downloading"><span class="spinner"></span> Downloading… @downloadElapsedSeconds s</span>
+                            <StatusPill Variant="warn">downloading</StatusPill>
                         }
                         else
                         {
@@ -291,7 +307,11 @@
     /// field, so a pick that lands late can only clear its own row and
     /// the same source cannot be started twice.</summary>
     private readonly HashSet<string> inFlightPicks = new(StringComparer.Ordinal);
+    private DownloadCandidate? activePick;
+    private SourcePickPhase pickPhase = SourcePickPhase.Downloading;
     private bool downloadingCandidate => inFlightPicks.Count > 0;
+    private string SourceResultsText =>
+        $"{sourceCandidates.Count} result{(sourceCandidates.Count == 1 ? "" : "s")} so far";
     /// <summary>Which dialog the user is looking at. A pick remembers the
     /// generation that started it, so only that dialog can be closed by
     /// it, even when the page hands over a new request instance for the
@@ -658,6 +678,17 @@
         // instance is not the identity: the generation is.
         var generation = dialogGeneration;
         downloadElapsedSeconds = 0;
+        activePick = candidate;
+        pickPhase = SourcePickPhase.Downloading;
+        var phases = new Progress<SourcePickPhase>(phase =>
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (generation != dialogGeneration) return;
+                pickPhase = phase;
+                StateHasChanged();
+            });
+        });
         var ticker = new CancellationTokenSource();
         downloadTicker = ticker;
         _ = TickDownloadProgressAsync(ticker.Token);
@@ -666,7 +697,7 @@
             SourcePickResult result;
             try
             {
-                result = await request.DownloadAsync(candidate);
+                result = await request.DownloadAsync(candidate, phases);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -706,6 +737,8 @@
             ticker.Dispose();
             if (ReferenceEquals(downloadTicker, ticker)) downloadTicker = null;
             inFlightPicks.Remove(candidate.SourceUrl);
+            if (ReferenceEquals(activePick, candidate)) activePick = null;
+            pickPhase = SourcePickPhase.Downloading;
         }
     }
 
@@ -787,6 +820,8 @@
         downloadTicker = null;
         searchingSources = false;
         searchError = null;
+        activePick = null;
+        pickPhase = SourcePickPhase.Downloading;
         sourceCandidates = Array.Empty<DownloadCandidate>();
         sourceAuthIssues = Array.Empty<PluginAuthIssue>();
         sourceSearchProblems = Array.Empty<SourceSearchProblem>();
@@ -823,6 +858,21 @@
             // Scroll memory is a convenience.
         }
     }
+
+    /// <summary>The three phases a pick moves through. Only the active one or
+    /// an honestly completed one is claimed.</summary>
+    private static IReadOnlyList<ProgressStage> SourceStages(int active) =>
+    [
+        new("Search", active > 1 ? ProgressStageState.Done : ProgressStageState.Active),
+        new("Download", active > 2
+            ? ProgressStageState.Done
+            : active == 2 ? ProgressStageState.Active : ProgressStageState.Pending),
+        new("Verify", active == 3 ? ProgressStageState.Active : ProgressStageState.Pending),
+    ];
+
+    private static string TrackLine(SourcePickerRequest request)
+        => string.Join(" - ", new[] { request.Artist, request.Title }
+            .Where(part => !string.IsNullOrWhiteSpace(part)));
 
     /// <summary>
     /// The candidate length next to the original's: "same length" or the

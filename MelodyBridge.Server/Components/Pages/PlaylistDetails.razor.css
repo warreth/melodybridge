@@ -59,6 +59,8 @@
     margin-bottom: 1rem;
 }
 
+.download-live-reporter { margin-bottom: 1rem; }
+
 /* Folder fields with the grey {playlist name} suffix the rule appends. */
 .path-field { display: flex; align-items: center; gap: .5rem; min-width: 0; }
 .path-field input { flex: 1; min-width: 0; }

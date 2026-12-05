@@ -206,7 +206,7 @@ public class PlaylistsPageTests
             "the modal splits accounts from files instead of stacking everything");
         // No account is connected in the test context, so the account
         // route shows its connect hint instead of its import buttons.
-        Assert.That(cut.Markup, Does.Contain("Connect it in Settings"), "account route");
+        Assert.That(cut.Markup, Does.Contain("Connect in Settings"), "account route");
 
         cut.Find("button[data-tab='files']").Click();
         cut.WaitForAssertion(() =>
@@ -1117,8 +1117,8 @@ public class PlaylistsPageTests
         cut.Find("div.topbar-actions button.ghost").Click();
         cut.WaitForAssertion(() =>
         {
-            var card = cut.FindAll(".account-card")
-                .First(c => c.QuerySelector("strong")?.TextContent.Trim() == "Spotify");
+            var card = cut.FindAll(".import-service")
+                .First(c => c.QuerySelector(".import-service-title strong")?.TextContent.Trim() == "Spotify");
             card.QuerySelectorAll("button")
                 .Single(b => b.TextContent.Contains("Show my playlists")).Click();
         }, TimeSpan.FromSeconds(3));
@@ -1169,8 +1169,8 @@ public class PlaylistsPageTests
         cut.Find("div.topbar-actions button.ghost").Click();
         cut.WaitForAssertion(() =>
         {
-            var card = cut.FindAll(".account-card")
-                .First(c => c.QuerySelector("strong")?.TextContent.Trim() == "Spotify");
+            var card = cut.FindAll(".import-service")
+                .First(c => c.QuerySelector(".import-service-title strong")?.TextContent.Trim() == "Spotify");
             card.QuerySelectorAll("button")
                 .Single(b => b.TextContent.Contains("Show my playlists")).Click();
         }, TimeSpan.FromSeconds(3));

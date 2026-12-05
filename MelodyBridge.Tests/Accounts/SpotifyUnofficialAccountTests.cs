@@ -464,6 +464,53 @@ public class SpotifyUnofficialAccountTests
     }
 
     [Test]
+    public async Task WebLikedImport_ReusesASeparatePlaylistCreatedByTheOfficialRoute()
+    {
+        var web = new FakeSpotifyWeb { LikedTotal = 2 };
+        var provider = ProviderWith(web);
+        await provider.SaveSettingAsync("cookie", "cookie");
+        await provider.SetEnabledAsync(true);
+        var store = StoreWith(provider);
+
+        string existingId;
+        await using (var db = _dbFactory!.CreateDbContext())
+        {
+            var existing = new PlaylistEntity
+            {
+                Id = Guid.NewGuid().ToString(),
+                Name = "Liked songs (Spotify)",
+                SourceUrl = SpotifyAccountProvider.LikedSourceUrl,
+                SourcePlatform = Platform.Spotify,
+                ExternalId = SpotifyAccountProvider.LikedId,
+                TrackCount = 1,
+            };
+            db.Playlists.Add(existing);
+            await db.SaveChangesAsync();
+            existingId = existing.Id;
+        }
+
+        var updated = await store.AddOrRefreshLikedAsync(
+            SpotifyUnofficialAccountProvider.ProviderName, existingPlaylistId: existingId);
+
+        await using var check = _dbFactory!.CreateDbContext();
+        Assert.Multiple(() =>
+        {
+            Assert.That(updated.Id, Is.EqualTo(existingId),
+                "the grouped row updates the separate import, not a duplicate");
+            Assert.That(updated.ExternalId,
+                Is.EqualTo(SpotifyUnofficialAccountProvider.LikedId));
+            Assert.That(updated.SourceUrl,
+                Is.EqualTo(SpotifyUnofficialAccountProvider.LikedSourceUrl),
+                "the row now names the route that actually fed it");
+            Assert.That(check.Playlists.CountAsync(playlist =>
+                    playlist.SourcePlatform == Platform.Spotify
+                    && (playlist.ExternalId == SpotifyAccountProvider.LikedId
+                        || playlist.ExternalId == SpotifyUnofficialAccountProvider.LikedId))
+                .Result, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
     public async Task SavedWebLikedPlaylist_RefreshesThroughTheUnofficialProvider()
     {
         var web = new FakeSpotifyWeb { LikedTotal = 2 };

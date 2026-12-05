@@ -52,14 +52,6 @@
     background: var(--surface-3);
     color: inherit;
 }
-.source-searching {
-    display: flex;
-    align-items: center;
-    gap: .55rem;
-    color: var(--muted);
-    font-size: .9rem;
-}
-
 /* Picker header: the requested target quality, spelled out. */
 .source-target {
     display: flex;
@@ -200,28 +192,6 @@
     color: var(--muted);
 }
 .source-quality-checking .spinner { width: 11px; height: 11px; }
-.source-progress {
-    height: 3px;
-    margin: 0 1.25rem;
-    overflow: hidden;
-    border-radius: 999px;
-    background: var(--surface-3);
-}
-.source-progress span {
-    display: block;
-    width: 35%;
-    height: 100%;
-    border-radius: 999px;
-    background: var(--accent-strong);
-    animation: mb-slide 1.2s ease-in-out infinite;
-}
-@keyframes mb-slide {
-    0% { transform: translateX(-120%); }
-    100% { transform: translateX(320%); }
-}
-@media (prefers-reduced-motion: reduce) {
-    .source-progress span { animation: none; width: 100%; }
-}
 ::deep .source-candidate.busy { border-color: var(--accent-strong); background: var(--accent-soft); }
 .source-delta {
     margin-left: .35rem;
@@ -230,14 +200,6 @@
     background: var(--surface-3);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
-}
-.source-downloading {
-    display: flex;
-    align-items: center;
-    gap: .4rem;
-    white-space: nowrap;
-    color: var(--accent-text);
-    font-size: .85rem;
 }
 ::deep .source-failure { display: block; margin-top: .15rem; color: var(--danger); }
 
@@ -251,6 +213,5 @@
     }
     ::deep .source-candidate-main { flex: 1 1 100%; }
     ::deep .source-candidate .btn-modern { margin-left: auto; }
-    .source-downloading { margin-left: auto; }
     .source-picker-title p { overflow-wrap: anywhere; }
 }

@@ -193,8 +193,9 @@ public partial class PlaylistStore
 
     /// <summary>Downloads one candidate a human picked by hand.</summary>
     public Task<string> DownloadCandidateAsync(
-        int trackId, DownloadCandidate candidate, CancellationToken ct = default)
-        => _pipeline.DownloadChosenTrackAsync(trackId, candidate, ct);
+        int trackId, DownloadCandidate candidate,
+        IProgress<SourcePickPhase>? phases = null, CancellationToken ct = default)
+        => _pipeline.DownloadChosenTrackAsync(trackId, candidate, phases, ct);
 
     /// <summary>Rebuilds the archive copy of one downloaded track. Used by
     /// the row's archive action after a failed or missing copy.</summary>
@@ -318,8 +319,11 @@ public partial class PlaylistStore
         => _snapshots.AddOrRefreshDetailedAsync(sourceUrl, targetDirectory, ct);
 
     public Task<PlaylistEntity> AddOrRefreshLikedAsync(
-        string providerName, string? targetDirectory = null, CancellationToken ct = default)
-        => _snapshots.AddOrRefreshLikedAsync(providerName, targetDirectory, ct);
+        string providerName, string? targetDirectory = null,
+        string? existingPlaylistId = null, CancellationToken ct = default,
+        IProgress<LikedImportProgress>? progress = null)
+        => _snapshots.AddOrRefreshLikedAsync(
+            providerName, targetDirectory, existingPlaylistId, ct, progress);
 
     public Task<(int playlists, int tracks)> ImportFileAsync(
         ImportedFile file, string? targetDirectory = null, CancellationToken ct = default)

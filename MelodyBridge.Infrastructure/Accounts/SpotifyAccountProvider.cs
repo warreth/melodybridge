@@ -25,7 +25,8 @@ namespace MelodyBridge.Infrastructure.Accounts;
 public class SpotifyAccountProvider : IAccountSourceProvider
 {
     public const string ProviderName = "Spotify";
-    private const string LikedId = "spotify-liked";
+    /// <summary>Stable external id of the official liked-songs snapshot.</summary>
+    public const string LikedId = "spotify-liked";
     /// <summary>The SourceUrl a liked-songs playlist is stored under.</summary>
     public const string LikedSourceUrl = "spotify:liked";
 

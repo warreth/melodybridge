@@ -161,7 +161,7 @@ public class PickReplaceDataSafetyTests
         var (store, plugin, track, _) = await SeedAsync();
 
         plugin.CurrentBehavior = PickyPlugin.Behavior.ProduceNothing;
-        var result = await store.DownloadCandidateAsync(track.Id, NewCandidate(), CancellationToken.None);
+        var result = await store.DownloadCandidateAsync(track.Id, NewCandidate(), ct: CancellationToken.None);
 
         Assert.That(result, Is.EqualTo("failed"));
 
@@ -189,7 +189,7 @@ public class PickReplaceDataSafetyTests
 
         plugin.CurrentBehavior = PickyPlugin.Behavior.WaitUntilCancelled;
         using var cts = new CancellationTokenSource();
-        var pick = store.DownloadCandidateAsync(track.Id, NewCandidate(), cts.Token);
+        var pick = store.DownloadCandidateAsync(track.Id, NewCandidate(), ct: cts.Token);
         await plugin.DownloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await cts.CancelAsync();
 
@@ -213,7 +213,7 @@ public class PickReplaceDataSafetyTests
         var (store, plugin, track, _) = await SeedAsync();
 
         plugin.CurrentBehavior = PickyPlugin.Behavior.Succeed;
-        var result = await store.DownloadCandidateAsync(track.Id, NewCandidate(), CancellationToken.None);
+        var result = await store.DownloadCandidateAsync(track.Id, NewCandidate(), ct: CancellationToken.None);
 
         Assert.That(result, Is.EqualTo("downloaded"));
 
@@ -275,7 +275,7 @@ public class PickReplaceDataSafetyTests
         }
 
         plugin.CurrentBehavior = PickyPlugin.Behavior.ProduceNothing;
-        var result = await store.DownloadCandidateAsync(trackId, NewCandidate(), CancellationToken.None);
+        var result = await store.DownloadCandidateAsync(trackId, NewCandidate(), ct: CancellationToken.None);
 
         Assert.Multiple(() =>
         {

@@ -34,7 +34,8 @@ public record DownloadRun(
     DownloadRunState State,
     DateTime StartedAtUtc,
     int QueueLength = 0,
-    DateTime? EtaUtc = null)
+    DateTime? EtaUtc = null,
+    double? EtaSeconds = null)
 {
     /// <summary>
     /// Progress from the work queue: rows that are no longer in the queue
@@ -676,12 +677,19 @@ public class DownloadCoordinator : IDownloadCoordinator
         lock (handle.Sync)
         {
             var s = handle.Snapshot;
+            var eta = DownloadRun.ComputeEta(s.StartedAtUtc, finished, remaining);
             handle.Snapshot = s with
             {
                 Done = handle.Done,
                 Failed = handle.Failed,
                 QueueLength = remaining,
-                EtaUtc = DownloadRun.ComputeEta(s.StartedAtUtc, finished, remaining),
+                EtaUtc = eta,
+                // Kept as a snapshot value so the label stays stable between
+                // completions instead of counting down to zero while the run
+                // is still finishing its last track.
+                EtaSeconds = eta is { } at
+                    ? Math.Max(0, (at - DateTime.UtcNow).TotalSeconds)
+                    : null,
             };
         }
     }

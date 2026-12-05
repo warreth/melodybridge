@@ -69,7 +69,8 @@ public class SourcePickerCloseTests
 
     private static SourcePickerRequest Request(
         Func<DownloadCandidate, Task<SourcePickResult>> download,
-        int candidateCount = 1)
+        int candidateCount = 1,
+        Func<DownloadCandidate, IProgress<SourcePickPhase>?, Task<SourcePickResult>>? withPhases = null)
         => new(
             Key: Guid.NewGuid().ToString("N"),
             Title: "The Song",
@@ -84,14 +85,24 @@ public class SourcePickerCloseTests
                     MatchConfidence.High)).ToArray(),
                 Array.Empty<SourceSearchProblem>())),
             ProbeAsync: (_, _) => Task.FromResult<CandidateAudioQuality?>(null),
-            DownloadAsync: download);
+            DownloadAsync: withPhases ?? ((candidate, _) => download(candidate)));
 
     private IRenderedComponent<PickerHost> RenderHost(
         Func<DownloadCandidate, Task<SourcePickResult>> download,
         int candidateCount = 1)
+        => RenderHost(Request(download, candidateCount), candidateCount);
+
+    private IRenderedComponent<PickerHost> RenderHostWithPhases(
+        Func<DownloadCandidate, IProgress<SourcePickPhase>?, Task<SourcePickResult>> download,
+        int candidateCount = 1)
+        => RenderHost(Request(_ => Task.FromResult(SourcePickResult.AlreadyRunning),
+            candidateCount, download), candidateCount);
+
+    private IRenderedComponent<PickerHost> RenderHost(
+        SourcePickerRequest request, int candidateCount)
     {
         var cut = _ctx.Render<PickerHost>(parameters => parameters
-            .Add(host => host.Request, Request(download, candidateCount)));
+            .Add(host => host.Request, request));
         cut.WaitForAssertion(() => Assert.That(
             cut.FindAll(".source-candidate"), Has.Count.EqualTo(candidateCount),
             "the search result is in the dialog"), TimeSpan.FromSeconds(5));
@@ -142,6 +153,38 @@ public class SourcePickerCloseTests
             Assert.That(cut.FindAll(".source-picker-modal"), Has.Count.EqualTo(1));
             Assert.That(cut.Markup, Does.Contain("the link expired"));
         });
+    }
+
+    [Test]
+    public async Task APickReportsTheVerifyingPhaseWithItsOwnStage()
+    {
+        var gate = new TaskCompletionSource();
+        var cut = RenderHostWithPhases(async (_, phases) =>
+        {
+            phases?.Report(SourcePickPhase.Verifying);
+            await gate.Task;
+            return SourcePickResult.Failed("not now");
+        });
+
+        var pick = cut.InvokeAsync(() =>
+            cut.Find(".source-candidate .btn-modern.primary").Click());
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(cut.Markup, Does.Contain("Checking the file"),
+                    "the real verification phase gets its own title");
+                Assert.That(cut.FindAll(".pr-stage.on").Single().TextContent,
+                    Is.EqualTo("Verify"));
+                Assert.That(cut.FindAll(".pr-eta").Single().TextContent,
+                    Does.Contain("Step 3 of 3"));
+                Assert.That(cut.Markup, Does.Contain("Tags, duration and quality"));
+            });
+        }, TimeSpan.FromSeconds(5));
+
+        gate.SetResult();
+        await pick;
     }
 
     [Test]

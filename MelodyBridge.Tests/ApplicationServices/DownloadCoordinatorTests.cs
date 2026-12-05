@@ -752,6 +752,11 @@ public class DownloadCoordinatorTests
         public int MaxInFlight;
         private int _inFlight;
 
+        /// <summary>When set, a download waits until two calls overlap (or a
+        /// short safety timeout). A loaded thread pool cannot make a correct
+        /// two-worker run look sequential.</summary>
+        public TaskCompletionSource? WaitForOverlap;
+
         public string Id => "inflight";
         public string Name => "In-Flight (test)";
         public string Description => "";
@@ -776,7 +781,15 @@ public class DownloadCoordinatorTests
 
             try
             {
-                await Task.Delay(300, ct);
+                if (WaitForOverlap is { } overlap)
+                {
+                    if (now >= 2) overlap.TrySetResult();
+                    await Task.WhenAny(overlap.Task, Task.Delay(1000, ct));
+                }
+                else
+                {
+                    await Task.Delay(300, ct);
+                }
                 Interlocked.Increment(ref Downloads);
                 Directory.CreateDirectory(outputDirectory);
                 var path = Path.Combine(outputDirectory, melodyId + ".mp3");
@@ -797,7 +810,11 @@ public class DownloadCoordinatorTests
         // 6 tracks, workers capped at 2: the in-flight high-water mark
         // must never exceed 2, and everything still downloads.
         var id = await SeedPlaylistAsync(6);
-        var downloader = new InFlightDownloader();
+        var downloader = new InFlightDownloader
+        {
+            WaitForOverlap = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously),
+        };
         var services = MakeServices(downloader);
         var settings = new SettingsStore(_factory);
         await settings.SetAsync("download_max_concurrent", "2");
