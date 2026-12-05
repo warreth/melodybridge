@@ -52,7 +52,7 @@ public class LucidaDownloader : IDownloader
             "Accepts Qobuz, Tidal, Deezer, SoundCloud, Amazon and Yandex URLs; no own catalogue search");
 
     public string IconName => "zap";
-    public string? GuideUrl => "https://docs.melodybridge.app/lucida";
+    public string? GuideUrl => "https://melodybridge.app/guide.html#lucida";
     public IReadOnlyList<string> Notes => new[] { "needs a FlareSolverr URL" };
 
     public IReadOnlyList<PluginConfigField> ConfigFields =>

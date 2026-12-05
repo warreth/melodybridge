@@ -47,7 +47,7 @@ public class DeemixDownloader : CliToolDownloader
             "Deezer catalogue search, ISRC first");
 
     public override string IconName => "music";
-    public override string? GuideUrl => "https://docs.melodybridge.app/deemix";
+    public override string? GuideUrl => "https://melodybridge.app/guide.html#deezer";
     public override IReadOnlyList<string> Notes => new[] { "your ARL", "FLAC with HiFi" };
 
     public override IReadOnlyList<PluginConfigField> ConfigFields =>

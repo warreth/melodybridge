@@ -45,7 +45,7 @@ public class RhythmaxDownloader : IDownloader, IPluginAvailabilityRefresh
             "Uses the Tidal ISRC searcher; no source-side title search");
 
     public string IconName => "music";
-    public string? GuideUrl => "https://docs.melodybridge.app/tidal#no-tidal-account-rhythmax";
+    public string? GuideUrl => "https://melodybridge.app/guide.html#tidal";
     public IReadOnlyList<string> Notes => new[] { "no Tidal account", "Tidal ISRC search" };
 
     public string? LastUnavailableReason { get; private set; }

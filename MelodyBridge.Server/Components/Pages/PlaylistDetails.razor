@@ -147,7 +147,7 @@ else
                 <span class="eyebrow">Settings</span>
                 <div class="title-with-help">
                     <h2>Playlist setup</h2>
-                    <HelpTip Path="reference#playlist-options" Text="Quality, archive copy, auto-sync schedule and sync mode for this playlist. Changes save themselves." />
+                    <HelpTip Path="guide.html#downloads" Text="Quality, archive copy, auto-sync schedule and sync mode for this playlist. Changes save themselves." />
                 </div>
                 <p class="panel-description">Only the parts that differ from the app defaults need a change here.</p>
             </div>
@@ -221,7 +221,7 @@ else
                                 <span class="toggle-slider"></span>
                                 <span>Strict quality</span>
                             </label>
-                            <HelpTip Path="concepts#strict-quality" Text="On: only the exact quality above is accepted. Off: the download steps down to the best lower quality an enabled plugin can deliver." />
+                            <HelpTip Path="guide.html#quality" Text="On: only the exact quality above is accepted. Off: the download steps down to the best lower quality an enabled plugin can deliver." />
                         </div>
                         @if (!editStrictQuality)
                         {
@@ -231,7 +231,7 @@ else
                                     <span class="toggle-slider"></span>
                                     <span>Allow container changes while stepping down</span>
                                 </label>
-                                <HelpTip Path="concepts#strict-quality" Text="Off: a fallback must stay in the chosen container. On: it may switch to the best lossy format." />
+                                <HelpTip Path="guide.html#quality" Text="Off: a fallback must stay in the chosen container. On: it may switch to the best lossy format." />
                             </div>
                         }
                     </div>
@@ -376,7 +376,7 @@ else
                             <span class="toggle-slider"></span>
                             <span>Download new tracks after auto-sync</span>
                         </label>
-                        <HelpTip Path="concepts#playlists-are-snapshots" Text="After the scheduled refresh, start a download run when there is pending work; failed tracks are retried every interval." />
+                        <HelpTip Path="guide.html#downloads" Text="After the scheduled refresh, start a download run when there is pending work; failed tracks are retried every interval." />
                     </div>
                 }
                 @if (!playlist.IsManualImport)
@@ -387,7 +387,7 @@ else
                             <span class="toggle-slider"></span>
                             <span>Read new likes and playlist additions back from the media server</span>
                         </label>
-                        <HelpTip Path="concepts#two-way-sync" Text="Polls the connected server for this playlist. A new item is linked when its file fits, or upgraded once when it does not." />
+                        <HelpTip Path="guide.html#two-way-sync" Text="Polls the connected server for this playlist. A new item is linked when its file fits, or upgraded once when it does not." />
                     </div>
                 }
                 @if (playlist.IsMigratedCopy)

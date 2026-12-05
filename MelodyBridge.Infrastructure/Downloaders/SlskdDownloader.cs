@@ -55,7 +55,7 @@ public class SlskdDownloader : IDownloader
         DownloaderSearchInfo.ViaProvider(SearchData.Text, "Soulseek peer search via slskd");
 
     public string IconName => "server";
-    public string? GuideUrl => "https://docs.melodybridge.app/slskd";
+    public string? GuideUrl => "https://melodybridge.app/guide.html#slskd";
     public IReadOnlyList<string> Notes => new[] { "lossless FLAC", "your own slskd" };
 
     public IReadOnlyList<PluginConfigField> ConfigFields =>

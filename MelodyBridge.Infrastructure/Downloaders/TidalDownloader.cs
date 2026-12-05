@@ -56,7 +56,7 @@ public class TidalDownloader : CliToolDownloader
         DownloaderSearchInfo.ViaProvider(SearchData.Isrc | SearchData.Text);
 
     public override string IconName => "music";
-    public override string? GuideUrl => "https://docs.melodybridge.app/tidal";
+    public override string? GuideUrl => "https://melodybridge.app/guide.html#tidal";
     public override IReadOnlyList<string> Notes => new[] { "your subscription", "hi-res" };
 
     public override IReadOnlyList<PluginConfigField> ConfigFields =>

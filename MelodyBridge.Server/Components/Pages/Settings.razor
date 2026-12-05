@@ -38,7 +38,7 @@
         <span class="eyebrow">Configuration</span>
         <div class="title-with-help">
             <h1>Settings</h1>
-            <HelpTip Path="reference#settings" Text="Accounts, paths, quality, network and notifications. Power knobs live on the Advanced page." />
+            <HelpTip Path="guide.html#settings" Text="Accounts, paths, quality, network and notifications. Power knobs live on the Advanced page." />
         </div>
         <p>Accounts, paths, downloads and notifications. Power knobs live on Advanced.</p>
     </div>
@@ -89,7 +89,7 @@
             <div><span class="eyebrow">Accounts</span>
                 <div class="title-with-help">
                     <h2>Accounts</h2>
-                    <HelpTip Path="accounts" Text="All are read-only. Public and shared links need no account; private playlists and saved songs use a web session or a file import." />
+                    <HelpTip Path="guide.html#accounts" Text="All are read-only. Public and shared links need no account; private playlists and saved songs use a web session or a file import." />
                 </div>
             </div>
         </div>
@@ -445,7 +445,7 @@ else if (activeTab == "media-servers")
                 <span class="eyebrow">Connections</span>
                 <div class="title-with-help">
                     <h2>Media server connections</h2>
-                    <HelpTip Path="reference#media-servers" Text="These profiles hold a server connection only. A publish profile on the Sync jobs page picks one and adds the playlist name, source variant and path rules." />
+                    <HelpTip Path="guide.html#publishing" Text="These profiles hold a server connection only. A publish profile on the Sync jobs page picks one and adds the playlist name, source variant and path rules." />
                 </div>
             </div>
             <button class="btn-modern secondary small" @onclick="StartNewProfile">Add connection</button>
@@ -753,7 +753,7 @@ else if (activeTab == "paths")
             <div><span class="eyebrow">Library</span>
                 <div class="title-with-help">
                     <h2>Default paths</h2>
-                    <HelpTip Path="docker#volumes-and-paths" Text="These are paths inside the container, not on your host: /music and /app/playlists in Docker." />
+                    <HelpTip Path="guide.html#docker" Text="These are paths inside the container, not on your host: /music and /app/playlists in Docker." />
                 </div>
             </div>
         </div>
@@ -786,7 +786,7 @@ else if (activeTab == "paths")
                         <span class="toggle-slider"></span>
                         <span>Sort downloads into a folder per playlist</span>
                     </label>
-                    <HelpTip Path="reference#settings" Text="On: each playlist gets its own folder under the music path. Off: all downloads share the music path." />
+                    <HelpTip Path="guide.html#settings" Text="On: each playlist gets its own folder under the music path. Off: all downloads share the music path." />
                 </div>
                 <small class="text-muted">@PlaylistFoldersHint</small>
                 <label>
@@ -826,7 +826,7 @@ else if (activeTab == "quality")
                 <span class="eyebrow">Quality</span>
                 <div class="title-with-help">
                     <h2>Default audio quality</h2>
-                    <HelpTip Path="reference#quality" Text="Space Saver caps at 160 kbps, High Quality at 320, Lossless asks for FLAC. Each playlist can allow a step down." />
+                    <HelpTip Path="guide.html#quality" Text="Space Saver caps at 160 kbps, High Quality at 320, Lossless asks for FLAC. Each playlist can allow a step down." />
                 </div>
             </div>
         </div>
@@ -842,7 +842,7 @@ else if (activeTab == "quality")
                 <span class="eyebrow">Verification</span>
                 <div class="title-with-help">
                     <h3>Real quality check</h3>
-                    <HelpTip Path="concepts#the-quality-review" Text="Wrong-length or inflated files are kept and flagged on the track row for Keep or Retry. This sets the tolerance." />
+                    <HelpTip Path="guide.html#quality" Text="Wrong-length or inflated files are kept and flagged on the track row for Keep or Retry. This sets the tolerance." />
                 </div>
             </div>
             <div class="hint-box">
@@ -899,7 +899,7 @@ else if (activeTab == "network")
                 <span class="eyebrow">Network</span>
                 <div class="title-with-help">
                     <h2>FlareSolverr (Cloudflare)</h2>
-                    <HelpTip Path="lucida" Text="auto finds the solver container on the Docker network; off disables the Lucida plugin." />
+                    <HelpTip Path="guide.html#lucida" Text="auto finds the solver container on the Docker network; off disables the Lucida plugin." />
                 </div>
             </div>
             <StatusPill Variant="@(flareStatus is "ok" ? "ok" : flareStatus is null or "off" ? "neutral" : "err")">
@@ -939,7 +939,7 @@ else if (activeTab == "notifications")
                 <span class="eyebrow">Notifications</span>
                 <div class="title-with-help">
                     <h2>Toasts</h2>
-                    <HelpTip Path="reference#notifications" Text="Toasts appear while you use the app. Failures always reach the log." />
+                    <HelpTip Path="guide.html#settings" Text="Toasts appear while you use the app. Failures always reach the log." />
                 </div>
             </div>
         </div>
@@ -967,7 +967,7 @@ else if (activeTab == "notifications")
                 <span class="eyebrow">Notifications</span>
                 <div class="title-with-help">
                     <h2>ntfy push</h2>
-                    <HelpTip Path="reference#notifications" Text="Push events to your own ntfy server. The categories work independently of the toast switches above." />
+                    <HelpTip Path="guide.html#settings" Text="Push events to your own ntfy server. The categories work independently of the toast switches above." />
                 </div>
             </div>
         </div>
@@ -1113,9 +1113,9 @@ else if (activeTab == "about")
         </div>
         <div class="settings-section">
             <div class="hint-box">
-                Self-hosted and open source. Docs live at
-                <a href="https://docs.melodybridge.app" target="_blank" rel="noopener">docs.melodybridge.app</a>:
-                quick start, accounts, Lucida and the Docker guide.
+                Self-hosted and open source. The guide lives at
+                <a href="https://melodybridge.app/guide.html" target="_blank" rel="noopener">melodybridge.app/guide.html</a>:
+                Docker, accounts, Likes, publishing and upgrades.
             </div>
             <div class="flex-actions">
                 <button class="btn-modern secondary" @onclick="CheckForUpdates" disabled="@checkingUpdate">
@@ -1181,7 +1181,7 @@ else if (activeTab == "about")
                 <span class="eyebrow">Backup</span>
                 <div class="title-with-help">
                     <h2>Database</h2>
-                    <HelpTip Path="reference#about" Text="Export snapshots the database as a zip; importing replaces it and needs a restart afterwards." />
+                    <HelpTip Path="guide.html#upgrading" Text="Export snapshots the database as a zip; importing replaces it and needs a restart afterwards." />
                 </div>
             </div>
         </div>

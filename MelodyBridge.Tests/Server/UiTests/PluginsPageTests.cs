@@ -581,7 +581,7 @@ public class PluginsPageTests
         var plugin = new AuthTestDownloader("qobuz", "Qobuz")
         {
             Available = true,
-            GuideUrl = "https://docs.melodybridge.app/qobuz",
+            GuideUrl = "https://melodybridge.app/guide.html#qobuz",
             AuthStatus = new PluginAuthStatus(
                 PluginAuthState.Valid,
                 Account: "Studio",

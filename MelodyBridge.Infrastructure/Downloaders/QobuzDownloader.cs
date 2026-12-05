@@ -44,7 +44,7 @@ public class QobuzDownloader : CliToolDownloader
             "Qobuz catalogue search, ISRC first");
 
     public override string IconName => "music";
-    public override string? GuideUrl => "https://docs.melodybridge.app/qobuz";
+    public override string? GuideUrl => "https://melodybridge.app/guide.html#qobuz";
     public override IReadOnlyList<string> Notes => new[] { "your subscription", "hi-res" };
 
     public override IReadOnlyList<PluginConfigField> ConfigFields =>

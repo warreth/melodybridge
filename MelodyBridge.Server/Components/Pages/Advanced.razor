@@ -17,7 +17,7 @@
         <span class="eyebrow">System</span>
         <div class="title-with-help">
             <h1>Advanced</h1>
-            <HelpTip Path="reference#the-advanced-page" Text="Developer tools, download limits, the dedup toggle, display, logging and maintenance options." />
+            <HelpTip Path="guide.html#modes" Text="Developer tools, download limits, the dedup toggle, display, logging and maintenance options." />
         </div>
         <p>Download behaviour, diagnostics and library maintenance.</p>
     </div>
@@ -44,28 +44,28 @@
                     Max simultaneous track downloads
                     <input @bind="maxConcurrentDownloads" @bind:after="MarkDirty" type="number" min="1" max="8" step="1" />
                 </label>
-                <HelpTip Path="reference#the-advanced-page" Text="How many tracks download at once, between 1 and 8. Higher finishes playlists faster but hits every source harder." />
+                <HelpTip Path="guide.html#modes" Text="How many tracks download at once, between 1 and 8. Higher finishes playlists faster but hits every source harder." />
             </div>
             <div class="field-with-help">
                 <label>
                     Plugin time budget (seconds)
                     <input @bind="pluginBudgetSeconds" @bind:after="MarkDirty" type="number" min="30" max="3600" step="10" />
                 </label>
-                <HelpTip Path="reference#the-advanced-page" Text="Time one plugin may spend on a track before the next one is tried." />
+                <HelpTip Path="guide.html#modes" Text="Time one plugin may spend on a track before the next one is tried." />
             </div>
             <div class="field-with-help">
                 <label>
                     Track time budget (seconds)
                     <input @bind="trackBudgetSeconds" @bind:after="MarkDirty" type="number" min="60" max="14400" step="60" />
                 </label>
-                <HelpTip Path="reference#the-advanced-page" Text="Total time one track may take across all plugins." />
+                <HelpTip Path="guide.html#modes" Text="Total time one track may take across all plugins." />
             </div>
             <div class="field-with-help">
                 <label>
                     Downloaded file names
                     <input @bind="fileNamePattern" @bind:after="MarkDirty" type="text" spellcheck="false" />
                 </label>
-                <HelpTip Path="reference#the-advanced-page" Text="The pattern for new downloads. Tokens: {artist}, {title}, {album}, {track}. Use {source} to keep the plugin's own file name." />
+                <HelpTip Path="guide.html#modes" Text="The pattern for new downloads. Tokens: {artist}, {title}, {album}, {track}. Use {source} to keep the plugin's own file name." />
             </div>
         </div>
         <div class="hint-box">
@@ -80,7 +80,7 @@
                 <span class="toggle-slider"></span>
                 <span>Hardlink duplicate tracks across playlists</span>
             </label>
-            <HelpTip Path="concepts#duplicate-tracks" Text="When a track already exists in another playlist folder in the right quality, link it instead of downloading it again." />
+            <HelpTip Path="guide.html#library" Text="When a track already exists in another playlist folder in the right quality, link it instead of downloading it again." />
         </div>
         <div class="hint-box">
             Identical tracks are hardlinked across playlists: same bytes, no
@@ -94,7 +94,7 @@
                 <span class="toggle-slider"></span>
                 <span>Prefer official sources before community mirrors</span>
             </label>
-            <HelpTip Path="concepts#finding-the-right-recording" Text="Official Qobuz, Tidal and Deezer targets run first. Lucida, Jumo and Monochrome follow; YouTube, SoundCloud and the other self-search sources stay last." />
+            <HelpTip Path="guide.html#quality" Text="Official Qobuz, Tidal and Deezer targets run first. Lucida, Jumo and Monochrome follow; YouTube, SoundCloud and the other self-search sources stay last." />
         </div>
         <div class="toggle-with-help">
             <label class="toggle-switch wide">
@@ -102,7 +102,7 @@
                 <span class="toggle-slider"></span>
                 <span>Read favorites and playlist additions back from media servers</span>
             </label>
-            <HelpTip Path="concepts#two-way-sync" Text="Polls Jellyfin and Subsonic/Navidrome every five minutes. New server items become local rows; one automatic quality upgrade is allowed." />
+            <HelpTip Path="guide.html#two-way-sync" Text="Polls Jellyfin and Subsonic/Navidrome every five minutes. New server items become local rows; one automatic quality upgrade is allowed." />
         </div>
         <div class="hint-box">
             Turns the whole 2-way poller on or off. A single playlist can still
@@ -115,7 +115,7 @@
                 <input @bind="twoWaySyncIntervalMinutes" @bind:after="MarkDirty"
                        type="number" min="1" max="120" step="1" />
             </label>
-            <HelpTip Path="concepts#two-way-sync" Text="How often favorites and published playlists are checked. Five minutes keeps the two sides close without hammering the server." />
+            <HelpTip Path="guide.html#two-way-sync" Text="How often favorites and published playlists are checked. Five minutes keeps the two sides close without hammering the server." />
         </div>
         <div class="hint-box">
             Official catalogue targets run before rippers and community mirrors.
@@ -164,7 +164,7 @@
                     <span class="toggle-slider"></span>
                     <span>Show the file column on playlist tracks</span>
                 </label>
-                <HelpTip Path="concepts#archive-copies" Text="Reveals the exact file behind every track, archive copies included." />
+                <HelpTip Path="guide.html#library" Text="Reveals the exact file behind every track, archive copies included." />
             </div>
             <div class="hint-box">
                 Shows the file behind each track, archive copies included.
@@ -232,7 +232,7 @@
                     <span class="toggle-slider"></span>
                     <span>Allow trusted API clients to read the media connection credentials</span>
                 </label>
-                <HelpTip Path="reference#the-v1-api" Text="Adds ?include_secrets=true to GET /api/v1/connections/default. Off by default; only enable it for a tool that really needs the server key or password." />
+                <HelpTip Path="api.html#auth" Text="Adds ?include_secrets=true to GET /api/v1/connections/default. Off by default; only enable it for a tool that really needs the server key or password." />
             </div>
             <div class="hint-box">
                 @if (ApiCredentialExport.EnvironmentAllows)

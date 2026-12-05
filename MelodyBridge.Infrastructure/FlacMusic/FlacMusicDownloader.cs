@@ -43,7 +43,7 @@ public class FlacMusicDownloader : IDownloader, IPluginAvailabilityRefresh
             "Title-only Kuwo and NetEase search; no ISRC support");
 
     public string IconName => "globe";
-    public string? GuideUrl => "https://docs.melodybridge.app/flacmusic";
+    public string? GuideUrl => "https://melodybridge.app/guide.html#flacmusic";
     public IReadOnlyList<string> Notes => new[] { "title-only fallback", "Kuwo and NetEase" };
 
     /// <summary>

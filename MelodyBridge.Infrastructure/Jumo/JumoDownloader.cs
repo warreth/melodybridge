@@ -48,7 +48,7 @@ public class JumoDownloader : IDownloader
             "Jumo catalogue search, ISRC first");
 
     public string IconName => "globe";
-    public string? GuideUrl => "https://docs.melodybridge.app/jumo";
+    public string? GuideUrl => "https://melodybridge.app/guide.html#jumo";
     public IReadOnlyList<string> Notes => new[] { "no account", "community front-end" };
 
     public IReadOnlyList<PluginConfigField> ConfigFields =>
