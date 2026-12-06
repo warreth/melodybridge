@@ -21,7 +21,7 @@ from pathlib import Path
 TEXT_SUFFIXES = {".xml", ".json", ".txt", ".config", ".mblink"}
 
 
-def fail(message: str) -> "NoReturn":
+def fail(message: str) -> None:
     print(f"ERROR: {message}", file=sys.stderr)
     raise SystemExit(1)
 
