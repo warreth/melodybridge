@@ -950,7 +950,7 @@ MelodyBridge.Tests/
 
 ## Live full-stack E2E testing
 
-`./scripts/run-live-e2e.sh` boots the real stack on localhost: the official Jellyfin generic Linux amd64 tarball, MelodyBridge, and MelodyBrain with the real Lite 1M bundle. It downloads real tracks through the app's own waterfall and runs five scenarios: connection sharing and downloads, library sync and radio feedback, a live Jellyfin playback session with autoplay and prefetch, Smart Shuffle, and favorite promotion with cleanup. Run it locally before a beta or stable release. It is deliberately not part of CI: it needs network access, yt-dlp, ffmpeg, about 1 GB of disk, and 10 to 15 minutes.
+`./scripts/run-live-e2e.sh` boots the real stack on localhost: the official Jellyfin generic Linux amd64 tarball, MelodyBridge, and MelodyBrain with the real Lite 1M bundle. It downloads real tracks through the app's own waterfall and runs five scenarios: connection sharing and downloads, library sync and radio feedback, a live Jellyfin playback session with autoplay and prefetch, Smart Shuffle, and favorite promotion with cleanup. Run it locally before a beta or stable release. It is deliberately not part of CI: it needs network access, yt-dlp, ffmpeg, about 1 GB of disk, and a few minutes of real downloads.
 
 Heavy assets live in `.e2e-cache/shared/` (the Jellyfin binary, the clean Jellyfin baseline, and a link to the real Lite bundle). Every run gets a fresh `.e2e-cache/run-current/` with real SQLite databases, music folders and logs. `--clean-cache` rebuilds the Jellyfin baseline. The whole cache is gitignored.
 
