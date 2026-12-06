@@ -1022,12 +1022,24 @@ public sealed class TwoWaySyncService
             connection.BaseUrl, connection.ApiKey, user);
         foreach (var sync in _mediaSyncs.OfType<JellyfinSync>())
             sync.InvalidateLibraryCache();
+        var cooldownDeferred = reader is JellyfinLibraryReader
+            && JellyfinLibraryReader.IsScanCooldownActive(mediaConnection);
         await reader.TriggerScanAsync(mediaConnection, ct);
         var serverPath = pathMap.ToServer(newCopyPath!) ?? newCopyPath!;
+        var waitTimeout = cooldownDeferred && ScanWaitTimeout > TimeSpan.FromSeconds(2)
+            ? TimeSpan.FromSeconds(2)
+            : ScanWaitTimeout;
         var ready = await reader.WaitForPathAsync(
-            mediaConnection, serverPath, ScanWaitTimeout, ct);
+            mediaConnection, serverPath, waitTimeout, ct);
         if (!ready)
         {
+            if (cooldownDeferred)
+            {
+                _logger.LogInformation(
+                    "Jellyfin scan cooldown active for upgraded track {TrackId}; deferred library refresh scheduled",
+                    promotedTrackId);
+                return true;
+            }
             await SetWarningAsync(promotedTrackId,
                 "managed Jellyfin link failed: the server did not index the upgraded file in time", ct);
             return false;

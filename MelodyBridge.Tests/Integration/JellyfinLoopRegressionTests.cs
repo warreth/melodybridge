@@ -151,8 +151,25 @@ public class JellyfinLoopRegressionTests
         taskState = "Idle";
         JellyfinLibraryReader.ScanCooldown = TimeSpan.FromSeconds(60);
         await reader.TriggerScanAsync(conn);
+        Assert.That(JellyfinLibraryReader.IsScanCooldownActive(conn), Is.True);
         await reader.TriggerScanAsync(conn);
         Assert.That(refreshPosts, Is.EqualTo(1), "cooldown must suppress back-to-back Library/Refresh calls");
+
+        JellyfinLibraryReader.ResetScanCooldown();
+        Assert.That(JellyfinLibraryReader.IsScanCooldownActive(conn), Is.False);
+
+        // Bursts during a short cooldown coalesce into one deferred refresh right after expiry.
+        JellyfinLibraryReader.ScanCooldown = TimeSpan.FromMilliseconds(150);
+        refreshPosts = 0;
+        await reader.TriggerScanAsync(conn);
+        await reader.TriggerScanAsync(conn);
+        await reader.TriggerScanAsync(conn);
+        await reader.TriggerScanAsync(conn);
+        Assert.That(refreshPosts, Is.EqualTo(1), "only the initial scan should fire immediately");
+
+        await Task.Delay(300);
+        Assert.That(refreshPosts, Is.EqualTo(2),
+            "all skipped scans during cooldown must coalesce into exactly one deferred refresh");
 
         JellyfinLibraryReader.ResetScanCooldown();
     }

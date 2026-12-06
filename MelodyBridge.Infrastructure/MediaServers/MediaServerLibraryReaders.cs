@@ -35,8 +35,36 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
     private static readonly ConcurrentDictionary<string, DateTime> LastScanTriggered =
         new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Clears recorded scan cooldown timestamps (intended for tests).</summary>
-    public static void ResetScanCooldown() => LastScanTriggered.Clear();
+    private static readonly ConcurrentDictionary<string, byte> DeferredScans =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly object CooldownLock = new();
+    private static CancellationTokenSource _cooldownCts = new();
+
+    /// <summary>Returns true while the per-server Library/Refresh cooldown is active.</summary>
+    public static bool IsScanCooldownActive(MediaServerConnection connection)
+    {
+        var cooldown = ScanCooldown;
+        if (cooldown <= TimeSpan.Zero) return false;
+        var serverKey = NormalizePath(connection.BaseUrl);
+        return LastScanTriggered.TryGetValue(serverKey, out var last)
+               && DateTime.UtcNow - last < cooldown;
+    }
+
+    /// <summary>Clears recorded scan cooldown timestamps and cancels pending deferred scans.</summary>
+    public static void ResetScanCooldown()
+    {
+        CancellationTokenSource oldCts;
+        lock (CooldownLock)
+        {
+            oldCts = _cooldownCts;
+            _cooldownCts = new CancellationTokenSource();
+        }
+        try { oldCts.Cancel(); } catch { }
+        oldCts.Dispose();
+        LastScanTriggered.Clear();
+        DeferredScans.Clear();
+    }
 
     public async Task<IReadOnlyList<MediaServerLibraryTrack>> GetFavoriteTracksAsync(
         MediaServerConnection connection, CancellationToken ct = default)
@@ -164,12 +192,18 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         var serverKey = NormalizePath(connection.BaseUrl);
         var cooldown = ScanCooldown;
         if (cooldown > TimeSpan.Zero
-            && LastScanTriggered.TryGetValue(serverKey, out var last)
-            && DateTime.UtcNow - last < cooldown)
+            && LastScanTriggered.TryGetValue(serverKey, out var last))
         {
-            _logger.LogDebug(
-                "Skipping Jellyfin library scan for {BaseUrl}: cooldown active", connection.BaseUrl);
-            return true;
+            var elapsed = DateTime.UtcNow - last;
+            if (elapsed < cooldown)
+            {
+                var remaining = cooldown - elapsed;
+                ScheduleDeferredScan(serverKey, connection, remaining);
+                _logger.LogDebug(
+                    "Skipping immediate Jellyfin library scan for {BaseUrl}: cooldown active (deferred in {Seconds:0.0}s)",
+                    connection.BaseUrl, remaining.TotalSeconds);
+                return true;
+            }
         }
 
         if (await IsLibraryScanRunningAsync(connection, ct))
@@ -180,6 +214,56 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
             return true;
         }
 
+        return await PostLibraryRefreshAsync(serverKey, connection, ct);
+    }
+
+    private void ScheduleDeferredScan(
+        string serverKey, MediaServerConnection connection, TimeSpan delay)
+    {
+        if (!DeferredScans.TryAdd(serverKey, 0))
+            return;
+
+        CancellationToken resetToken;
+        lock (CooldownLock)
+        {
+            resetToken = _cooldownCts.Token;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(delay, resetToken);
+                DeferredScans.TryRemove(serverKey, out _);
+                if (resetToken.IsCancellationRequested)
+                    return;
+                if (await IsLibraryScanRunningAsync(connection, resetToken))
+                    return;
+                await PostLibraryRefreshAsync(serverKey, connection, resetToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // Cooldown state reset or server shutting down.
+            }
+            catch (ObjectDisposedException)
+            {
+                // HttpClient disposed after test scope ended.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Deferred Jellyfin library scan for {BaseUrl} failed", connection.BaseUrl);
+            }
+            finally
+            {
+                DeferredScans.TryRemove(serverKey, out _);
+            }
+        });
+    }
+
+    private async Task<bool> PostLibraryRefreshAsync(
+        string serverKey, MediaServerConnection connection, CancellationToken ct)
+    {
         try
         {
             using var request = Request(connection, "Library/Refresh", HttpMethod.Post);
