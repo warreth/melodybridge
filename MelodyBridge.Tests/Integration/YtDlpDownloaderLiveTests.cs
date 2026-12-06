@@ -122,7 +122,7 @@ public class YtDlpDownloaderLiveTests
             hit!.SourceUrl!, _outDir, "mb-test-melody-123");
 
         if (IsYouTubeBotCheck(result.ErrorMessage))
-            Assert.Ignore("YouTube asked this runner to sign in: " + result.ErrorMessage);
+            Assert.Ignore("YouTube refused the GitHub runner: " + result.ErrorMessage);
         Assert.That(result.Success, Is.True, $"download failed: {result.ErrorMessage}");
         Assert.That(result.FilePath, Is.Not.Null);
         Assert.That(System.IO.File.Exists(result.FilePath), Is.True, "reported file must exist");
@@ -163,7 +163,7 @@ public class YtDlpDownloaderLiveTests
 
         var result = await _downloader.DownloadAsync(hit!.SourceUrl!, _outDir, "mb-audio-only");
         if (IsYouTubeBotCheck(result.ErrorMessage))
-            Assert.Ignore("YouTube asked this runner to sign in: " + result.ErrorMessage);
+            Assert.Ignore("YouTube refused the GitHub runner: " + result.ErrorMessage);
         Assert.That(result.Success, Is.True, result.ErrorMessage);
 
         // yt-dlp's default format chain would download the full video
@@ -202,7 +202,7 @@ public class YtDlpDownloaderLiveTests
         var results = await Task.WhenAll(tasks);
 
         if (results.Any(result => IsYouTubeBotCheck(result.ErrorMessage)))
-            Assert.Ignore("YouTube asked this runner to sign in: "
+            Assert.Ignore("YouTube refused the GitHub runner: "
                 + string.Join("; ", results.Where(result => !result.Success)
                     .Select(result => result.ErrorMessage)));
         Assert.That(results.Select(r => r.Success), Is.All.True,
@@ -220,7 +220,10 @@ public class YtDlpDownloaderLiveTests
     private static bool IsYouTubeBotCheck(string? error) =>
         error is not null
         && (error.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase)
-            || error.Contains("not a bot", StringComparison.OrdinalIgnoreCase));
+            || error.Contains("not a bot", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("429", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("Too Many Requests", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("This content", StringComparison.OrdinalIgnoreCase));
 
     private static async Task<string> FfprobeAsync(string arguments, string file)
     {
