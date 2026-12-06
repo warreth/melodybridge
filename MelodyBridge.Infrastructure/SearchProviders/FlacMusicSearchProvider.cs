@@ -69,8 +69,21 @@ public sealed class FlacMusicSearchProvider : ISearchProvider
 
         await _session.BaseUrlAsync(ct);
         var platforms = await _session.PlatformsAsync(ct);
-        var results = await Task.WhenAll(platforms.Select(platform =>
-            _session.Client.SearchAsync(platform, keyword, size: 20, ct)));
+        // The public site answers 200 with an empty list or an interface
+        // error now and then. Retry a couple of times before calling the
+        // source unavailable; a real outage still fails all attempts.
+        FlacMusicClient.SearchResult[] results = [];
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            results = await Task.WhenAll(platforms.Select(platform =>
+                _session.Client.SearchAsync(platform, keyword, size: 20, ct)));
+            if (results.Any(result =>
+                    result.Status == FlacMusicClient.Status.Ok && result.Tracks.Count > 0))
+            {
+                break;
+            }
+            if (attempt < 2) await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+        }
 
         var failed = results.Where(r => r.Status != FlacMusicClient.Status.Ok).ToList();
         if (failed.Count == results.Length)
