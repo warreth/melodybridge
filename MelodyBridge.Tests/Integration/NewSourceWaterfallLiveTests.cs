@@ -97,6 +97,11 @@ public class NewSourceWaterfallLiveTests
         Assert.That(host.DownloadManager.LastPluginId(melody), Is.EqualTo("rhythmax"));
     }
 
+    private static bool FlacMusicSiteFailed(AppDownloadHost host) =>
+        host.Logs.Snapshot().Any(line =>
+            line.Contains("FLAC Music search failed", StringComparison.Ordinal)
+            || line.Contains("接口异常", StringComparison.Ordinal));
+
     private static async Task<DownloaderSearchHit?> SearchFlacWithRetryAsync(
         ISearchProvider provider, TrackQuery query)
     {
@@ -154,6 +159,9 @@ public class NewSourceWaterfallLiveTests
             Assert.Ignore("the FLAC tier served a lossy file this run: "
                 + host.DownloadManager.LastFailure(melody));
         }
+        if (path is null && FlacMusicSiteFailed(host))
+            Assert.Ignore("flac.music.hi.cn search failed: "
+                + host.DownloadManager.LastFailure(melody));
         Assert.That(path, Is.Not.Null,
             "the title-search waterfall produced nothing: "
             + host.DownloadManager.LastFailure(melody) + " | " + host.Logs.Tail(12));
@@ -185,6 +193,8 @@ public class NewSourceWaterfallLiveTests
 
         var outcome = await host.DownloadManager.SearchCandidatesDetailedAsync(query);
 
+        if (outcome.Candidates.Count == 0 && FlacMusicSiteFailed(host))
+            Assert.Ignore("flac.music.hi.cn search failed while the picker was checked.");
         Assert.That(outcome.Candidates, Is.Not.Empty,
             "the fallback source must be searchable by hand too");
         Assert.That(outcome.Candidates.All(c => c.PluginId == "flacmusic"), Is.True);
