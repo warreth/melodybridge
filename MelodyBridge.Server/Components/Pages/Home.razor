@@ -1041,14 +1041,9 @@ else
         var attentionTracks = playlistStats.Values.Sum(stats => stats.attention);
         dedupCount = await db.Tracks.CountAsync(t => t.DownloadStatus == "needs-review");
         reviewCount = Math.Max(0, attentionTracks - failedCount - dedupCount);
-        archiveIssueCount = await db.Tracks.CountAsync(t =>
-            t.DownloadStatus == "downloaded"
-            && t.Warning != null
-            && (t.Warning.Contains("archive copy failed")
-                || t.Warning.Contains("archive copy unverified")
-                || t.Warning.Contains("already owns the archive file")
-                || t.Warning.Contains("file lived in the archive folder")
-                || t.Warning.Contains("could not verify the download")));
+        var globalArchivePath = await Settings.GetAsync("archive_path", "");
+        archiveIssueCount = await ArchiveWarningPolicy.CountActiveArchiveIssuesAsync(
+            db, globalArchivePath);
 
         // The intro hands over to the dashboard the moment setup is
         // complete; a checklist reopened from Settings keeps showing until

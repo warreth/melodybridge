@@ -214,6 +214,64 @@ public static class ArchiveWarningPolicy
         }
     }
 
+    public static bool IsArchiveIssueWarning(string? warning)
+        => !string.IsNullOrWhiteSpace(warning)
+           && (warning.Contains("archive copy failed", StringComparison.OrdinalIgnoreCase)
+               || warning.Contains("archive copy unverified", StringComparison.OrdinalIgnoreCase)
+               || warning.Contains("already owns the archive file", StringComparison.OrdinalIgnoreCase)
+               || warning.Contains("file lived in the archive folder", StringComparison.OrdinalIgnoreCase)
+               || warning.Contains("could not verify the download", StringComparison.OrdinalIgnoreCase));
+
+    public static async Task<int> CountActiveArchiveIssuesAsync(
+        MelodyBridgeDbContext db,
+        string? globalArchivePath,
+        CancellationToken ct = default)
+    {
+        var candidates = await db.Tracks.AsNoTracking()
+            .Where(t => t.DownloadStatus == "downloaded"
+                && t.Warning != null
+                && t.PlaylistEntityId != null
+                && (t.Warning.Contains("archive copy failed")
+                    || t.Warning.Contains("archive copy unverified")
+                    || t.Warning.Contains("already owns the archive file")
+                    || t.Warning.Contains("file lived in the archive folder")
+                    || t.Warning.Contains("could not verify the download")))
+            .Join(
+                db.Playlists.AsNoTracking(),
+                track => track.PlaylistEntityId,
+                playlist => playlist.Id,
+                (track, playlist) => new
+                {
+                    track.Warning,
+                    playlist.IsSystemDownloads,
+                    playlist.DownloadsManagedConnectionId,
+                    playlist.ArchiveEnabled,
+                    playlist.ArchiveDirectory,
+                    playlist.ArchiveProfileIds,
+                })
+            .ToListAsync(ct);
+
+        if (candidates.Count == 0) return 0;
+
+        var profiles = await db.ArchiveProfiles.AsNoTracking().ToListAsync(ct);
+        var count = 0;
+        foreach (var row in candidates)
+        {
+            var effectiveWarning = StripDisabledArchiveWarnings(
+                row.Warning,
+                row.IsSystemDownloads,
+                row.DownloadsManagedConnectionId,
+                row.ArchiveEnabled,
+                row.ArchiveDirectory,
+                row.ArchiveProfileIds,
+                globalArchivePath,
+                profiles);
+            if (IsArchiveIssueWarning(effectiveWarning))
+                count++;
+        }
+        return count;
+    }
+
     public static async Task ClearDisabledProfileWarningsAsync(
         MelodyBridgeDbContext db, string profileName, CancellationToken ct = default)
     {
