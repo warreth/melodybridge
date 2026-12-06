@@ -20,6 +20,7 @@ public sealed partial class LiveStackScenarios
     private string _managedRoot = string.Empty;
     private string _logs = string.Empty;
     private string _jellyfinVersion = string.Empty;
+    private string _jellyfinServerId = string.Empty;
     private DateTimeOffset _scenarioStarted;
 
     private readonly List<DownloadedTrack> _tracks = new();
@@ -77,8 +78,7 @@ public sealed partial class LiveStackScenarios
         _jellyfin = new JellyfinService(
             E2E.Url("E2E_JELLYFIN_URL"), _meta.ApiKey, _meta.UserId);
         _bridge = new MelodyBridgeService(
-            E2E.Url("E2E_BRIDGE_URL"), E2E.Required("E2E_BRIDGE_API_KEY"),
-            E2E.Required("E2E_BRIDGE_DB"));
+            E2E.Url("E2E_BRIDGE_URL"), E2E.Required("E2E_BRIDGE_DB"));
         _brain = new MelodyBrainService(
             E2E.Url("E2E_BRAIN_URL"), E2E.Required("E2E_BRAIN_DB"),
             E2E.Required("E2E_MODEL_PATH"));
@@ -97,7 +97,9 @@ public sealed partial class LiveStackScenarios
                 "The running Jellyfin version differs from the cached baseline.");
         });
         var serverInfo = await _jellyfin.ServerInfoAsync();
-        Assert.That(E2E.ReadString(serverInfo, "Id"),
+        _jellyfinServerId = E2E.ReadString(serverInfo, "Id");
+        Assert.That(_jellyfinServerId, Is.Not.Empty);
+        Assert.That(_jellyfinServerId,
             Is.EqualTo(E2E.ReadString(publicInfo, "Id")),
             "The authenticated Jellyfin API reports a different server id.");
         var users = await _jellyfin.UsersAsync();
@@ -117,7 +119,14 @@ public sealed partial class LiveStackScenarios
                 Is.EqualTo("system-liked"));
         });
 
-        // MelodyBrain: the real Lite 1M bundle, never the dev/synthetic one.
+        // MelodyBrain: the real Lite 1M bundle and unauthenticated Hub API.
+        var brainHealth = await _brain.HealthAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(E2E.ReadString(brainHealth, "status"), Is.EqualTo("ok"));
+            Assert.That(E2E.ReadBool(brainHealth, "modelReady"), Is.True,
+                "MelodyBrain Hub API reports that the model is not ready.");
+        });
         var model = await _brain.ModelAsync();
         var modelPath = Path.Combine(_brain.ModelPath, "bundle_meta.json");
         Assert.That(File.Exists(modelPath), Is.True,
@@ -173,59 +182,37 @@ public sealed partial class LiveStackScenarios
     public async Task Scenario01_RealConnectionImportAndDownloads()
     {
         _scenarioStarted = DateTimeOffset.UtcNow;
-        E2E.Section("Scenario 1: real connection, credential sharing and real downloads");
+        E2E.Section("Scenario 1: real connection, Hub API registration and real downloads");
+        E2E.Log("Hub API mode: driving real Jellyfin metadata and events through MelodyBrain /api/v1/* unauthenticated Hub API");
 
-        var request = new Dictionary<string, object?>
-        {
-            ["name"] = "E2E Jellyfin",
-            ["kind"] = "jellyfin",
-            ["url"] = _jellyfin.BaseUri.ToString().TrimEnd('/'),
-            ["username"] = _meta.Username,
-            ["api_key"] = _meta.ApiKey,
-            ["user_id"] = _meta.UserId,
-            ["library_path"] = _managedRoot,
-            ["update_existing"] = true,
-        };
-        var saved = await _bridge.SaveDefaultConnectionAsync(request);
+        var profileId = await _bridge.ConfigureJellyfinConnectionAsync(
+            "E2E Jellyfin",
+            _jellyfin.BaseUri,
+            _meta.ApiKey,
+            _meta.UserId,
+            _managedRoot);
+
+        var downloadsSettings = await _bridge.GetDownloadsSettingsAsync();
+        Assert.That(E2E.ReadString(downloadsSettings, "managed_connection_id"),
+            Is.EqualTo(profileId),
+            "MelodyBridge Downloads did not bind the managed Jellyfin connection.");
+
+        var likedSettings = await _bridge.GetLikedSettingsAsync();
+        var likedConnections = likedSettings["connections"] as JsonArray ?? new JsonArray();
+        var likedConnection = likedConnections.OfType<JsonNode>().FirstOrDefault(row =>
+            E2E.ReadString(row, "connection_id") == profileId);
+        Assert.That(likedConnection, Is.Not.Null,
+            "Liked Songs did not bind the Jellyfin connection.");
         Assert.Multiple(() =>
         {
-            Assert.That(E2E.ReadString(saved, "kind"), Is.EqualTo("jellyfin"));
-            Assert.That(E2E.ReadString(saved, "url"),
-                Is.EqualTo(_jellyfin.BaseUri.ToString().TrimEnd('/')));
-            Assert.That(E2E.ReadBool(saved, "has_managed_library"), Is.True,
-                "MelodyBridge did not create its managed Jellyfin library.");
-            Assert.That(E2E.ReadString(saved, "library_path"),
-                Is.EqualTo(Path.GetFullPath(_managedRoot)));
-            Assert.That(saved["warning"], Is.Null,
-                $"MelodyBridge warned while saving the connection: {saved["warning"]}");
+            Assert.That(E2E.ReadBool(likedConnection, "push_favorites"), Is.True);
+            Assert.That(E2E.ReadBool(likedConnection, "two_way_sync"), Is.True);
         });
 
-        var masked = await _bridge.GetDefaultConnectionAsync(includeSecrets: false);
-        Assert.That(masked, Is.Not.Null);
-        Assert.Multiple(() =>
-        {
-            Assert.That(masked!["api_key"], Is.Null,
-                "A masked connection leaked the API key.");
-            Assert.That(masked["token"], Is.Null,
-                "A masked connection leaked the token.");
-            Assert.That(E2E.ReadBool(masked, "has_api_key"), Is.True);
-        });
-
-        var secret = await _bridge.GetDefaultConnectionAsync(includeSecrets: true);
-        Assert.That(secret, Is.Not.Null);
-        Assert.Multiple(() =>
-        {
-            Assert.That(E2E.ReadString(secret!, "api_key"), Is.EqualTo(_meta.ApiKey),
-                "include_secrets did not return the real Jellyfin API key.");
-            Assert.That(E2E.ReadString(secret!, "user_id"), Is.EqualTo(_meta.UserId));
-        });
-
-        // MelodyBrain's own one-click import is the real consumer of that API.
         var settings = await _brain.GetSettingsAsync();
         settings["downloaderProvider"] = "melodybridge";
         settings["downloaderUrl"] = _bridge.BaseUri.ToString().TrimEnd('/');
         settings["downloaderPublicUrl"] = _bridge.BaseUri.ToString().TrimEnd('/');
-        settings["downloaderApiKey"] = _bridge.ApiKey;
         settings["downloadFormat"] = "opus";
         settings["downloadTarget"] = "discovery";
         settings["downloadTargetPlaylist"] = "downloads";
@@ -233,24 +220,17 @@ public sealed partial class LiveStackScenarios
         settings["updateChannel"] = "beta";
         await _brain.SaveSettingsAsync(settings);
 
-        var imported = await _brain.ImportConnectionAsync();
-        Assert.Multiple(() =>
-        {
-            Assert.That(E2E.ReadString(imported, "musicServerProvider"),
-                Is.EqualTo("jellyfin"));
-            Assert.That(E2E.ReadString(imported, "musicServerUrl"),
-                Is.EqualTo(_jellyfin.BaseUri.ToString().TrimEnd('/')));
-            Assert.That(E2E.ReadBool(imported, "musicServerApiKeyConfigured"), Is.True,
-                "The imported Jellyfin key was not stored.");
-            Assert.That(E2E.ReadString(imported, "musicServerUserId"),
-                Is.EqualTo(_meta.UserId));
-        });
-        var tested = await _brain.TestMusicConnectionAsync(
-            "jellyfin", _jellyfin.BaseUri.ToString().TrimEnd('/'),
-            _meta.ApiKey, _meta.UserId);
+        var tested = await _brain.TestDownloaderAsync(
+            "melodybridge", _bridge.BaseUri.ToString().TrimEnd('/'));
         Assert.That(E2E.ReadBool(tested, "ok"), Is.True, tested.ToString());
-        Assert.That(E2E.ReadString(tested, "version"), Is.EqualTo(_jellyfinVersion),
-            "MelodyBrain reached a different Jellyfin version than the test client.");
+
+        var registered = await _brain.RegisterServerAsync(
+            _jellyfinServerId,
+            "jellyfin",
+            "E2E Jellyfin",
+            "e2e",
+            ["library_sync", "playlists_sync", "events", "pending_actions"]);
+        Assert.That(E2E.ReadBool(registered, "ok"), Is.True, registered.ToString());
 
         foreach (var (artist, title, duration) in new[]
                  {
@@ -332,7 +312,8 @@ public sealed partial class LiveStackScenarios
         EnsureTracks();
         _scenarioStarted = DateTimeOffset.UtcNow;
 
-        var sync = await _brain.SyncLibraryAsync();
+        var jfItems = await _jellyfin.AudioItemsAsync();
+        var sync = await SyncJellyfinLibraryToBrainAsync(jfItems);
         var total = E2E.ReadLong(sync, "total") ?? 0;
         var matched = E2E.ReadLong(sync, "matched") ?? 0;
         E2E.Log($"Library sync: {matched}/{total} matched");
@@ -341,17 +322,17 @@ public sealed partial class LiveStackScenarios
         Assert.That(matched, Is.EqualTo(total),
             "MelodyBrain matched only part of the real Jellyfin library against the 1M model.");
 
-        var map = _brain.LibraryTracks();
+        var map = _brain.ServerLibraryMapRows(_jellyfinServerId);
         var byServerId = map
-            .Where(row => !string.IsNullOrWhiteSpace(Sqlite.Text(row, "server_track_id")))
+            .Where(row => !string.IsNullOrWhiteSpace(Sqlite.Text(row, "server_item_id")))
             .ToDictionary(
-                row => Sqlite.Text(row, "server_track_id")!,
+                row => Sqlite.Text(row, "server_item_id")!,
                 row => Sqlite.Number(row, "track_id"),
                 StringComparer.Ordinal);
         foreach (var track in _tracks)
         {
             Assert.That(byServerId.ContainsKey(track.Item.Id), Is.True,
-                $"MelodyBrain's library map is missing Jellyfin item {track.Item.Id}.");
+                $"MelodyBrain's server_library_map is missing Jellyfin item {track.Item.Id}.");
             Assert.That(byServerId[track.Item.Id], Is.Not.Null,
                 $"MelodyBrain did not resolve {track.Label} in the 1M model.");
         }
@@ -416,6 +397,19 @@ public sealed partial class LiveStackScenarios
     }
 
     // ---- shared scenario helpers -------------------------------------
+
+    private Task<JsonNode> SyncJellyfinLibraryToBrainAsync(
+        IReadOnlyList<JellyfinAudio> items, CancellationToken ct = default)
+    {
+        var payload = items.Select(item => (object)new
+        {
+            serverItemId = item.Id,
+            artist = item.Artist,
+            title = item.Name,
+            album = item.Album,
+        });
+        return _brain.SyncLibraryAsync(_jellyfinServerId, payload, replaceAll: true, ct: ct);
+    }
 
     private void EnsureTracks()
     {

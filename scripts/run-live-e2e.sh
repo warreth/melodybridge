@@ -61,7 +61,6 @@ BASELINE_PORT="${E2E_BASELINE_PORT:-18110}"
 JELLYFIN_URL="http://127.0.0.1:$JF_PORT"
 BRIDGE_URL="http://127.0.0.1:$BRIDGE_PORT"
 BRAIN_URL="http://127.0.0.1:$BRAIN_PORT"
-BRIDGE_API_KEY="mb-e2e-$RUN_ID"
 FFMPEG="$(command -v ffmpeg || true)"
 FFPROBE="$(command -v ffprobe || true)"
 E2E_PROJECT="$ROOT/e2e/MelodyStack.LiveE2E/MelodyStack.LiveE2E.csproj"
@@ -368,8 +367,6 @@ say "Starting real MelodyBridge"
   exec env \
     MELODYBRIDGE_DB="$RUN/melodybridge/melodybridge.db" \
     MELODYBRIDGE_MUSIC_PATH="$RUN/music" \
-    MELODYBRIDGE_API_KEY="$BRIDGE_API_KEY" \
-    MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true \
     ASPNETCORE_URLS="$BRIDGE_URL" \
     DOTNET_ENVIRONMENT=Production \
     dotnet bin/Release/net8.0/MelodyBridge.Server.dll --urls "$BRIDGE_URL" \
@@ -377,7 +374,7 @@ say "Starting real MelodyBridge"
 ) &
 BRIDGE_PID=$!
 PIDS+=("$BRIDGE_PID"); PID_NAMES+=("melodybridge")
-wait_for_http "MelodyBridge" "$BRIDGE_URL/api/v1/health" '"status":"ok"' 180 "X-Api-Key: $BRIDGE_API_KEY"
+wait_for_http "MelodyBridge" "$BRIDGE_URL/api/v1/health" '"status":"ok"' 180
 
 say "Starting real MelodyBrain (real Lite 1M model)"
 (
@@ -393,7 +390,8 @@ say "Starting real MelodyBrain (real Lite 1M model)"
 ) &
 BRAIN_PID=$!
 PIDS+=("$BRAIN_PID"); PID_NAMES+=("melodybrain")
-wait_for_http "MelodyBrain" "$BRAIN_URL/api/model" '"tier":"lite"' 240
+wait_for_http "MelodyBrain health" "$BRAIN_URL/api/v1/health" '"status":"ok"' 240
+wait_for_http "MelodyBrain model" "$BRAIN_URL/api/model" '"tier":"lite"' 60
 
 JELLYFIN_VERSION="$(python3 -c "import json;print(json.load(open('$BASELINE/baseline-meta.json'))['jellyfin_version'])")"
 cat > "$RUN/logs/run-meta.json" <<EOF
@@ -418,7 +416,6 @@ E2E_RUN_ID="$RUN_ID" \
 E2E_JELLYFIN_URL="$JELLYFIN_URL" \
 E2E_BRIDGE_URL="$BRIDGE_URL" \
 E2E_BRAIN_URL="$BRAIN_URL" \
-E2E_BRIDGE_API_KEY="$BRIDGE_API_KEY" \
 E2E_BASELINE_META="$BASELINE/baseline-meta.json" \
 E2E_MUSIC_ROOT="$RUN/music" \
 E2E_MANAGED_LIBRARY="$MANAGED" \

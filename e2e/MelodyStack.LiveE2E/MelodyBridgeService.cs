@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace MelodyStack.LiveE2E;
@@ -18,19 +19,17 @@ internal sealed record BridgeJob(
 internal sealed class MelodyBridgeService : IDisposable
 {
     private readonly HttpApi _api;
-    public MelodyBridgeService(Uri baseUri, string apiKey, string databasePath)
+
+    public MelodyBridgeService(Uri baseUri, string databasePath)
     {
         BaseUri = baseUri;
-        ApiKey = apiKey;
         DatabasePath = databasePath;
         // The maintenance endpoints wait for a real download waterfall
         // (two-way upgrade, cleanup scans); five minutes is not enough.
-        _api = new HttpApi("melodybridge", baseUri, "X-Api-Key", apiKey,
-            TimeSpan.FromMinutes(30));
+        _api = new HttpApi("melodybridge", baseUri, timeout: TimeSpan.FromMinutes(30));
     }
 
     public Uri BaseUri { get; }
-    public string ApiKey { get; }
     public string DatabasePath { get; }
 
     public async Task<JsonNode> HealthAsync(CancellationToken ct = default)
@@ -41,26 +40,80 @@ internal sealed class MelodyBridgeService : IDisposable
         return response.Json;
     }
 
-    public async Task<JsonNode?> GetDefaultConnectionAsync(
-        bool includeSecrets, CancellationToken ct = default)
+    /// <summary>
+    /// Configures the real Jellyfin connection and managed library archive profile
+    /// in MelodyBridge, then enables Downloads managed linking and Liked Songs
+    /// two-way heart sync through MelodyBridge's unauthenticated v1 API.
+    /// </summary>
+    public async Task<string> ConfigureJellyfinConnectionAsync(
+        string name,
+        Uri jellyfinBaseUri,
+        string jellyfinApiKey,
+        string jellyfinUserId,
+        string managedLibraryPath,
+        CancellationToken ct = default)
     {
-        var path = includeSecrets
-            ? "/api/v1/connections/default?include_secrets=true"
-            : "/api/v1/connections/default";
-        var response = await _api.GetAsync(path, ct);
-        if (response.Status == System.Net.HttpStatusCode.NotFound) return null;
-        if (!response.Ok || response.Json is null)
-            throw new InvalidDataException($"MelodyBridge connection read failed: {response}");
-        return response.Json;
+        const string profileId = "e2e-jellyfin";
+        var managedOwner = "jellyfin:" + profileId;
+        var fullManagedPath = Path.GetFullPath(managedLibraryPath);
+
+        // MediaServerProfileStore uses default System.Text.Json casing (PascalCase).
+        var profilesJson = JsonSerializer.Serialize(new[]
+        {
+            new
+            {
+                Id = profileId,
+                Name = name,
+                BaseUrl = jellyfinBaseUri.ToString().TrimEnd('/'),
+                ApiKey = jellyfinApiKey,
+                Kind = "Jellyfin",
+                UserId = jellyfinUserId,
+                JellyfinLibraryPath = fullManagedPath,
+                JellyfinLibraryAllowCopies = false,
+            },
+        });
+
+        using (var db = new Sqlite(DatabasePath, writable: true))
+        {
+            UpsertSetting(db, "media_server_profiles", profilesJson);
+            UpsertSetting(db, "default_media_server_profile_id", profileId);
+
+            db.Execute(
+                "DELETE FROM ArchiveProfiles WHERE ManagedBy = $owner OR Id = $owner",
+                ("$owner", managedOwner));
+            db.Execute(
+                """
+                INSERT INTO ArchiveProfiles (
+                    Id, Name, RootPath, Format, Layout, HardLink,
+                    SourceProfileId, ManagedBy, AlwaysInclude, Enabled, Priority, CreatedAt
+                ) VALUES (
+                    $id, $name, $rootPath, 'auto', 'album', 1,
+                    NULL, $owner, 1, 1, 0, $createdAt
+                )
+                """,
+                ("$id", managedOwner),
+                ("$name", $"Jellyfin ({name})"),
+                ("$rootPath", fullManagedPath),
+                ("$owner", managedOwner),
+                ("$createdAt", DateTime.UtcNow.ToString("O")));
+        }
+
+        await SetDownloadsSettingsAsync(managedConnectionId: profileId, ct: ct);
+        await SetLikedSettingsAsync(
+            connectionId: profileId, twoWaySync: true, pushFavorites: true, ct: ct);
+        return profileId;
     }
 
-    public async Task<JsonNode> SaveDefaultConnectionAsync(
-        object request, CancellationToken ct = default)
+    private static void UpsertSetting(Sqlite db, string key, string value)
     {
-        var response = await _api.PostAsync("/api/v1/connections/default", request, ct);
-        if (!response.Ok || response.Json is null)
-            throw new InvalidDataException($"MelodyBridge connection save failed: {response}");
-        return response.Json;
+        db.Execute("DELETE FROM DownloaderSettings WHERE Key = $key", ("$key", key));
+        db.Execute(
+            """
+            INSERT INTO DownloaderSettings (ProviderId, Key, Value, Priority, IsEnabled)
+            VALUES ('', $key, $value, 0, 1)
+            """,
+            ("$key", key),
+            ("$value", value));
     }
 
     public async Task<JsonNode> RequestTrackAsync(
@@ -121,13 +174,14 @@ internal sealed class MelodyBridgeService : IDisposable
 
     public async Task<JsonNode> SetDownloadsSettingsAsync(
         int? retentionDays = null, double? maxGb = null, string? quality = null,
-        CancellationToken ct = default)
+        string? managedConnectionId = null, CancellationToken ct = default)
     {
         var response = await _api.PutAsync("/api/v1/downloads-playlist/settings", new
         {
             retention_days = retentionDays,
             max_gb = maxGb,
             quality,
+            managed_connection_id = managedConnectionId,
         }, ct);
         if (!response.Ok || response.Json is null)
             throw new InvalidDataException($"MelodyBridge Downloads update failed: {response}");
@@ -144,11 +198,12 @@ internal sealed class MelodyBridgeService : IDisposable
 
     public async Task<JsonNode> SetLikedSettingsAsync(
         string? quality = null, bool? twoWaySync = null, bool? pushFavorites = null,
-        CancellationToken ct = default)
+        string? connectionId = null, CancellationToken ct = default)
     {
         var response = await _api.PutAsync("/api/v1/liked-playlist/settings", new
         {
             quality,
+            connection_id = connectionId,
             two_way_sync = twoWaySync,
             push_favorites = pushFavorites,
         }, ct);

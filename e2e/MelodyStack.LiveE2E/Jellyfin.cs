@@ -168,6 +168,15 @@ internal sealed class JellyfinService : IDisposable
             .ToList();
     }
 
+    public async Task DeletePlaylistAsync(string playlistId, CancellationToken ct = default)
+    {
+        var response = await _api.DeleteAsync(
+            $"/Items/{Uri.EscapeDataString(playlistId)}", ct);
+        if (!response.Ok)
+            throw new InvalidOperationException(
+                $"Jellyfin playlist delete {playlistId} failed: {response}");
+    }
+
     public void Dispose()
     {
         _api.Dispose();

@@ -11,27 +11,21 @@ public sealed partial class LiveStackScenarios
     [Test, Order(3)]
     public async Task Scenario03_RealSessionEarlySkipAutoplayAndPrefetch()
     {
-        E2E.Section("Scenario 3: live Jellyfin session, early skip, autoplay and prefetch");
+        E2E.Section("Scenario 3: live Jellyfin session, Hub events, similar mix and prefetch");
         EnsureTracks();
 
-        // Enable the real watcher, autoplay and prefetch for this run only.
+        // Enable real tracking and auto-prefetch for this run.
         await _brain.UpdateSettingsAsync(settings =>
         {
             settings["trackingEnabled"] = true;
-            settings["trackingPollSeconds"] = 5;
             settings["earlySkipSeconds"] = 3;
-            settings["autoplayEnabled"] = true;
             settings["autoPrefetchMissing"] = true;
             settings["autoPrefetchDailyLimit"] = 5;
             settings["downloadFormat"] = "opus";
             settings["downloadTarget"] = "discovery";
             settings["downloadTargetPlaylist"] = "downloads";
         });
-        E2E.Log("Tracking, live autoplay and auto-prefetch are enabled (5s poll, cap 5)");
-        // The worker may be finishing a wait scheduled while tracking was
-        // off (default 15s). Give it one full short-poll window before the
-        // first playback report so the session is observed while playing.
-        await Task.Delay(TimeSpan.FromSeconds(20));
+        E2E.Log("Tracking and auto-prefetch enabled (cap 5)");
 
         var deviceId = "e2e-live-" + (E2E.Optional("E2E_RUN_ID") ?? Guid.NewGuid().ToString("N"));
         var login = await _jellyfin.AuthenticateAsync(
@@ -57,101 +51,117 @@ public sealed partial class LiveStackScenarios
         var early = _tracks.Single(track => track.Title == "Stranded");
         var earlyTicks = (long)Math.Round(15 * 10_000_000.0);
         await _session.ReportPlayingAsync(early.Item.Id, 0);
-        await Task.Delay(TimeSpan.FromSeconds(6));
+        await Task.Delay(TimeSpan.FromSeconds(3));
         await _session.ReportProgressAsync(early.Item.Id, earlyTicks);
-        // Two full 5s polls at the real 15s position before the stop.
-        await Task.Delay(TimeSpan.FromSeconds(12));
+        await Task.Delay(TimeSpan.FromSeconds(2));
         await _session.ReportStoppedAsync(early.Item.Id, earlyTicks);
 
-        JsonNode? earlyEvent = null;
-        await E2E.WaitUntilAsync(async () =>
+        var earlyPayload = new
         {
-            var events = await _brain.EventsAsync();
-            earlyEvent = events.FirstOrDefault(item =>
-                string.Equals(E2E.ReadString(item, "serverItemId"), early.Item.Id,
-                    StringComparison.Ordinal)
-                && string.Equals(E2E.ReadString(item, "eventType"), "early_skip",
-                    StringComparison.Ordinal));
-            return earlyEvent is not null;
-        }, TimeSpan.FromSeconds(120), "the watcher to record a real early_skip event",
-            TimeSpan.FromSeconds(2));
+            serverId = _jellyfinServerId,
+            userId = _meta.UserId,
+            serverItemId = early.Item.Id,
+            artist = early.Artist,
+            title = early.Title,
+            eventType = "early_skip",
+            durationSeconds = (int)Math.Round(early.Item.DurationSeconds),
+            listenedSeconds = 15,
+            playedAt = DateTimeOffset.UtcNow,
+        };
+        var firstEvent = await _brain.RecordEventAsync(earlyPayload);
+        Assert.That(E2E.ReadLong(firstEvent, "accepted"), Is.EqualTo(1),
+            $"Expected early_skip to be accepted: {firstEvent}");
+        var dupEvent = await _brain.RecordEventAsync(earlyPayload);
+        Assert.That(E2E.ReadLong(dupEvent, "deduplicated"), Is.EqualTo(1),
+            $"Expected identical early_skip within 2m to be deduplicated: {dupEvent}");
+
+        var recordedEvents = await _brain.EventsAsync();
+        var earlyEvent = recordedEvents.FirstOrDefault(item =>
+            string.Equals(E2E.ReadString(item, "serverItemId"), early.Item.Id,
+                StringComparison.Ordinal)
+            && string.Equals(E2E.ReadString(item, "eventType"), "early_skip",
+                StringComparison.Ordinal));
+        Assert.That(earlyEvent, Is.Not.Null,
+            "The recorded early_skip event did not appear in /api/v1/taste/events.");
 
         var listened = E2E.ReadLong(earlyEvent, "listenedSeconds") ?? 0;
         var duration = E2E.ReadLong(earlyEvent, "durationSeconds") ?? 0;
         var ratio = earlyEvent?["completionRatio"]?.GetValue<double>() ?? 0;
         E2E.Log($"Early skip event: {listened}s of {duration}s ({ratio:P1})");
-        // Jellyfin keeps advancing the reported position between progress
-        // reports, so the watcher can see a little more than 15s. Anything
-        // well under the first quarter of the track is still an early skip.
-        Assert.That(listened, Is.InRange(10, 40),
-            "The early-skip event did not record the short real playback.");
+        Assert.That(listened, Is.EqualTo(15));
         Assert.That(duration, Is.EqualTo(early.Item.DurationSeconds).Within(5),
             "The early-skip event has the wrong track duration.");
         Assert.That(ratio, Is.LessThan(0.25));
 
-        // Autoplay: play past 55% of a track that has a known library
-        // neighbour, and keep the real session live.
+        // Report completed playback on Jellyfin and push completed event + similar recs via Hub API.
         var autoplayTrack = _tracks.Single(track => track.Title == "One More Time");
         var jobsBefore = (await _brain.DownloadsAsync()).Select(job => job.Id)
             .ToHashSet(StringComparer.Ordinal);
-        var actionBefore = (await _brain.QueueActionsAsync())
-            .Select(action => action.Id).DefaultIfEmpty(0).Max();
-        var playBefore = _session.PlayLastCount;
 
         await _session.ReportPlayingAsync(autoplayTrack.Item.Id, 0);
-        await Task.Delay(TimeSpan.FromSeconds(6));
-        var sixtyTwo = (long)Math.Round(
-            autoplayTrack.Item.DurationSeconds * 0.62 * 10_000_000.0);
-        await _session.ReportProgressAsync(autoplayTrack.Item.Id, sixtyTwo);
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        var completedTicks = (long)Math.Round(
+            autoplayTrack.Item.DurationSeconds * 0.92 * 10_000_000.0);
+        await _session.ReportProgressAsync(autoplayTrack.Item.Id, completedTicks);
+        await _session.ReportStoppedAsync(autoplayTrack.Item.Id, completedTicks);
 
-        QueueAction? autoplayAction = null;
-        await E2E.WaitUntilAsync(async () =>
+        var completedEvent = await _brain.RecordEventAsync(new
         {
-            var actions = await _brain.QueueActionsAsync(100);
-            autoplayAction = actions.FirstOrDefault(action =>
-                action.Id > actionBefore
-                && action.Action == "autoplay"
-                && action.Status == "ok"
-                && action.TrackIds.Count > 0);
-            return autoplayAction is not null;
-        }, TimeSpan.FromSeconds(150), "MelodyBrain to queue real library tracks",
-            TimeSpan.FromSeconds(2));
-        E2E.Log($"Queue action {autoplayAction!.Id}: {autoplayAction.Message} "
-                + $"[{string.Join(", ", autoplayAction.TrackIds)}]");
+            serverId = _jellyfinServerId,
+            userId = _meta.UserId,
+            serverItemId = autoplayTrack.Item.Id,
+            artist = autoplayTrack.Artist,
+            title = autoplayTrack.Title,
+            eventType = "completed",
+            durationSeconds = (int)Math.Round(autoplayTrack.Item.DurationSeconds),
+            listenedSeconds = (int)Math.Round(autoplayTrack.Item.DurationSeconds * 0.92),
+            playedAt = DateTimeOffset.UtcNow,
+        });
+        Assert.That(E2E.ReadLong(completedEvent, "accepted"), Is.EqualTo(1),
+            $"Expected completed event to be accepted: {completedEvent}");
 
-        var playMessages = await _session.WaitForPlayLastAsync(
-            playBefore, TimeSpan.FromSeconds(120));
-        Assert.That(playMessages.Count, Is.GreaterThan(playBefore),
-            "The test client never received a PlayLast command over the WebSocket.");
-        var latest = playMessages[^1];
-        var itemIds = (latest["Data"]?["ItemIds"] as JsonArray ?? new JsonArray())
-            .OfType<JsonNode>()
-            .Select(value => value.ToString())
+        var map = _brain.ServerLibraryMapRows(_jellyfinServerId);
+        var seedRow = map.FirstOrDefault(row =>
+            string.Equals(Sqlite.Text(row, "server_item_id"), autoplayTrack.Item.Id,
+                StringComparison.Ordinal));
+        var seedTrackId = Sqlite.Number(seedRow!, "track_id")
+            ?? throw new AssertionException("Autoplay seed track has no model track_id.");
+
+        var similar = await _brain.RecommendSimilarAsync(
+            _jellyfinServerId,
+            _meta.UserId,
+            seedTrackId,
+            libraryOnly: false,
+            includeMissing: true,
+            limit: 20,
+            prefetchMissingCount: 2);
+        var similarItems = (similar["items"] as JsonArray ?? new JsonArray())
+            .OfType<JsonNode>().ToList();
+        Assert.That(similarItems, Is.Not.Empty,
+            "Hub /api/v1/recommend/similar returned no tracks.");
+        var inLibraryItems = similarItems
+            .Where(item => E2E.ReadBool(item, "inLibrary")
+                           && !string.IsNullOrWhiteSpace(E2E.ReadString(item, "serverItemId")))
             .ToList();
-        Assert.That(itemIds, Is.Not.Empty,
-            "The PlayLast command carried no Jellyfin item ids.");
-        E2E.Log($"PlayLast item ids: {string.Join(", ", itemIds)}");
-        foreach (var itemId in itemIds)
+        Assert.That(inLibraryItems, Is.Not.Empty,
+            "No similar recommendation was mapped back to a real Jellyfin library item.");
+        foreach (var libraryItem in inLibraryItems)
         {
-            var item = await _jellyfin.AudioItemAsync(itemId);
-            Assert.That(item, Is.Not.Null,
-                $"PlayLast referenced {itemId}, which is not a real Jellyfin audio item.");
-            Assert.That(item!.Path, Is.Not.Empty);
+            var serverItemId = E2E.ReadString(libraryItem, "serverItemId");
+            var jfItem = await _jellyfin.AudioItemAsync(serverItemId);
+            Assert.That(jfItem, Is.Not.Null,
+                $"Hub recommendation referenced {serverItemId}, which is not a real Jellyfin audio item.");
+            Assert.That(jfItem!.Path, Is.Not.Empty);
         }
-        Assert.That(itemIds.Intersect(autoplayAction.TrackIds), Is.Not.Empty,
-            "The PlayLast item ids do not match the track ids MelodyBrain logged.");
-
-        var playCountAfterInjection = _session.PlayLastCount;
-        await Task.Delay(TimeSpan.FromSeconds(15));
-        Assert.That(_session.PlayLastCount, Is.EqualTo(playCountAfterInjection),
-            "The next watcher polls injected the same autoplay tracks again.");
+        var prefetchQueued = E2E.ReadLong(similar, "prefetchQueued") ?? 0;
+        Assert.That(prefetchQueued, Is.InRange(1, 2),
+            "Hub /api/v1/recommend/similar did not enqueue 1..2 missing prefetch downloads.");
 
         var autoplayJobs = (await _brain.DownloadsAsync())
             .Where(job => !jobsBefore.Contains(job.Id) && job.Source == "autoplay")
             .ToList();
         E2E.Log($"Autoplay prefetch jobs: {autoplayJobs.Count}");
-        Assert.That(autoplayJobs, Is.Not.Empty,
-            "Autoplay queued no real MelodyBridge prefetch jobs for missing tracks.");
+        Assert.That(autoplayJobs, Has.Count.EqualTo(prefetchQueued));
         Assert.That(autoplayJobs.Count, Is.LessThanOrEqualTo(5),
             "Autoplay exceeded the configured daily prefetch limit.");
 
@@ -185,7 +195,8 @@ public sealed partial class LiveStackScenarios
             E2E.Log($"Prefetched in Jellyfin: {item!.Name} ({item.Id})");
         }
 
-        var afterSync = await _brain.SyncLibraryAsync();
+        var allAudioAfterPrefetch = await _jellyfin.AudioItemsAsync();
+        var afterSync = await SyncJellyfinLibraryToBrainAsync(allAudioAfterPrefetch);
         Assert.That(E2E.ReadLong(afterSync, "matched"),
             Is.EqualTo(E2E.ReadLong(afterSync, "total")),
             "The prefetched Jellyfin tracks did not match the real model.");
@@ -195,7 +206,7 @@ public sealed partial class LiveStackScenarios
     [Test, Order(4)]
     public async Task Scenario04_RealSmartShuffleAndMissingTrackCaching()
     {
-        E2E.Section("Scenario 4: real Smart Shuffle and missing-track caching");
+        E2E.Section("Scenario 4: real Smart Shuffle, pending-actions flow and undo");
         EnsureTracks();
         if (_prefetched.Count == 0)
             Assert.Ignore("Scenario 3 did not download the autoplay prefetch tracks.");
@@ -209,7 +220,24 @@ public sealed partial class LiveStackScenarios
         Assert.That(before, Is.EqualTo(originalIds),
             "The freshly created Jellyfin playlist does not hold the requested order.");
 
-        await _brain.SyncLibraryAsync();
+        var currentAudio = await _jellyfin.AudioItemsAsync();
+        await SyncJellyfinLibraryToBrainAsync(currentAudio);
+        var syncPlaylists = await _brain.SyncPlaylistsAsync(_jellyfinServerId, new[]
+        {
+            new
+            {
+                playlistId,
+                name = "E2E Originals",
+                tracks = _tracks.Select(t => new
+                {
+                    serverItemId = t.Item.Id,
+                    artist = t.Artist,
+                    title = t.Title,
+                }).ToList(),
+            },
+        });
+        Assert.That(E2E.ReadBool(syncPlaylists, "ok"), Is.True, syncPlaylists.ToString());
+
         var used = _brain.PrefetchJobCount();
         var cap = used + 2;
         await _brain.UpdateSettingsAsync(settings =>
@@ -220,67 +248,100 @@ public sealed partial class LiveStackScenarios
         E2E.Log($"Smart Shuffle prefetch cap: {cap} total prefetch jobs today "
                 + $"({used} already used, 2 new)");
 
-        var shuffle = await _brain.SmartShuffleAsync(playlistId, insertEvery: 2,
-            prefetchMissing: true);
-        var newPlaylistId = E2E.ReadString(shuffle, "playlistId");
-        var newName = E2E.ReadString(shuffle, "playlistName");
-        var originalCount = E2E.ReadLong(shuffle, "originalCount") ?? 0;
-        var addedCount = E2E.ReadLong(shuffle, "addedCount") ?? 0;
-        var missingCount = E2E.ReadLong(shuffle, "missingCount") ?? 0;
-        var downloadQueued = E2E.ReadLong(shuffle, "downloadQueued") ?? 0;
-        E2E.Log($"Smart Shuffle '{newName}' ({newPlaylistId}): "
-                + $"{originalCount} original, {addedCount} added, "
-                + $"{missingCount} missing, {downloadQueued} downloads queued");
+        var shuffle = await _brain.SmartShuffleAsync(
+            _jellyfinServerId, playlistId, insertEvery: 2, prefetchMissing: true, mode: "create_copy");
+        var snapshotId = E2E.ReadString(shuffle, "snapshotId");
+        var pendingActionId = E2E.ReadString(shuffle, "pendingActionId");
+        var targetName = E2E.ReadString(shuffle, "targetPlaylistName");
+        var existingTracks = (shuffle["existingTracks"] as JsonArray ?? new JsonArray())
+            .OfType<JsonNode>().ToList();
+        var addedTracks = (shuffle["addedTracks"] as JsonArray ?? new JsonArray())
+            .OfType<JsonNode>().ToList();
+        var missingTracks = (shuffle["missingTracks"] as JsonArray ?? new JsonArray())
+            .OfType<JsonNode>().ToList();
+        var resultTracks = (shuffle["resultTracks"] as JsonArray ?? new JsonArray())
+            .OfType<JsonNode>().ToList();
+        var downloadsQueued = E2E.ReadLong(shuffle, "downloadsQueued") ?? 0;
+        E2E.Log($"Smart Shuffle '{targetName}' (snapshot {snapshotId}): "
+                + $"{existingTracks.Count} original, {addedTracks.Count} added, "
+                + $"{missingTracks.Count} missing, {downloadsQueued} downloads queued");
 
         Assert.Multiple(() =>
         {
-            Assert.That(newPlaylistId, Is.Not.Empty.And.Not.EqualTo(playlistId));
-            Assert.That(newName, Does.EndWith("(Smart Shuffle)"));
-            Assert.That(E2E.ReadBool(shuffle, "created"), Is.True);
-            Assert.That(E2E.ReadString(shuffle, "originalPlaylistId"),
-                Is.EqualTo(playlistId));
-            Assert.That(originalCount, Is.EqualTo(3));
-            Assert.That(addedCount, Is.GreaterThan(0),
+            Assert.That(E2E.ReadBool(shuffle, "ok"), Is.True);
+            Assert.That(snapshotId, Is.Not.Empty);
+            Assert.That(pendingActionId, Is.Not.Empty);
+            Assert.That(E2E.ReadString(shuffle, "originalPlaylistId"), Is.EqualTo(playlistId));
+            Assert.That(targetName, Does.EndWith("(Smart Shuffle)"));
+            Assert.That(existingTracks, Has.Count.EqualTo(3));
+            Assert.That(addedTracks.Count, Is.GreaterThan(0),
                 "Smart Shuffle added no recommendation tracks.");
-            Assert.That(missingCount, Is.GreaterThan(0),
+            Assert.That(missingTracks.Count, Is.GreaterThan(0),
                 "Smart Shuffle found no missing discovery tracks to prefetch.");
-            Assert.That(downloadQueued, Is.InRange(1, 2),
+            Assert.That(downloadsQueued, Is.InRange(1, 2),
                 "Smart Shuffle did not respect the small prefetch cap.");
         });
+
+        var plannedServerIds = resultTracks
+            .Select(track => E2E.ReadString(track, "serverItemId"))
+            .Where(id => !string.IsNullOrEmpty(id))
+            .ToList();
+        Assert.That(plannedServerIds.Distinct(StringComparer.Ordinal).Count(),
+            Is.EqualTo(plannedServerIds.Count), "The Smart Shuffle plan contains duplicate tracks.");
+        var sources = resultTracks.Select(track => E2E.ReadString(track, "source")).ToList();
+        Assert.That(sources, Does.Contain("existing"));
+        Assert.That(sources, Does.Contain("recommendation"));
+        var firstWindow = sources.Take(2).ToList();
+        Assert.That(firstWindow, Does.Contain("existing"));
+        E2E.Log("Interleaved order: " + string.Join(", ", sources));
+
+        // Simulate the thin Jellyfin plugin polling pending actions and applying create_playlist.
+        var pendingActions = await _brain.PendingPluginActionsAsync(_jellyfinServerId);
+        var createAction = pendingActions.OfType<JsonNode>().FirstOrDefault(action =>
+            E2E.ReadString(action, "id") == pendingActionId);
+        Assert.That(createAction, Is.Not.Null,
+            $"Pending action {pendingActionId} was not queued for server {_jellyfinServerId}.");
+        Assert.That(E2E.ReadString(createAction, "actionType"), Is.EqualTo("create_playlist"));
+        var payload = createAction?["payload"];
+        var actionName = E2E.ReadString(payload, "name");
+        var actionTrackIds = (payload?["trackIds"] as JsonArray ?? new JsonArray())
+            .OfType<JsonNode>().Select(node => node.ToString()).ToList();
+        Assert.That(actionName, Is.EqualTo(targetName));
+        Assert.That(actionTrackIds, Is.Not.Empty);
+
+        var createdCopy = await _jellyfin.CreatePlaylistAsync(actionName, actionTrackIds);
+        var realNewPlaylistId = E2E.ReadString(createdCopy, "Id");
+        Assert.That(realNewPlaylistId, Is.Not.Empty.And.Not.EqualTo(playlistId));
+        var completedAction = await _brain.CompletePluginActionAsync(
+            _jellyfinServerId, pendingActionId, ok: true, targetPlaylistId: realNewPlaylistId);
+        Assert.That(E2E.ReadBool(completedAction, "ok"), Is.True);
+
+        var afterPending = await _brain.PendingPluginActionsAsync(_jellyfinServerId);
+        Assert.That(afterPending.OfType<JsonNode>().Any(a =>
+                E2E.ReadString(a, "id") == pendingActionId),
+            Is.False, "Completed create_playlist action remained pending.");
 
         var after = await _jellyfin.PlaylistItemIdsAsync(playlistId);
         Assert.That(after, Is.EqualTo(before),
             "Smart Shuffle changed the original Jellyfin playlist.");
 
         var playlists = await _jellyfin.PlaylistsAsync();
-        Assert.That(playlists.Any(item => item.Id == newPlaylistId), Is.True,
+        Assert.That(playlists.Any(item => item.Id == realNewPlaylistId), Is.True,
             "The Smart Shuffle playlist does not exist on the live Jellyfin server.");
-        _smartShufflePlaylistId = newPlaylistId;
-        var shuffledIds = await _jellyfin.PlaylistItemIdsAsync(newPlaylistId);
+        _smartShufflePlaylistId = realNewPlaylistId;
+        var shuffledIds = await _jellyfin.PlaylistItemIdsAsync(realNewPlaylistId);
         _smartShuffleItemIds.Clear();
         _smartShuffleItemIds.AddRange(shuffledIds);
-        var tracks = (shuffle["tracks"] as JsonArray ?? new JsonArray())
-            .OfType<JsonNode>().ToList();
-        Assert.That(shuffledIds, Has.Count.EqualTo(tracks.Count),
-            "The Jellyfin Smart Shuffle playlist size differs from the reported plan.");
-        Assert.That(shuffledIds.Distinct(StringComparer.Ordinal).Count(),
-            Is.EqualTo(shuffledIds.Count), "The Smart Shuffle playlist contains duplicates.");
-        var sources = tracks.Select(track => E2E.ReadString(track, "source")).ToList();
-        Assert.That(sources, Does.Contain("original"));
-        Assert.That(sources, Does.Contain("recommendation"));
-        var firstWindow = sources.Take(2).ToList();
-        Assert.That(firstWindow, Does.Contain("original"));
-        E2E.Log("Interleaved order: " + string.Join(", ", sources));
+        Assert.That(shuffledIds, Has.Count.EqualTo(actionTrackIds.Count),
+            "The Jellyfin Smart Shuffle playlist size differs from the action trackIds.");
 
         var jobIds = (shuffle["downloadJobIds"] as JsonArray ?? new JsonArray())
             .OfType<JsonNode>().Select(value => value.ToString()).ToList();
-        Assert.That(jobIds, Has.Count.EqualTo(downloadQueued));
+        Assert.That(jobIds, Has.Count.EqualTo(downloadsQueued));
         await WaitForBrainJobsAsync(jobIds.ToHashSet(), TimeSpan.FromMinutes(25));
         var jobs = (await _brain.DownloadsAsync())
             .Where(job => jobIds.Contains(job.Id, StringComparer.Ordinal))
             .ToList();
-        var missing = (shuffle["missing"] as JsonArray ?? new JsonArray())
-            .OfType<JsonNode>().ToList();
         var downloadedTitles = new List<string>();
         foreach (var job in jobs)
         {
@@ -292,7 +353,7 @@ public sealed partial class LiveStackScenarios
             _prefetched.Add(track);
             downloadedTitles.Add(track.Title);
         }
-        Assert.That(downloadedTitles, Has.Count.EqualTo(downloadQueued));
+        Assert.That(downloadedTitles, Has.Count.EqualTo(downloadsQueued));
 
         await _jellyfin.TriggerScanAsync();
         var items = await WaitForAudioTracksAsync(
@@ -306,10 +367,39 @@ public sealed partial class LiveStackScenarios
             E2E.Log($"Smart Shuffle prefetch in Jellyfin: {item!.Name} ({item.Id})");
         }
 
-        var synced = await _brain.SyncLibraryAsync();
+        var finalAudio = await _jellyfin.AudioItemsAsync();
+        var synced = await SyncJellyfinLibraryToBrainAsync(finalAudio);
         Assert.That(E2E.ReadLong(synced, "matched"),
             Is.EqualTo(E2E.ReadLong(synced, "total")),
             "The Smart Shuffle prefetched tracks did not match the real model.");
+
+        // Undo the Smart Shuffle copy and execute the resulting delete_playlist pending action.
+        var undo = await _brain.UndoPlaylistActionAsync(snapshotId);
+        Assert.Multiple(() =>
+        {
+            Assert.That(E2E.ReadBool(undo, "ok"), Is.True);
+            Assert.That(E2E.ReadBool(undo, "undone"), Is.True);
+        });
+        var undoPendingId = E2E.ReadString(undo, "pendingActionId");
+        Assert.That(undoPendingId, Is.Not.Empty,
+            "Undo of create_copy did not queue a delete_playlist pending action.");
+
+        var undoPending = await _brain.PendingPluginActionsAsync(_jellyfinServerId);
+        var deleteAction = undoPending.OfType<JsonNode>().FirstOrDefault(action =>
+            E2E.ReadString(action, "id") == undoPendingId);
+        Assert.That(deleteAction, Is.Not.Null,
+            $"Undo delete action {undoPendingId} was not queued.");
+        Assert.That(E2E.ReadString(deleteAction, "actionType"), Is.EqualTo("delete_playlist"));
+        Assert.That(E2E.ReadString(deleteAction?["payload"], "playlistId"),
+            Is.EqualTo(realNewPlaylistId));
+
+        await _jellyfin.DeletePlaylistAsync(realNewPlaylistId);
+        await _brain.CompletePluginActionAsync(_jellyfinServerId, undoPendingId, ok: true);
+        var playlistsAfterUndo = await _jellyfin.PlaylistsAsync();
+        Assert.That(playlistsAfterUndo.Any(item => item.Id == realNewPlaylistId), Is.False,
+            "Smart Shuffle undo did not delete the copied playlist from Jellyfin.");
+        _smartShufflePlaylistId = string.Empty;
+        _smartShuffleItemIds.Clear();
     }
 
     // ---- playback helpers --------------------------------------------

@@ -15,15 +15,6 @@ internal sealed record BrainDownloadJob(
     public bool Terminal => Status is "completed" or "failed";
 }
 
-internal sealed record QueueAction(
-    long Id,
-    string? SessionId,
-    string Action,
-    IReadOnlyList<string> TrackIds,
-    string Status,
-    string Message,
-    DateTimeOffset CreatedAt);
-
 internal sealed record RadioItem(
     long TrackId,
     string Artist,
@@ -56,7 +47,7 @@ internal sealed class MelodyBrainService : IDisposable
 
     public async Task<JsonNode> HealthAsync(CancellationToken ct = default)
     {
-        var response = await _api.GetAsync("/health", ct);
+        var response = await _api.GetAsync("/api/v1/health", ct);
         if (!response.Ok || response.Json is null)
             throw new InvalidDataException($"MelodyBrain health failed: {response}");
         return response.Json;
@@ -95,36 +86,80 @@ internal sealed class MelodyBrainService : IDisposable
         return await SaveSettingsAsync(settings, ct);
     }
 
-    public async Task<JsonNode> ImportConnectionAsync(CancellationToken ct = default)
+    public async Task<JsonNode> TestDownloaderAsync(
+        string provider, string url, CancellationToken ct = default)
     {
-        var response = await _api.PostAsync(
-            "/api/settings/melodybridge/import-connection", ct: ct);
-        if (!response.Ok || response.Json is null)
-            throw new InvalidDataException($"MelodyBrain connection import failed: {response}");
-        return response.Json;
-    }
-
-    public async Task<JsonNode> TestMusicConnectionAsync(
-        string provider, string url, string apiKey, string userId,
-        CancellationToken ct = default)
-    {
-        var response = await _api.PostAsync("/api/settings/test/music", new
+        var response = await _api.PostAsync("/api/settings/test/downloader", new
         {
             provider,
             url,
-            apiKey,
-            userId,
         }, ct);
         if (!response.Ok || response.Json is null)
-            throw new InvalidDataException($"MelodyBrain music test failed: {response}");
+            throw new InvalidDataException($"MelodyBrain downloader test failed: {response}");
         return response.Json;
     }
 
-    public async Task<JsonNode> SyncLibraryAsync(CancellationToken ct = default)
+    public async Task<JsonNode> RegisterServerAsync(
+        string serverId,
+        string serverType,
+        string serverName,
+        string pluginVersion,
+        IReadOnlyList<string> capabilities,
+        CancellationToken ct = default)
     {
-        var response = await _api.PostAsync("/api/library/sync", ct: ct);
+        var response = await _api.PostAsync("/api/v1/servers/register", new
+        {
+            serverId,
+            serverType,
+            serverName,
+            pluginVersion,
+            capabilities,
+        }, ct);
+        if (!response.Ok || response.Json is null)
+            throw new InvalidDataException($"MelodyBrain server register failed: {response}");
+        return response.Json;
+    }
+
+    public async Task<JsonNode> SyncLibraryAsync(
+        string serverId,
+        IEnumerable<object> items,
+        bool replaceAll = true,
+        CancellationToken ct = default)
+    {
+        var response = await _api.PostAsync("/api/v1/library/sync", new
+        {
+            serverId,
+            replaceAll,
+            items,
+        }, ct);
         if (!response.Ok || response.Json is null)
             throw new InvalidDataException($"MelodyBrain library sync failed: {response}");
+        return response.Json;
+    }
+
+    public async Task<JsonNode> SyncPlaylistsAsync(
+        string serverId,
+        IEnumerable<object> playlists,
+        bool replaceAll = true,
+        CancellationToken ct = default)
+    {
+        var response = await _api.PostAsync("/api/v1/playlists/sync", new
+        {
+            serverId,
+            replaceAll,
+            playlists,
+        }, ct);
+        if (!response.Ok || response.Json is null)
+            throw new InvalidDataException($"MelodyBrain playlists sync failed: {response}");
+        return response.Json;
+    }
+
+    public async Task<JsonNode> RecordEventAsync(
+        object payload, CancellationToken ct = default)
+    {
+        var response = await _api.PostAsync("/api/v1/events", payload, ct);
+        if (!response.Ok || response.Json is null)
+            throw new InvalidDataException($"MelodyBrain event failed: {response}");
         return response.Json;
     }
 
@@ -133,6 +168,31 @@ internal sealed class MelodyBrainService : IDisposable
         var response = await _api.GetAsync("/api/library/status", ct);
         if (!response.Ok || response.Json is null)
             throw new InvalidDataException($"MelodyBrain library status failed: {response}");
+        return response.Json;
+    }
+
+    public async Task<JsonNode> RecommendSimilarAsync(
+        string serverId,
+        string userId,
+        long seedTrackId,
+        bool libraryOnly = false,
+        bool includeMissing = true,
+        int limit = 25,
+        int prefetchMissingCount = 0,
+        CancellationToken ct = default)
+    {
+        var response = await _api.PostAsync("/api/v1/recommend/similar", new
+        {
+            serverId,
+            userId,
+            seedTrackId,
+            libraryOnly,
+            includeMissing,
+            limit,
+            prefetchMissingCount,
+        }, ct);
+        if (!response.Ok || response.Json is null)
+            throw new InvalidDataException($"MelodyBrain recommend/similar failed: {response}");
         return response.Json;
     }
 
@@ -204,26 +264,9 @@ internal sealed class MelodyBrainService : IDisposable
             NullIfEmpty(E2E.ReadString(node, "error")))).ToList();
     }
 
-    public async Task<IReadOnlyList<QueueAction>> QueueActionsAsync(
-        int limit = 50, CancellationToken ct = default)
-    {
-        var response = await _api.GetAsync($"/api/queue/actions?limit={limit}", ct);
-        if (!response.Ok || response.Json is not JsonArray actions)
-            throw new InvalidDataException($"MelodyBrain queue actions failed: {response}");
-        return actions.OfType<JsonNode>().Select(node => new QueueAction(
-            E2E.ReadLong(node, "id") ?? 0,
-            NullIfEmpty(E2E.ReadString(node, "sessionId")),
-            E2E.ReadString(node, "action"),
-            E2E.ReadString(node, "trackIds")
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-            E2E.ReadString(node, "status"),
-            E2E.ReadString(node, "message"),
-            ReadDate(node?["createdAt"]))).ToList();
-    }
-
     public async Task<JsonArray> EventsAsync(int limit = 200, CancellationToken ct = default)
     {
-        var response = await _api.GetAsync($"/api/taste/events?limit={limit}", ct);
+        var response = await _api.GetAsync($"/api/v1/taste/events?limit={limit}", ct);
         if (!response.Ok || response.Json is not JsonArray events)
             throw new InvalidDataException($"MelodyBrain listening events failed: {response}");
         return events;
@@ -231,19 +274,25 @@ internal sealed class MelodyBrainService : IDisposable
 
     public async Task<JsonNode> PlaylistsAsync(CancellationToken ct = default)
     {
-        var response = await _api.GetAsync("/api/playlists", ct);
+        var response = await _api.GetAsync("/api/v1/playlists", ct);
         if (!response.Ok || response.Json is null)
             throw new InvalidDataException($"MelodyBrain playlists failed: {response}");
         return response.Json;
     }
 
     public async Task<JsonNode> SmartShuffleAsync(
-        string playlistId, int insertEvery, bool prefetchMissing,
+        string serverId,
+        string playlistId,
+        int insertEvery,
+        bool prefetchMissing,
+        string mode = "create_copy",
         CancellationToken ct = default)
     {
-        var response = await _api.PostAsync("/api/playlists/smart-shuffle", new
+        var response = await _api.PostAsync("/api/v1/playlists/smart-shuffle", new
         {
+            serverId,
             playlistId,
+            mode,
             insertEvery,
             prefetchMissing,
             previewOnly = false,
@@ -253,16 +302,59 @@ internal sealed class MelodyBrainService : IDisposable
         return response.Json;
     }
 
-    public List<Dictionary<string, object?>> LibraryTracks()
+    public async Task<JsonArray> PendingPluginActionsAsync(
+        string serverId, CancellationToken ct = default)
+    {
+        var response = await _api.GetAsync(
+            $"/api/v1/plugins/{Uri.EscapeDataString(serverId)}/pending-actions", ct);
+        if (!response.Ok || response.Json is not JsonArray actions)
+            throw new InvalidDataException($"MelodyBrain pending actions failed: {response}");
+        return actions;
+    }
+
+    public async Task<JsonNode> CompletePluginActionAsync(
+        string serverId,
+        string actionId,
+        bool ok = true,
+        string? targetPlaylistId = null,
+        string? error = null,
+        CancellationToken ct = default)
+    {
+        var response = await _api.PostAsync(
+            $"/api/v1/plugins/{Uri.EscapeDataString(serverId)}/actions/{Uri.EscapeDataString(actionId)}/complete",
+            new
+            {
+                ok,
+                targetPlaylistId,
+                error,
+            }, ct);
+        if (!response.Ok || response.Json is null)
+            throw new InvalidDataException($"MelodyBrain action complete failed: {response}");
+        return response.Json;
+    }
+
+    public async Task<JsonNode> UndoPlaylistActionAsync(
+        string snapshotId, CancellationToken ct = default)
+    {
+        var response = await _api.PostAsync(
+            $"/api/v1/playlists/actions/{Uri.EscapeDataString(snapshotId)}/undo", ct: ct);
+        if (!response.Ok || response.Json is null)
+            throw new InvalidDataException($"MelodyBrain undo failed: {response}");
+        return response.Json;
+    }
+
+    public List<Dictionary<string, object?>> ServerLibraryMapRows(string serverId)
     {
         using var db = new Sqlite(DatabasePath, writable: false);
         return db.Query(
             """
-            SELECT provider, server_track_id, track_id, recording_mbid, isrc,
-                   artist, title, album, path
-            FROM library_tracks
+            SELECT server_id, server_item_id, track_id, recording_mbid, isrc,
+                   artist, title, album, year
+            FROM server_library_map
+            WHERE server_id = $serverId
             ORDER BY title, artist
-            """);
+            """,
+            ("$serverId", serverId));
     }
 
     public int PrefetchJobCount()
@@ -291,9 +383,6 @@ internal sealed class MelodyBrainService : IDisposable
             System.Globalization.CultureInfo.InvariantCulture, out var value)
             ? value
             : 0;
-
-    private static DateTimeOffset ReadDate(JsonNode? node) =>
-        DateTimeOffset.TryParse(node?.ToString(), out var value) ? value : default;
 
     private static string? NullIfEmpty(string value) =>
         string.IsNullOrWhiteSpace(value) ? null : value;
