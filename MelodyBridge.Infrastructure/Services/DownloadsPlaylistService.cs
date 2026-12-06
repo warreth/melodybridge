@@ -76,6 +76,7 @@ public sealed class DownloadsPlaylistService
                 DownloadsRetentionDays = SystemPlaylists.DownloadsRetentionDays,
                 DownloadsMaxSizeBytes = (long)(SystemPlaylists.DownloadsMaxGigabytes * 1024 * 1024 * 1024),
                 DownloadsManagedConnectionId = await ResolveManagedConnectionIdAsync(ct),
+                ArchiveEnabled = false,
                 TwoWaySyncEnabled = false,
                 LastSyncStatus = SyncStatus.Completed,
             };
@@ -88,6 +89,11 @@ public sealed class DownloadsPlaylistService
         else
         {
             var changed = false;
+            var globalArchivePath = await _settings.GetAsync("archive_path", "", ct);
+            await ArchiveWarningPolicy.ClearDisabledArchiveWarningsAsync(
+                db, globalArchivePath, SystemPlaylists.DownloadsId, ct);
+            if (db.ChangeTracker.HasChanges())
+                changed = true;
             if (!playlist.IsSystemDownloads)
             {
                 playlist.IsSystemDownloads = true;

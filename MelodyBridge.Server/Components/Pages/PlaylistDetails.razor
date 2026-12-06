@@ -448,6 +448,7 @@ else
                         Busy="@busy"
                         OnVisibleTracksChanged="OnVisibleTracksChanged"
                         QueueLabel="@TrackQueueLabel"
+                        WarningResolver="@EffectiveTrackWarning"
                         OnRetry="RetryTrack"
                         OnChooseSource="OpenSourcePicker"
                         OnResolveReview="ResolveDedupReview"
@@ -480,11 +481,11 @@ else
                             <p>@ArchiveDialogDetail(archive)</p>
                         </div>
                     </div>
-                    @if (!string.IsNullOrWhiteSpace(archive.Warning))
+                    @if (EffectiveTrackWarning(archive) is { Length: > 0 } archiveWarning)
                     {
                         <div class="hint-box archive-warning">
                             <Icon Name="alert" Size="14" Class="inline-icon" />
-                            @archive.Warning
+                            @archiveWarning
                         </div>
                     }
                     @if (!HasDefaultArchiveTarget)
@@ -648,6 +649,7 @@ else
     private string resolvedDefaultArchivePath = "";
     /// <summary>Global archive format default, shown in the format select.</summary>
     private string resolvedDefaultArchiveFormat = "auto";
+    private List<ArchiveProfileEntity> allArchiveProfilesCache = new();
     private Timer? refreshTimer;
     private Application.Services.DownloadRun? observedRun;
     /// <summary>The store's write stamp the last reload observed.</summary>
@@ -786,6 +788,7 @@ else
                     : string.Empty;
             editQuality = PlaylistStore.IsValidFormat(playlist.PreferredFormat) ? playlist.PreferredFormat : "auto";
             var allArchiveProfiles = await ArchiveProfiles.GetAllIncludingManagedAsync();
+            allArchiveProfilesCache = allArchiveProfiles.ToList();
             archiveProfiles = allArchiveProfiles
                 .Where(profile => profile.Enabled && profile.ManagedBy == null)
                 .ToList();
@@ -806,7 +809,7 @@ else
             selectedArchiveProfileIds.Clear();
             if (storedSelection is null)
             {
-                if (playlist.ArchiveEnabled)
+                if (playlist.ArchiveEnabled && !playlist.IsSystemDownloads)
                 {
                     foreach (var id in visibleArchiveIds)
                         selectedArchiveProfileIds.Add(id);
@@ -1119,12 +1122,20 @@ else
             // The header, the meta line and the page title read playlist.Name;
             // a rename must show up without a reload.
             if (playlist is not null) playlist.Name = editName;
-            if (playlist is not null && archiveChanged
-                && !selectedArchiveProfileIds.Contains(PlaylistArchiveSelection.LegacyId))
+            if (playlist is not null && archiveChanged)
             {
-                // The save cleared the legacy columns in the database.
-                playlist.ArchiveDirectory = null;
-                playlist.ArchiveFormat = null;
+                var updatedIds = selectedArchiveProfileIds.ToList();
+                playlist.ArchiveProfileIds = PlaylistArchiveSelection.Serialize(updatedIds);
+                playlist.ArchiveEnabled = updatedIds.Count > 0;
+                if (!updatedIds.Contains(PlaylistArchiveSelection.LegacyId))
+                {
+                    // The save cleared the legacy columns in the database.
+                    playlist.ArchiveDirectory = null;
+                    playlist.ArchiveFormat = null;
+                }
+                foreach (var row in playlist.Tracks)
+                    row.Warning = EffectiveTrackWarning(row);
+                filteredCache = null;
             }
             persisted = (editName, editTargetDirectory, editQuality, ArchiveSelectionKey(), editSchedule, editSyncMode, editAutoDownload, editStrictQuality, editAllowContainerChange);
             saveState = SaveState.Saved;
@@ -1907,6 +1918,10 @@ else
                && !string.IsNullOrWhiteSpace(resolvedDefaultArchivePath));
 
     /// <summary>True when at least one selected archive destination exists.</summary>
+    private string? EffectiveTrackWarning(TrackEntity track)
+        => ArchiveWarningPolicy.StripDisabledArchiveWarnings(
+            track.Warning, playlist, resolvedDefaultArchivePath, allArchiveProfilesCache);
+
     private bool HasArchiveTarget
         => HasDefaultArchiveTarget
            || archiveProfiles.Any(profile =>

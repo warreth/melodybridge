@@ -249,6 +249,11 @@ public sealed class AttentionService
     public async Task<AttentionSnapshot> GetAsync(CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var globalArchivePath = await db.DownloaderSettings.AsNoTracking()
+            .Where(s => s.Key == "archive_path")
+            .Select(s => s.Value)
+            .FirstOrDefaultAsync(ct) ?? string.Empty;
+        var archiveProfiles = await db.ArchiveProfiles.AsNoTracking().ToListAsync(ct);
         var rows = await db.Tracks.AsNoTracking()
             .Where(track => track.PlaylistEntityId != null
                 && (track.DownloadStatus == "failed"
@@ -284,25 +289,39 @@ public sealed class AttentionService
                     track.SourcePluginId,
                     PlaylistId = playlist.Id,
                     PlaylistName = playlist.Name,
+                    playlist.IsSystemDownloads,
+                    playlist.DownloadsManagedConnectionId,
+                    playlist.ArchiveEnabled,
+                    playlist.ArchiveDirectory,
+                    playlist.ArchiveProfileIds,
                 })
             .ToListAsync(ct);
 
         var tracks = new List<AttentionTrack>();
         foreach (var row in rows)
         {
+            var warning = ArchiveWarningPolicy.StripDisabledArchiveWarnings(
+                row.Warning,
+                row.IsSystemDownloads,
+                row.DownloadsManagedConnectionId,
+                row.ArchiveEnabled,
+                row.ArchiveDirectory,
+                row.ArchiveProfileIds,
+                globalArchivePath,
+                archiveProfiles);
             var kind = AttentionClassifier.Classify(
-                row.DownloadStatus, row.DownloadError, row.ReviewKind, row.Warning);
+                row.DownloadStatus, row.DownloadError, row.ReviewKind, warning);
             if (kind is null) continue;
 
             var detail = kind switch
             {
-                AttentionKinds.Dedup => row.Warning ?? "The existing copy has another quality.",
+                AttentionKinds.Dedup => warning ?? "The existing copy has another quality.",
                 var k when k.StartsWith("review-", StringComparison.Ordinal) =>
                     row.ReviewKind is { Length: > 0 } review
-                        ? $"Review: {review}" + (row.Warning is { Length: > 0 } ? $" · {row.Warning}" : "")
+                        ? $"Review: {review}" + (warning is { Length: > 0 } ? $" · {warning}" : "")
                         : "The quality check wants a decision.",
                 AttentionKinds.Archive or AttentionKinds.FileMissing or AttentionKinds.Unverified =>
-                    row.Warning ?? "The archive or file state needs a repair.",
+                    warning ?? "The archive or file state needs a repair.",
                 _ => row.DownloadError ?? "The download failed.",
             };
 
@@ -310,13 +329,13 @@ public sealed class AttentionService
                 row.Id,
                 row.PlaylistId,
                 row.PlaylistName,
-                row.Title,
+                row.Title ?? string.Empty,
                 row.Artist,
                 row.Album,
                 row.DownloadStatus ?? "",
                 kind,
                 detail,
-                row.Warning,
+                warning,
                 row.CurrentPath,
                 row.ArchivePath,
                 row.SourcePluginId));

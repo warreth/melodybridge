@@ -316,6 +316,8 @@
     /// button when set, so a failure with a fix behind it is reachable.
     /// </summary>
     [Parameter] public EventCallback<TrackEntity> OnWarning { get; set; }
+    /// <summary>Optional warning resolver (used to hide warnings for disabled archive destinations).</summary>
+    [Parameter] public Func<TrackEntity, string?>? WarningResolver { get; set; }
     /// <summary>Raised whenever the sort changes, so the page can keep the state.</summary>
     [Parameter] public EventCallback OnSortChanged { get; set; }
 
@@ -525,19 +527,25 @@
     /// a fact, not an open issue. Archive failures appended to the same
     /// warning stay orange.
     /// </summary>
-    private static bool AcceptedLinkDifference(TrackEntity track)
-        => track.DownloadStatus == "downloaded"
-           && track.Warning?.StartsWith("hardlinked from", StringComparison.Ordinal) == true
-           && !track.Warning.Contains("archive copy failed", StringComparison.Ordinal)
-           && !track.Warning.Contains("archive copy unverified", StringComparison.Ordinal)
-           && !track.Warning.Contains("another track already owns", StringComparison.Ordinal);
+    private bool AcceptedLinkDifference(TrackEntity track)
+    {
+        var warning = EffectiveWarning(track);
+        return track.DownloadStatus == "downloaded"
+               && warning?.StartsWith("hardlinked from", StringComparison.Ordinal) == true
+               && !warning.Contains("archive copy failed", StringComparison.Ordinal)
+               && !warning.Contains("archive copy unverified", StringComparison.Ordinal)
+               && !warning.Contains("another track already owns", StringComparison.Ordinal);
+    }
+
+    private string? EffectiveWarning(TrackEntity track)
+        => WarningResolver is null ? track.Warning : WarningResolver(track);
 
     /// <summary>
     /// The tooltip of the "!" pill: the open review reason first, an
     /// informational warning after it.
     /// </summary>
-    private static string? WarnTitle(TrackEntity track)
-        => (track.ReviewText, track.Warning) switch
+    private string? WarnTitle(TrackEntity track)
+        => (track.ReviewText, EffectiveWarning(track)) switch
         {
             ({ Length: > 0 } review, { Length: > 0 } warning) => $"{review} · {warning}",
             ({ Length: > 0 } review, _) => review,

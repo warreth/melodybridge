@@ -580,7 +580,7 @@ internal sealed class PlaylistQueries
                 entity.ArchiveDirectory = null;
                 entity.ArchiveFormat = null;
             }
-            entity.ArchiveEnabled = true;
+            entity.ArchiveEnabled = archiveProfileIds.Count > 0;
         }
         // Auto-download toggle: null leaves the stored value, so callers
         // that only touch the schedule never reset it.
@@ -591,6 +591,13 @@ internal sealed class PlaylistQueries
             entity.StrictQuality = strict;
         if (allowContainerChange is { } change)
             entity.AllowContainerChange = change;
+        if (archiveEnabled is not null || archiveProfileIds is not null
+            || archiveDirectory is not null || archiveFormat is not null)
+        {
+            var globalArchivePath = await _settings.GetAsync("archive_path", "", ct);
+            await ArchiveWarningPolicy.ClearDisabledArchiveWarningsAsync(
+                db, globalArchivePath, playlistId, ct);
+        }
         await db.SaveChangesAsync(ct);
         _changes.Bump();
     }

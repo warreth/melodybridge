@@ -431,6 +431,50 @@ public class ArchiveCopyUiTests
     }
 
     [Test]
+    public void DisabledArchive_AndDownloads_RenderZeroArchiveWarnPills()
+    {
+        SeedDefaultArchive();
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Find("pl-1")!.ArchiveEnabled = false;
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.DownloadsId,
+                Name = SystemPlaylists.DownloadsName,
+                SourceUrl = SystemPlaylists.DownloadsSourceUrl,
+                IsSystemDownloads = true,
+                TargetDirectory = "/tmp",
+                ArchiveEnabled = false,
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "dl-1",
+                        Title = "Temp track",
+                        Artist = "Artist",
+                        Position = 0,
+                        DownloadStatus = "downloaded",
+                        CurrentPath = "/tmp/temp.mp3",
+                        Warning = "archive copy failed: ffmpeg not found on this host",
+                    }
+                }
+            });
+            db.SaveChanges();
+        }
+
+        var disabledCut = RenderPage();
+        Assert.That(disabledCut.FindAll("span.pill.warn"), Is.Empty,
+            "a disabled playlist archive suppresses the '!' warn pill");
+
+        var downloadsCut = _ctx.Render<PlaylistDetails>(
+            p => p.Add(x => x.PlaylistId, SystemPlaylists.DownloadsId));
+        downloadsCut.WaitForAssertion(() =>
+            Assert.That(downloadsCut.Markup, Does.Contain("Temp track")), TimeSpan.FromSeconds(3));
+        Assert.That(downloadsCut.FindAll("span.pill.warn"), Is.Empty,
+            "Downloads without archive destinations renders zero archive '!' pills");
+    }
+
+    [Test]
     public void ArchiveDialog_Create_WritesTheCopyAndCloses()
     {
         var root = Path.Combine(Path.GetTempPath(), $"mb-arc-dialog-{Guid.NewGuid():N}");

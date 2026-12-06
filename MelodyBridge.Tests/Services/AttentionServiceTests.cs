@@ -178,4 +178,93 @@ public class AttentionServiceTests
             Assert.That(snapshot.ArchiveCount, Is.EqualTo(2));
         });
     }
+
+    [Test]
+    public async Task Snapshot_IgnoresArchiveWarnings_WhenArchiveIsDisabledOrDownloadsDefault()
+    {
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.DownloaderSettings.Add(new DownloaderSettingEntity
+            {
+                Key = "archive_path",
+                Value = Path.Combine(_root, "archive"),
+            });
+            db.ArchiveProfiles.AddRange(
+                new ArchiveProfileEntity
+                {
+                    Id = "prof-off",
+                    Name = "Disabled FLAC",
+                    RootPath = Path.Combine(_root, "prof-off"),
+                    Enabled = false,
+                },
+                new ArchiveProfileEntity
+                {
+                    Id = "prof-opus",
+                    Name = "Opus",
+                    RootPath = Path.Combine(_root, "prof-opus"),
+                    Enabled = true,
+                },
+                new ArchiveProfileEntity
+                {
+                    Id = "prof-mp3",
+                    Name = "MP3",
+                    RootPath = Path.Combine(_root, "prof-mp3"),
+                    Enabled = true,
+                });
+            db.Playlists.AddRange(
+                new PlaylistEntity
+                {
+                    Id = SystemPlaylists.DownloadsId,
+                    Name = SystemPlaylists.DownloadsName,
+                    SourceUrl = SystemPlaylists.DownloadsSourceUrl,
+                    IsSystemDownloads = true,
+                    ArchiveEnabled = true,
+                    ArchiveProfileIds = null,
+                },
+                new PlaylistEntity
+                {
+                    Id = "p-off",
+                    Name = "Archive Off",
+                    SourceUrl = "s:off",
+                    ArchiveEnabled = false,
+                },
+                new PlaylistEntity
+                {
+                    Id = "p-empty-sel",
+                    Name = "Empty Selection",
+                    SourceUrl = "s:empty",
+                    ArchiveEnabled = true,
+                    ArchiveProfileIds = "[]",
+                });
+            db.Tracks.AddRange(
+                Track("downloads-default-warn", 101, SystemPlaylists.DownloadsId, "downloaded",
+                    warning: "archive copy failed: ffmpeg not found on this host"),
+                Track("downloads-nonmanaged-profile", 102, SystemPlaylists.DownloadsId, "downloaded",
+                    warning: "archive copy failed (Opus): no copy"),
+                Track("off-default-warn", 103, "p-off", "downloaded",
+                    warning: "archive copy failed: disk full"),
+                Track("off-profile-warn", 104, "p-off", "downloaded",
+                    warning: "archive copy unverified (Disabled FLAC): ffprobe missing"),
+                Track("empty-sel-warn", 105, "p-empty-sel", "downloaded",
+                    warning: "archive copy failed (Opus): disk full"),
+                Track("mixed-warn", 106, "p-off", "downloaded",
+                    warning: "archive copy failed: disk full; file missing on disk, will re-download"));
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await _service.GetAsync();
+        var items = snapshot.Groups.SelectMany(g => g.Tracks).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(items.Any(t => t.PlaylistId == SystemPlaylists.DownloadsId), Is.False,
+                "Downloads without explicit archive selection produces zero archive warnings");
+            Assert.That(items.Any(t => t.TrackId == 103 || t.TrackId == 104 || t.TrackId == 105), Is.False,
+                "playlists with archive disabled produce zero archive attention items");
+            var mixed = items.SingleOrDefault(t => t.TrackId == 106);
+            Assert.That(mixed, Is.Not.Null, "non-archive warnings on the same track stay visible");
+            Assert.That(mixed!.Kind, Is.EqualTo(AttentionKinds.FileMissing));
+            Assert.That(mixed.Warning, Is.EqualTo("file missing on disk, will re-download"));
+        });
+    }
 }

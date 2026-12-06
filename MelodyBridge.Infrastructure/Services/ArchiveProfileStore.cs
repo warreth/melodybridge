@@ -153,6 +153,8 @@ public sealed class ArchiveProfileStore
             && format == "auto"
             && profile.HardLink;
         row.Enabled = profile.Enabled;
+        if (!row.Enabled)
+            await ArchiveWarningPolicy.ClearDisabledProfileWarningsAsync(db, row.Name, ct);
         await RegisterScanLocationAsync(db, row.Id, previousRoot, root, ct);
         await db.SaveChangesAsync(ct);
         return row;
@@ -426,6 +428,8 @@ public sealed class ArchiveProfileStore
         var profile = await db.ArchiveProfiles.FirstOrDefaultAsync(p => p.Id == id, ct);
         if (profile is null) return;
         profile.Enabled = enabled;
+        if (!enabled)
+            await ArchiveWarningPolicy.ClearDisabledProfileWarningsAsync(db, profile.Name, ct);
         await db.SaveChangesAsync(ct);
     }
 }

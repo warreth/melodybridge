@@ -271,6 +271,8 @@ public class AttentionPageTests
     {
         using (var db = _ctx.Services.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>().CreateDbContext())
         {
+            db.DownloaderSettings.Add(new DownloaderSettingEntity
+                { Key = "archive_path", Value = "/archive" });
             db.Tracks.AddRange(
                 new TrackEntity
                 {
