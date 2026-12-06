@@ -1,5 +1,6 @@
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Audio;
+using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Services;
 using MelodyBridge.Infrastructure.Tagging;
 using Microsoft.Extensions.DependencyInjection;
@@ -86,6 +87,7 @@ public sealed class ManualDownloadService
 
         var melodyId = NewMelodyId();
         var trackQuery = new TrackQuery(artist, title, quality);
+        var fallback = await ResolveFallbackAsync(playlistId, ct);
         var journal = new DownloadJournal();
         ReportProgress(melodyId, title, "downloading", null, null);
 
@@ -94,7 +96,7 @@ public sealed class ManualDownloadService
         {
             path = await _downloads.DownloadTrackAsync(
                 trackQuery, directory.Path!, melodyId,
-                fallback: null, avoidPluginId: null, ct: ct, journal: journal);
+                fallback: fallback, avoidPluginId: null, ct: ct, journal: journal);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -400,6 +402,41 @@ public sealed class ManualDownloadService
             : null;
         return new ManualDownloadResult(
             true, path, pluginName, null, warning, LibraryIdMissing: libraryIdMissing);
+    }
+
+    private async Task<DownloadFallback?> ResolveFallbackAsync(
+        string? playlistId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(playlistId))
+            return null;
+
+        if (_scopes is not null)
+        {
+            try
+            {
+                using var scope = _scopes.CreateScope();
+                var store = scope.ServiceProvider.GetService<PlaylistStore>();
+                if (store is not null)
+                {
+                    var playlist = await store.GetForDisplayAsync(playlistId, ct);
+                    if (playlist is not null)
+                    {
+                        return playlist.StrictQuality
+                            ? null
+                            : new DownloadFallback(playlist.AllowContainerChange);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex,
+                    "Could not resolve fallback policy for playlist {PlaylistId}", playlistId);
+            }
+        }
+
+        return string.Equals(playlistId, SystemPlaylists.DownloadsId, StringComparison.Ordinal)
+            ? new DownloadFallback(AllowContainerChange: true)
+            : null;
     }
 
     /// <summary>

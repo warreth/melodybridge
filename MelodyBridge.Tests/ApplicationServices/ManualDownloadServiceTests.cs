@@ -1,8 +1,12 @@
 using MelodyBridge.Application.Services;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Audio;
+using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Services;
 using MelodyBridge.Infrastructure.Tagging;
+using MelodyBridge.Tests.Integration;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelodyBridge.Tests.ApplicationServices;
@@ -527,5 +531,126 @@ public class ManualDownloadServiceTests
             Assert.That(File.Exists(result.FilePath!), Is.True);
             Assert.That(TaglibHelper.ReadMelodyId(result.FilePath!), Does.StartWith("manual-"));
         });
+    }
+
+    private sealed class CapturingDownloadManager : IDownloadManager
+    {
+        public DownloadFallback? LastFallback { get; private set; }
+        public TrackQuery? LastQuery { get; private set; }
+
+        public Task<IReadOnlyList<DownloadCandidate>> SearchCandidatesAsync(
+            TrackQuery query, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<DownloadCandidate>>(Array.Empty<DownloadCandidate>());
+
+        public Task<IReadOnlyList<DownloadCandidate>> SearchCandidatesAsync(
+            TrackQuery query, Action<DownloadCandidate>? onCandidate, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<DownloadCandidate>>(Array.Empty<DownloadCandidate>());
+
+        public Task<SourceSearchOutcome> SearchCandidatesDetailedAsync(
+            TrackQuery query, Action<DownloadCandidate>? onCandidate, CancellationToken ct = default)
+            => Task.FromResult(new SourceSearchOutcome(
+                Array.Empty<DownloadCandidate>(), Array.Empty<SourceSearchProblem>()));
+
+        public Task<CandidateAudioQuality?> ProbeQualityAsync(
+            string pluginId, string sourceUrl, CancellationToken ct = default)
+            => Task.FromResult<CandidateAudioQuality?>(null);
+
+        public Task<string?> DownloadTrackAsync(
+            TrackQuery query, string outputDirectory, string melodyId,
+            DownloadFallback? fallback = null, string? avoidPluginId = null,
+            CancellationToken ct = default, DownloadJournal? journal = null)
+        {
+            LastQuery = query;
+            LastFallback = fallback;
+            var path = Path.Combine(outputDirectory, $"{melodyId}.mp3");
+            File.WriteAllBytes(path, TestAudio.MinimalMp3());
+            return Task.FromResult<string?>(path);
+        }
+
+        public Task<string?> DownloadAsync(
+            string sourceUrl, string outputDirectory, string melodyId, CancellationToken ct = default)
+            => Task.FromResult<string?>(null);
+
+        public Task<string?> DownloadCandidateAsync(
+            DownloadCandidate candidate, TrackQuery query, string outputDirectory,
+            string melodyId, CancellationToken ct = default)
+            => Task.FromResult<string?>(null);
+
+        public IReadOnlyList<DownloadProgress> SnapshotProgress() => Array.Empty<DownloadProgress>();
+        public string? LastPluginId(string melodyId) => "stub";
+        public string? LastAttemptedPluginId(string melodyId) => "stub";
+        public string? LastFailure(string melodyId) => null;
+        public void ReportProgress(DownloadProgress progress) { }
+    }
+
+    [Test]
+    public async Task DownloadQuery_DerivesFallbackPolicyFromTargetPlaylist()
+    {
+        var dbPath = Path.Combine(_dir, "state", "manual-fallback.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(dbPath)!);
+        var factory = new TestSqliteFactory(dbPath);
+        await using (var db = factory.CreateDbContext())
+        {
+            await db.Database.EnsureCreatedAsync();
+            db.Playlists.AddRange(
+                new PlaylistEntity
+                {
+                    Id = SystemPlaylists.DownloadsId,
+                    Name = "Downloads",
+                    SourceUrl = "system:downloads",
+                    IsSystemDownloads = true,
+                    PreferredFormat = SystemPlaylists.DownloadsQuality,
+                    StrictQuality = false,
+                    AllowContainerChange = true,
+                },
+                new PlaylistEntity
+                {
+                    Id = "pl-loose-same-container",
+                    Name = "Same Container",
+                    SourceUrl = "test:1",
+                    StrictQuality = false,
+                    AllowContainerChange = false,
+                },
+                new PlaylistEntity
+                {
+                    Id = "pl-strict",
+                    Name = "Strict",
+                    SourceUrl = "test:2",
+                    StrictQuality = true,
+                    AllowContainerChange = true,
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var sc = new ServiceCollection();
+        sc.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(factory);
+        sc.AddSingleton(new PlaylistStore(
+            factory, Array.Empty<ISourceProvider>(), new CapturingDownloadManager(),
+            NullLogger<PlaylistStore>.Instance));
+        using var provider = sc.BuildServiceProvider();
+
+        var capturing = new CapturingDownloadManager();
+        var plugin = new StubPlugin();
+        var service = new ManualDownloadService(
+            capturing,
+            new ListDownloaderRegistry(plugin),
+            new StubMetadataResolver(null),
+            NullLogger<ManualDownloadService>.Instance,
+            scopes: provider.GetRequiredService<IServiceScopeFactory>());
+
+        var r1 = await service.DownloadQueryAsync(
+            "Artist - Track One", _dir, DownloadQuality.Any, SystemPlaylists.DownloadsId);
+        Assert.That(r1.Success, Is.True, r1.Error);
+        Assert.That(capturing.LastFallback, Is.EqualTo(new DownloadFallback(AllowContainerChange: true)));
+
+        var r2 = await service.DownloadQueryAsync(
+            "Artist - Track Two", _dir, DownloadQuality.Any, "pl-loose-same-container");
+        Assert.That(r2.Success, Is.True, r2.Error);
+        Assert.That(capturing.LastFallback, Is.EqualTo(new DownloadFallback(AllowContainerChange: false)));
+
+        var r3 = await service.DownloadQueryAsync(
+            "Artist - Track Three", _dir, DownloadQuality.Any, "pl-strict");
+        Assert.That(r3.Success, Is.True, r3.Error);
+        Assert.That(capturing.LastFallback, Is.Null);
     }
 }
