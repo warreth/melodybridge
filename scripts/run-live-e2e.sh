@@ -326,8 +326,13 @@ fi
 # ---- Fresh per-run state -------------------------------------------
 say "Preparing the fresh run folder"
 rm -rf "$RUN"
-mkdir -p "$RUN"/{jellyfin,melodybridge,melodybrain/models,logs,music/Jellyfin}
-MANAGED="$RUN/music/Jellyfin"
+mkdir -p "$RUN"/{jellyfin,melodybridge,melodybrain/models,logs,music}
+MANAGED="$RUN/music/managed-jellyfin-library"
+mkdir -p "$MANAGED"
+# The published layout names the managed library at the run root. Keep a
+# stable alias there while the app and Jellyfin use the folder inside the
+# music root, which MelodyBridge requires for its path rules.
+ln -sfn "music/managed-jellyfin-library" "$RUN/managed-jellyfin-library"
 python3 "$ROOT/scripts/live-e2e-restore.py" \
   --baseline "$BASELINE" \
   --target "$RUN/jellyfin" \
