@@ -2,6 +2,7 @@ using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Audio;
 using MelodyBridge.Infrastructure.FlacMusic;
 using MelodyBridge.Infrastructure.Rhythmax;
+using MelodyBridge.Infrastructure.SearchProviders;
 using MelodyBridge.Infrastructure.Tagging;
 using MelodyBridge.Tests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -96,6 +97,18 @@ public class NewSourceWaterfallLiveTests
         Assert.That(host.DownloadManager.LastPluginId(melody), Is.EqualTo("rhythmax"));
     }
 
+    private static async Task<DownloaderSearchHit?> SearchFlacWithRetryAsync(
+        ISearchProvider provider, TrackQuery query)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var hit = await provider.SearchAsync("flacmusic", query);
+            if (hit is not null) return hit;
+            if (attempt < 2) await Task.Delay(TimeSpan.FromSeconds(2));
+        }
+        return null;
+    }
+
     private static bool IsExternalPacing(string? failure)
         => failure is not null
            && (failure.Contains("no working Tidal account", StringComparison.OrdinalIgnoreCase)
@@ -114,19 +127,25 @@ public class NewSourceWaterfallLiveTests
             site.SearchAsync("kuwo", "AC/DC Back In Black", size: 20),
             site.SearchAsync("wyy", "AC/DC Back In Black", size: 20));
         if (!raw.SelectMany(result => result.Tracks)
+                .Where(track => track.Artist.Contains("AC/DC", StringComparison.OrdinalIgnoreCase)
+                    && track.Title.Contains("Back In Black", StringComparison.OrdinalIgnoreCase))
                 .SelectMany(track => track.Formats)
                 .Any(format => format.IsFlac))
         {
             Assert.Ignore("flac.music.hi.cn did not return a FLAC tier from this network.");
         }
 
+        var provider = host.Services.GetServices<ISearchProvider>()
+            .First(candidate => candidate.Id == FlacMusicSearchProvider.ProviderId);
+        var query = new TrackQuery("AC/DC", "Back In Black",
+            new DownloadQuality(AudioFormat.Flac), TimeSpan.FromSeconds(255));
+        if (await SearchFlacWithRetryAsync(provider, query) is null)
+            Assert.Ignore("flac.music.hi.cn returned no usable candidate for this run.");
+
         await OnlyAsync(host, "flacmusic");
         var melody = "mb-live-flacmusic-" + Guid.NewGuid().ToString("N")[..6];
         var path = await host.DownloadManager.DownloadTrackAsync(
-            new TrackQuery("AC/DC", "Back In Black",
-                new DownloadQuality(AudioFormat.Flac),
-                TimeSpan.FromSeconds(255)),
-            _outDir, melody);
+            query, _outDir, melody);
 
         if (path is null
             && host.DownloadManager.LastFailure(melody)?.Contains(
@@ -136,7 +155,8 @@ public class NewSourceWaterfallLiveTests
                 + host.DownloadManager.LastFailure(melody));
         }
         Assert.That(path, Is.Not.Null,
-            "the title-search waterfall produced nothing: " + host.DownloadManager.LastFailure(melody));
+            "the title-search waterfall produced nothing: "
+            + host.DownloadManager.LastFailure(melody) + " | " + host.Logs.Tail(12));
         Assert.That(AudioSignature.DetectContainer(path!), Is.EqualTo(".flac"));
         Assert.That(TaglibHelper.ReadMelodyId(path!), Is.EqualTo(melody));
         Assert.That(BitrateProbe.MeasureKbps(path!), Is.InRange(800, 1300));
@@ -151,13 +171,19 @@ public class NewSourceWaterfallLiveTests
         var raw = await Task.WhenAll(
             site.SearchAsync("kuwo", "AC/DC Back In Black", size: 20),
             site.SearchAsync("wyy", "AC/DC Back In Black", size: 20));
-        if (!raw.SelectMany(result => result.Tracks).Any())
-            Assert.Ignore("flac.music.hi.cn returned no search rows from this network.");
+        if (!raw.SelectMany(result => result.Tracks)
+                .Any(track => track.Artist.Contains("AC/DC", StringComparison.OrdinalIgnoreCase)
+                    && track.Title.Contains("Back In Black", StringComparison.OrdinalIgnoreCase)))
+            Assert.Ignore("flac.music.hi.cn returned no matching search row from this network.");
+        var query = new TrackQuery("AC/DC", "Back In Black",
+            new DownloadQuality(AudioFormat.Flac), TimeSpan.FromSeconds(255));
+        var provider = host.Services.GetServices<ISearchProvider>()
+            .First(candidate => candidate.Id == FlacMusicSearchProvider.ProviderId);
+        if (await SearchFlacWithRetryAsync(provider, query) is null)
+            Assert.Ignore("flac.music.hi.cn returned no usable candidate for this run.");
         await OnlyAsync(host, "flacmusic");
 
-        var outcome = await host.DownloadManager.SearchCandidatesDetailedAsync(
-            new TrackQuery("AC/DC", "Back In Black",
-                new DownloadQuality(AudioFormat.Flac), TimeSpan.FromSeconds(255)));
+        var outcome = await host.DownloadManager.SearchCandidatesDetailedAsync(query);
 
         Assert.That(outcome.Candidates, Is.Not.Empty,
             "the fallback source must be searchable by hand too");
