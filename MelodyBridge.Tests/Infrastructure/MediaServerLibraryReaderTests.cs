@@ -88,6 +88,41 @@ public class MediaServerLibraryReaderTests
     }
 
     [Test]
+    public async Task ReadPlaylist_ListsPlaylistsAsItems()
+    {
+        var handler = new RecordingHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/Items")
+            {
+                return Json("""{"Items":[{"Id":"p1","Name":"Mix"}],"TotalRecordCount":1}""");
+            }
+            return Json("""
+                {"Items":[{"Id":"track-1","Name":"Song","Artist":"Artist","RunTimeTicks":10000000}],
+                 "TotalRecordCount":1}
+                """);
+        });
+        var reader = new JellyfinLibraryReader(
+            new HttpClient(handler), NullLogger<JellyfinLibraryReader>.Instance);
+
+        var read = await reader.ReadPlaylistAsync(
+            new MediaServerConnection("http://jellyfin.test", "key", "user-1"), "Mix");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.Complete, Is.True);
+            Assert.That(read.Tracks, Has.Count.EqualTo(1));
+            Assert.That(handler.Calls.Any(call => call.Contains("/Playlists?userId=",
+                StringComparison.Ordinal)), Is.False,
+                "Jellyfin 12 removed GET /Playlists");
+            Assert.That(handler.Calls.Any(call => call.Contains("IncludeItemTypes=Playlist",
+                StringComparison.Ordinal)), Is.True);
+            Assert.That(handler.Calls.Any(call => call.Contains("/Playlists/p1/Items",
+                StringComparison.Ordinal)), Is.True);
+        });
+    }
+
+    [Test]
     public async Task MissingUser_ResolvesARealUserAndSkipsSystem()
     {
         var handler = new RecordingHandler(request =>
@@ -125,7 +160,11 @@ public class MediaServerLibraryReaderTests
             calls++;
             return calls < 2
                 ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                : Json("""{"Id":"item-1","Name":"Song"}""");
+                : Json("""
+                    {"Items":[{"Id":"item-1","Name":"Song",
+                      "Path":"/music/Jellyfin/Artist/Album/Song.flac"}],
+                     "TotalRecordCount":1}
+                    """);
         });
         var reader = new JellyfinLibraryReader(
             new HttpClient(handler), NullLogger<JellyfinLibraryReader>.Instance);
@@ -137,6 +176,12 @@ public class MediaServerLibraryReaderTests
                 new MediaServerConnection("http://jellyfin.test", "key", "user-1"),
                 "/music/Jellyfin/Artist/Album/Song.flac", TimeSpan.FromSeconds(1));
             Assert.That(ready, Is.True);
+            Assert.That(handler.Calls.Any(call =>
+                    call.Contains("Items/ByPath", StringComparison.Ordinal)),
+                Is.False, "Jellyfin 12 rejects Items/ByPath; the reader must not rely on it.");
+            Assert.That(handler.Calls.Any(call =>
+                    call.Contains("IncludeItemTypes=Audio", StringComparison.Ordinal)),
+                Is.True, "the reader must walk the audio library for the path");
         }
         finally
         {

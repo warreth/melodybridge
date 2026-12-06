@@ -1043,6 +1043,27 @@ public sealed class TwoWaySyncService
         var row = await doneDb.Tracks.AsNoTracking()
             .FirstOrDefaultAsync(track => track.Id == promotedTrackId, ct);
         if (row is null || row.CurrentPath is not { Length: > 0 } path) return false;
+
+        // The row's own file lives in Liked Songs (or another playlist
+        // folder), while Jellyfin sees the managed hard link. Resolve the
+        // managed path first: after a quality upgrade the server can still
+        // list the old item for a scan, and a metadata lookup could then
+        // put the heart on the file that is about to disappear.
+        var favoritePath = path;
+        var managed = await _archiveProfiles.GetManagedAsync(connection.Id, ct);
+        if (managed is not null)
+        {
+            var copyPath = await doneDb.TrackArchiveCopies.AsNoTracking()
+                .Where(copy => copy.TrackId == promotedTrackId
+                    && copy.ProfileId == managed.Id
+                    && copy.Path != null
+                    && copy.Warning == null)
+                .Select(copy => copy.Path)
+                .FirstOrDefaultAsync(ct);
+            if (copyPath is { Length: > 0 } && File.Exists(copyPath))
+                favoritePath = copyPath;
+        }
+
         var track = new Track
         {
             Title = row.Title,
@@ -1050,13 +1071,13 @@ public sealed class TwoWaySyncService
             Duration = row.DurationMs is > 0
                 ? TimeSpan.FromMilliseconds(row.DurationMs.Value)
                 : null,
-            CurrentTrackLocation = new FileLocation(path),
+            CurrentTrackLocation = new FileLocation(favoritePath),
             IsLiked = true,
         };
         var user = await UserIdForAsync(connection, ct);
         return await writer.SetFavoriteAsync(
             new MediaServerConnection(connection.BaseUrl, connection.ApiKey, user),
-            path, track, pathMap.ToRemap(), ct);
+            favoritePath, track, pathMap.ToRemap(), ct);
     }
 
     private static bool JobTargetsConnection(SyncJob job, MediaServerProfile connection)

@@ -52,8 +52,13 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         var user = await ResolveUserIdAsync(connection, ct);
         if (user is null) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
 
+        // Jellyfin 12 removed GET /Playlists. A playlist is a normal item
+        // type, so the item query is the supported list route there and on
+        // older servers.
         var playlists = await GetJsonAsync(connection,
-            $"Playlists?userId={Uri.EscapeDataString(user)}", ct);
+            $"Items?Recursive=true&IncludeItemTypes=Playlist"
+            + $"&UserId={Uri.EscapeDataString(user)}&EnableImages=false"
+            + "&StartIndex=0&Limit=1000", ct);
         if (playlists is not { } root) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
         if (!root.TryGetProperty("Items", out var items) || items.ValueKind != JsonValueKind.Array)
             return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
@@ -88,9 +93,7 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var json = await GetJsonAsync(connection,
-                $"Items/ByPath?path={Uri.EscapeDataString(path)}", ct);
-            if (json is { } item && Text(item, "Id") is { Length: > 0 })
+            if (await FindItemIdByPathAsync(connection, path, ct) is { Length: > 0 })
                 return true;
 
             var remaining = deadline - DateTime.UtcNow;
@@ -100,6 +103,50 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
             await Task.Delay(delay, ct);
         }
     }
+
+    /// <summary>
+    /// Finds the item a file path belongs to. Items/ByPath is dead on
+    /// Jellyfin 12 (HTTP 400), so this walks the audio library the same
+    /// way the sync reader does and compares the path each page reports.
+    /// </summary>
+    private async Task<string?> FindItemIdByPathAsync(
+        MediaServerConnection connection, string path, CancellationToken ct)
+    {
+        var user = await ResolveUserIdAsync(connection, ct);
+        var wanted = NormalizePath(path);
+        const int pageSize = 500;
+        var start = 0;
+        while (true)
+        {
+            var relative = "Items?Recursive=true&IncludeItemTypes=Audio&Fields=Path";
+            if (!string.IsNullOrWhiteSpace(user))
+                relative += $"&UserId={Uri.EscapeDataString(user)}";
+            var json = await GetJsonAsync(connection,
+                $"{relative}&StartIndex={start}&Limit={pageSize}", ct);
+            if (json is not { } root
+                || !root.TryGetProperty("Items", out var items)
+                || items.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+            var count = 0;
+            foreach (var item in items.EnumerateArray())
+            {
+                count++;
+                if (Text(item, "Path") is { Length: > 0 } candidate
+                    && string.Equals(NormalizePath(candidate), wanted, StringComparison.Ordinal)
+                    && Text(item, "Id") is { Length: > 0 } id)
+                {
+                    return id;
+                }
+            }
+            if (count < pageSize) return null;
+            start += count;
+        }
+    }
+
+    private static string NormalizePath(string path) =>
+        path.Trim().Replace('\\', '/').TrimEnd('/');
 
     public async Task<bool> TriggerScanAsync(
         MediaServerConnection connection, CancellationToken ct = default)
