@@ -127,7 +127,8 @@ public class ManualDownloadUiTests
 
         cut.Find("input[placeholder='Artist - Title, or just the title']")
             .Change("The Artist - The Real Song");
-        await cut.InvokeAsync(() => cut.FindAll("form")[0].Submit());
+        await cut.InvokeAsync(() => cut.FindAll("button")
+            .Single(b => b.TextContent.Contains("Choose source manually")).Click());
 
         cut.WaitForAssertion(() =>
         {
@@ -270,5 +271,50 @@ public class ManualDownloadUiTests
         cut.WaitForAssertion(() => Assert.That(
             cut.Markup, Does.Contain("Paste a full http or https link.")));
         Assert.That(cut.FindAll(".source-candidate"), Is.Empty);
+    }
+
+    [Test]
+    public void InitialRender_HasTwoPrimaryActions_AndCollapsedAdvancedOptions()
+    {
+        var cut = RenderPage(new StubPlugin());
+
+        var details = cut.Find("details.manual-advanced-details");
+        Assert.Multiple(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Download with default settings"));
+            Assert.That(cut.Markup, Does.Contain("Choose source manually"));
+            Assert.That(cut.FindAll(".source-picker-modal"), Is.Empty);
+            Assert.That(cut.FindAll(".source-candidate"), Is.Empty);
+            Assert.That(details.HasAttribute("open"), Is.False,
+                "Advanced options starts collapsed by default");
+            Assert.That(details.TextContent, Does.Contain("Custom folder"));
+            Assert.That(details.TextContent, Does.Contain("Playlist"));
+            Assert.That(details.TextContent, Does.Contain("Quality"));
+        });
+    }
+
+    [Test]
+    public async Task DownloadWithDefaultSettings_DownloadsDirectlyWithoutSourcePicker()
+    {
+        var plugin = new StubPlugin();
+        var cut = RenderPage(plugin);
+
+        cut.Find("input[placeholder='Artist - Title, or just the title']")
+            .Change("The Artist - The Real Song");
+        await cut.InvokeAsync(() => cut.FindAll("form")[0].Submit());
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Saved"));
+            Assert.That(cut.Markup, Does.Contain("The Artist - The Real Song.mp3"));
+        }, TimeSpan.FromSeconds(10));
+
+        var path = Path.Combine(_dir, "Downloads", "The Artist - The Real Song.mp3");
+        Assert.Multiple(() =>
+        {
+            Assert.That(cut.FindAll(".source-picker-modal"), Is.Empty);
+            Assert.That(plugin.DownloadCalls, Is.EqualTo(1));
+            Assert.That(File.Exists(path), Is.True);
+        });
     }
 }

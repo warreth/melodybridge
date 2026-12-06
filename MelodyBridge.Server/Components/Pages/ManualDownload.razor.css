@@ -34,6 +34,49 @@
 
 .manual-form .btn-modern { justify-content: center; }
 
+.manual-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .6rem;
+}
+
+.manual-actions .btn-modern { flex: 1 1 200px; }
+
+.manual-advanced-details {
+    margin-top: 1rem;
+}
+
+.manual-advanced-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    cursor: pointer;
+    font-weight: 600;
+    list-style: none;
+}
+
+.manual-advanced-summary::-webkit-details-marker { display: none; }
+
+.manual-advanced-summary::after {
+    content: "+";
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.manual-advanced-details[open] .manual-advanced-summary::after {
+    content: "-";
+}
+
+.manual-advanced-body {
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 1rem;
+}
+
 .manual-link-fields {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

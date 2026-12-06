@@ -504,4 +504,28 @@ public class ManualDownloadServiceTests
             Assert.That(result.Warning, Is.Not.Null.And.Contain("differs"));
         });
     }
+
+    [Test]
+    public async Task DownloadQuery_UsesWaterfallDefaultsAndTagsResult()
+    {
+        var plugin = new StubPlugin
+        {
+            Hit = new DownloaderSearchHit(
+                "Waterfall Song", "Waterfall Artist", "https://stub/wf-1", TimeSpan.FromSeconds(1)),
+        };
+        var service = Service(plugin);
+
+        var result = await service.DownloadQueryAsync(
+            "Waterfall Artist - Waterfall Song", _dir, DownloadQuality.Any);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Error);
+            Assert.That(plugin.LastQuery?.Artist, Is.EqualTo("Waterfall Artist"));
+            Assert.That(plugin.LastQuery?.Title, Is.EqualTo("Waterfall Song"));
+            Assert.That(result.FilePath, Is.Not.Null);
+            Assert.That(File.Exists(result.FilePath!), Is.True);
+            Assert.That(TaglibHelper.ReadMelodyId(result.FilePath!), Does.StartWith("manual-"));
+        });
+    }
 }

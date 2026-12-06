@@ -70,6 +70,57 @@ public sealed class ManualDownloadService
         DownloadCandidate candidate, CancellationToken ct = default)
         => _downloads.ProbeQualityAsync(candidate.PluginId, candidate.SourceUrl, ct);
 
+    /// <summary>Downloads a track automatically using the configured plugin waterfall.</summary>
+    public async Task<ManualDownloadResult> DownloadQueryAsync(
+        string rawQuery, string? targetDirectory, DownloadQuality quality,
+        string? playlistId = null, CancellationToken ct = default)
+    {
+        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
+        var (artist, title) = ParseQuery(rawQuery);
+        if (title.Length == 0)
+            return ManualDownloadResult.Failed("Type a title first.");
+
+        var directory = ResolveDirectory(targetDirectory);
+        if (directory.Error is { Length: > 0 } directoryError)
+            return ManualDownloadResult.Failed(directoryError);
+
+        var melodyId = NewMelodyId();
+        var trackQuery = new TrackQuery(artist, title, quality);
+        var journal = new DownloadJournal();
+        ReportProgress(melodyId, title, "downloading", null, null);
+
+        string? path;
+        try
+        {
+            path = await _downloads.DownloadTrackAsync(
+                trackQuery, directory.Path!, melodyId,
+                fallback: null, avoidPluginId: null, ct: ct, journal: journal);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Manual default download failed for {Title}", title);
+            ReportProgress(melodyId, title, "failed", null, null, warning: ex.Message);
+            return ManualDownloadResult.Failed(ex.Message);
+        }
+
+        if (path is null)
+        {
+            var reason = _downloads.LastFailure(melodyId)
+                ?? "No enabled plugin could download this track. Try choosing a source manually.";
+            ReportProgress(melodyId, title, "failed", null, null, warning: reason);
+            return ManualDownloadResult.Failed(reason);
+        }
+
+        var result = await Finish(
+            path, artist, title, melodyId, expectedDuration: null, directory.Path!, ct);
+        await AttachAsync(playlistId, result, melodyId, artist, title,
+            duration: null, isrc: null, mbid: null, ct);
+        ReportProgress(melodyId, title, result.Success ? "done" : "failed",
+            result.PluginName, result.FilePath,
+            warning: result.Success ? result.Warning : result.Error);
+        return result;
+    }
+
     /// <summary>Downloads one candidate picked from <see cref="SearchAsync"/>.</summary>
     public async Task<ManualDownloadResult> DownloadCandidateAsync(
         string rawQuery, DownloadCandidate candidate, string? targetDirectory,

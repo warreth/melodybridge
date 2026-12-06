@@ -9,7 +9,6 @@
 @inject LikedPlaylistService Liked
 @inject SettingsStore Settings
 @inject NotificationService Notifications
-@inject UiModeService Mode
 @inject IJSRuntime JS
 
 <PageTitle>Download a song - MelodyBridge</PageTitle>
@@ -19,11 +18,9 @@
         <span class="eyebrow">Your music</span>
         <div class="title-with-help">
             <h1>Download a song</h1>
-            <HelpTip Path="guide.html#downloads" Text="Search every plugin for one track, or paste a link. The source picker downloads only what you choose." />
+            <HelpTip Path="guide.html#downloads" Text="Download using your default quality and sources, pick a specific source manually, or paste a link." />
         </div>
-        <p>Search every source by name and inspect the exact recording, or
-            paste a link and let the plugins fetch it. A manual download is
-            tagged and named like any other file in your library.</p>
+        <p>Download a single track using your configured defaults, choose an exact source by hand, or paste a direct link.</p>
     </div>
     <div class="topbar-actions">
         <a class="btn-modern secondary" href="/downloads">
@@ -32,75 +29,49 @@
     </div>
 </section>
 
-<section class="panel-card manual-options">
-    <div class="manual-options-grid">
-        <label class="manual-field">
-            <span class="eyebrow">Playlist</span>
-            <select class="search-input" value="@selectedPlaylistId" @onchange="OnPlaylistChanged">
-                @foreach (var option in playlists)
-                {
-                    <option value="@option.Id">
-                        @option.Name@(option.IsSystemDownloads ? " (temporary)" : option.IsSystemLiked ? " (favorites)" : "")
-                    </option>
-                }
-            </select>
-            <small class="text-muted">
-                @if (SelectedPlaylist?.IsSystemDownloads == true)
-                {
-                    <span>Downloads is the temporary home for loose and external downloads. Like a song or add it to a playlist to keep it; cleanup only touches files no other playlist uses.</span>
-                }
-                else if (SelectedPlaylist?.IsSystemLiked == true)
-                {
-                    <span>The file joins your permanent favorites, in the quality Liked Songs is set to. A heart is sent to a linked media server when one is set up.</span>
-                }
-                else
-                {
-                    <span>The file is downloaded, tagged and added to this playlist. Its quality default comes from the playlist.</span>
-                }
-            </small>
-        </label>
-        <QualityPicker @bind-Value="quality" />
-    </div>
-    @if (Mode.IsAdvanced)
-    {
-        <div class="manual-advanced">
-            <label class="manual-field">
-                <span class="eyebrow">Custom folder (advanced)</span>
-                <span class="path-field">
-                    <input class="search-input" @bind="customDirectory" placeholder="Use the playlist folder" />
-                    <FolderBrowseButton Value="@customDirectory" ValueChanged="@(v => customDirectory = v)" Label="the download folder" />
-                </span>
-                <small class="text-muted">
-                    Leave empty to use the playlist's own folder. A custom folder keeps
-                    the playlist row, but the file keeps its own place on disk.
-                </small>
-            </label>
-        </div>
-    }
-</section>
-
 <div class="manual-grid">
     <section class="panel-card">
         <div class="panel-header">
             <div>
                 <span class="eyebrow">By name</span>
-                <h2>Search every source</h2>
+                <h2>Find a song</h2>
             </div>
         </div>
-        <form class="manual-form" @onsubmit="SearchSourcesAsync" @onsubmit:preventDefault>
+        <form class="manual-form" @onsubmit="DownloadDefaultAsync" @onsubmit:preventDefault>
             <input class="search-input" @bind="query"
                    placeholder="Artist - Title, or just the title"
                    aria-label="Search by artist and title" />
-            <button class="btn-modern primary" type="submit"
-                    disabled="@string.IsNullOrWhiteSpace(query)">
-                <Icon Name="search" Size="16" /> Search sources
-            </button>
+            <div class="manual-actions">
+                <button class="btn-modern primary" type="submit"
+                        disabled="@(!CanQuery || queryBusy)">
+                    @if (queryBusy)
+                    {
+                        <span class="spinner"></span>
+                        <span>Downloading...</span>
+                    }
+                    else
+                    {
+                        <Icon Name="download" Size="16" />
+                        <span>Download with default settings</span>
+                    }
+                </button>
+                <button class="btn-modern secondary" type="button"
+                        disabled="@(!CanQuery || queryBusy)"
+                        @onclick="SearchSourcesAsync">
+                    <Icon Name="search" Size="16" />
+                    <span>Choose source manually</span>
+                </button>
+            </div>
         </form>
         <p class="text-muted manual-hint">
-            Use "Artist - Title" for the best matches. Every enabled plugin is
-            searched at the same time, and the results appear as they answer.
-            Nothing is downloaded until you pick one.
+            Use "Artist - Title" for the best match. Download with default settings runs your configured quality and source order automatically, or choose a source manually to inspect individual results first.
         </p>
+        @if (queryError is { Length: > 0 })
+        {
+            <div class="hint-box danger manual-error" role="alert">
+                <Icon Name="alert" Size="16" /> @queryError
+            </div>
+        }
     </section>
 
     <section class="panel-card">
@@ -147,6 +118,56 @@
         }
     </section>
 </div>
+
+<details class="panel-card manual-advanced-details">
+    <summary class="manual-advanced-summary">
+        <span>Advanced options</span>
+        <span class="text-muted">Playlist, quality, and custom folder overrides</span>
+    </summary>
+    <div class="manual-advanced-body">
+        <div class="manual-options-grid">
+            <label class="manual-field">
+                <span class="eyebrow">Playlist</span>
+                <select class="search-input" value="@selectedPlaylistId" @onchange="OnPlaylistChanged">
+                    @foreach (var option in playlists)
+                    {
+                        <option value="@option.Id">
+                            @option.Name@(option.IsSystemDownloads ? " (temporary)" : option.IsSystemLiked ? " (favorites)" : "")
+                        </option>
+                    }
+                </select>
+                <small class="text-muted">
+                    @if (SelectedPlaylist?.IsSystemDownloads == true)
+                    {
+                        <span>Downloads is the temporary home for loose and external downloads. Like a song or add it to a playlist to keep it; cleanup only touches files no other playlist uses.</span>
+                    }
+                    else if (SelectedPlaylist?.IsSystemLiked == true)
+                    {
+                        <span>The file joins your permanent favorites, in the quality Liked Songs is set to. A heart is sent to a linked media server when one is set up.</span>
+                    }
+                    else
+                    {
+                        <span>The file is downloaded, tagged and added to this playlist. Its quality default comes from the playlist.</span>
+                    }
+                </small>
+            </label>
+            <QualityPicker @bind-Value="quality" />
+        </div>
+        <div class="manual-advanced">
+            <label class="manual-field">
+                <span class="eyebrow">Custom folder</span>
+                <span class="path-field">
+                    <input class="search-input" @bind="customDirectory" placeholder="Use the playlist folder" />
+                    <FolderBrowseButton Value="@customDirectory" ValueChanged="@(v => customDirectory = v)" Label="the download folder" />
+                </span>
+                <small class="text-muted">
+                    Leave empty to use the playlist's own folder. A custom folder keeps
+                    the playlist row, but the file keeps its own place on disk.
+                </small>
+            </label>
+        </div>
+    </div>
+</details>
 
 @if (lastResult is { Success: true } saved)
 {
@@ -199,9 +220,12 @@
     private string linkTitle = string.Empty;
     private string? linkError;
     private bool linkBusy;
+    private string? queryError;
+    private bool queryBusy;
     private SourcePickerRequest? pickerRequest;
     private ManualDownloadResult? lastResult;
 
+    private bool CanQuery => !string.IsNullOrWhiteSpace(query);
     private bool CanDownloadLink => !string.IsNullOrWhiteSpace(linkUrl) && !linkBusy;
 
     private PlaylistEntity? SelectedPlaylist => playlists.FirstOrDefault(playlist =>
@@ -254,6 +278,41 @@
                 : playlist?.IsSystemLiked == true
                     ? SystemPlaylists.LikedQuality
                     : "auto");
+    }
+
+    /// <summary>
+    /// Downloads straight through the default plugin waterfall and configured quality.
+    /// </summary>
+    private async Task DownloadDefaultAsync()
+    {
+        queryError = null;
+        lastResult = null;
+        var raw = (query ?? string.Empty).Trim();
+        if (raw.Length == 0)
+        {
+            queryError = "Type an artist and title first.";
+            return;
+        }
+
+        queryBusy = true;
+        try
+        {
+            var wanted = PlaylistStore.ParseQuality(quality);
+            var result = await Manual.DownloadQueryAsync(
+                raw, TargetDirectory, wanted, selectedPlaylistId);
+            if (!result.Success)
+            {
+                queryError = result.Error ?? "The track could not be downloaded.";
+                return;
+            }
+
+            Remember(result);
+            Notifications.Success($"Saved '{Path.GetFileName(result.FilePath)}'.");
+        }
+        finally
+        {
+            queryBusy = false;
+        }
     }
 
     /// <summary>
