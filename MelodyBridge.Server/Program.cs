@@ -165,6 +165,22 @@ using (var scope = app.Services.CreateScope())
     await db.SaveChangesAsync();
 }
 
+// A headless install (the live E2E harness, a container with no browser
+// visit) can point the music root at a prepared folder. An existing
+// database setting always wins, so this only seeds a fresh install.
+if (Environment.GetEnvironmentVariable("MELODYBRIDGE_MUSIC_PATH") is { Length: > 0 } musicRoot)
+{
+    var settings = app.Services.GetRequiredService<SettingsStore>();
+    var configured = await settings.GetAsync("music_path", "", CancellationToken.None);
+    if (string.IsNullOrWhiteSpace(configured))
+    {
+        var fullPath = Path.GetFullPath(musicRoot);
+        Directory.CreateDirectory(fullPath);
+        await settings.SetAsync("music_path", fullPath, CancellationToken.None);
+        app.Logger.LogInformation("Music root seeded from MELODYBRIDGE_MUSIC_PATH: {Path}", fullPath);
+    }
+}
+
 // The built-in Downloads playlist exists before any page or poll asks for
 // it. A crash-interrupted API job becomes failed, not queued forever.
 {
@@ -308,7 +324,10 @@ static bool IsKnownApiPath(PathString path)
         || value.Equals("/api/v1/tracks/request", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/tracks/jobs", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/downloads-playlist/settings", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/liked-playlist/settings", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/connections/default", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/maintenance/two-way-sync", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/maintenance/downloads-cleanup", StringComparison.OrdinalIgnoreCase)
         || value.StartsWith("/api/v1/tracks/status/", StringComparison.OrdinalIgnoreCase);
 }
 

@@ -27,6 +27,8 @@ public sealed class ApiV1Controller : ControllerBase
     private readonly MediaServerProfileStore _profiles;
     private readonly SettingsStore _settings;
     private readonly LikedPlaylistService? _liked;
+    private readonly TwoWaySyncService? _twoWaySync;
+    private readonly DownloadsCleanupService? _cleanup;
     private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
     private readonly ILogger<ApiV1Controller> _logger;
 
@@ -39,7 +41,9 @@ public sealed class ApiV1Controller : ControllerBase
         SettingsStore settings,
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
         ILogger<ApiV1Controller> logger,
-        LikedPlaylistService? liked = null)
+        LikedPlaylistService? liked = null,
+        TwoWaySyncService? twoWaySync = null,
+        DownloadsCleanupService? cleanup = null)
     {
         _tracks = tracks;
         _store = store;
@@ -48,6 +52,8 @@ public sealed class ApiV1Controller : ControllerBase
         _profiles = profiles;
         _settings = settings;
         _liked = liked;
+        _twoWaySync = twoWaySync;
+        _cleanup = cleanup;
         _dbFactory = dbFactory;
         _logger = logger;
     }
@@ -187,7 +193,8 @@ public sealed class ApiV1Controller : ControllerBase
     public async Task<IActionResult> DefaultConnection(
         [FromQuery] bool includeSecrets, CancellationToken ct)
     {
-        var include = await ResolveSecretExportAsync(includeSecrets, ct);
+        var include = await ResolveSecretExportAsync(
+            includeSecrets || QueryFlag("include_secrets"), ct);
         if (include is null)
             return StatusCode(403, new { error = "credential export is disabled" });
 
@@ -201,7 +208,8 @@ public sealed class ApiV1Controller : ControllerBase
         [FromBody] DefaultConnectionRequest request,
         [FromQuery] bool includeSecrets, CancellationToken ct)
     {
-        var include = await ResolveSecretExportAsync(includeSecrets, ct);
+        var include = await ResolveSecretExportAsync(
+            includeSecrets || QueryFlag("include_secrets"), ct);
         if (include is null)
             return StatusCode(403, new { error = "credential export is disabled" });
 
@@ -220,6 +228,120 @@ public sealed class ApiV1Controller : ControllerBase
             return StatusCode(500, new { error = "internal server error" });
         }
     }
+
+    /// <summary>
+    /// The built-in Liked Songs policy: its quality target and the Jellyfin
+    /// connections that read or push hearts. A trusted tool can configure
+    /// it without opening the UI, the same way Downloads is configured.
+    /// </summary>
+    [HttpGet("liked-playlist/settings")]
+    public async Task<IActionResult> LikedSettings(CancellationToken ct)
+    {
+        if (_liked is null) return NotFound(new { error = "Liked Songs is not available" });
+        var playlist = await _liked.EnsureAsync(ct);
+        var connections = await _liked.GetConnectionsAsync(ct);
+        return Ok(LikedSettingsBody(playlist, connections));
+    }
+
+    [HttpPut("liked-playlist/settings")]
+    public async Task<IActionResult> UpdateLikedSettings(
+        [FromBody] LikedSettingsRequest request, CancellationToken ct)
+    {
+        if (_liked is null) return NotFound(new { error = "Liked Songs is not available" });
+        if (request.Quality is { Length: > 0 } quality && !PlaylistStore.IsValidFormat(quality))
+            return BadRequest(new { error = "quality is not a known preset or format." });
+
+        var playlist = await _liked.EnsureAsync(ct);
+        if (request.Quality is { Length: > 0 })
+        {
+            await _store.UpdateSettingsAsync(
+                playlist.Id, playlist.Name, playlist.AutoSyncEnabled,
+                playlist.AutoSyncIntervalMinutes, targetDirectory: null,
+                syncMode: null, preferredFormat: request.Quality, ct: ct);
+        }
+
+        if (request.TwoWaySync is not null || request.PushFavorites is not null
+            || request.ConnectionId is { Length: > 0 })
+        {
+            var connections = await _liked.GetConnectionsAsync(ct);
+            var connectionId = request.ConnectionId is { Length: > 0 } id
+                ? id
+                : connections.FirstOrDefault()?.MediaServerProfileId
+                  ?? await _downloads.ResolveDefaultConnectionIdAsync(ct);
+            if (string.IsNullOrWhiteSpace(connectionId))
+                return BadRequest(new { error = "No Jellyfin connection is configured." });
+            var profile = await _profiles.FindAsync(connectionId, ct);
+            if (profile is null
+                || !string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { error = "connection_id must be a Jellyfin connection." });
+            }
+            var current = connections.FirstOrDefault(row =>
+                string.Equals(row.MediaServerProfileId, connectionId, StringComparison.Ordinal));
+            await _liked.SetConnectionAsync(
+                connectionId,
+                request.PushFavorites ?? current?.PushFavorites ?? true,
+                request.TwoWaySync ?? current?.TwoWaySyncEnabled ?? true,
+                ct);
+        }
+
+        playlist = await _liked.EnsureAsync(ct);
+        return Ok(LikedSettingsBody(playlist, await _liked.GetConnectionsAsync(ct)));
+    }
+
+    /// <summary>
+    /// Runs one real 2-way poll on demand. The background poll uses the
+    /// same service; this entry point is for automation and for a user who
+    /// does not want to wait for the next interval.
+    /// </summary>
+    [HttpPost("maintenance/two-way-sync")]
+    public async Task<IActionResult> RunTwoWaySync(CancellationToken ct)
+    {
+        if (_twoWaySync is null) return NotFound(new { error = "2-way sync is not available" });
+        await _twoWaySync.PollAsync(ct);
+        return Ok(new { status = "completed" });
+    }
+
+    /// <summary>Runs one real Downloads cleanup pass on demand.</summary>
+    [HttpPost("maintenance/downloads-cleanup")]
+    public async Task<IActionResult> RunDownloadsCleanup(CancellationToken ct)
+    {
+        if (_cleanup is null) return NotFound(new { error = "Downloads cleanup is not available" });
+        var result = await _cleanup.RunAsync(ct);
+        return Ok(new
+        {
+            tracks_removed = result.TracksRemoved,
+            files_removed = result.FilesRemoved,
+            bytes_freed = result.BytesFreed,
+            scan_triggered = result.ScanTriggered,
+            kept_used_elsewhere = result.KeptUsedElsewhere,
+        });
+    }
+
+    private static object LikedSettingsBody(
+        PlaylistEntity playlist, IReadOnlyList<LikedPlaylistConnectionEntity> connections) => new
+    {
+        playlist_id = playlist.Id,
+        name = playlist.Name,
+        quality = playlist.PreferredFormat,
+        quality_name = ApiTrackFormats.QualityName(playlist.PreferredFormat),
+        connections = connections.Select(connection => new
+        {
+            connection_id = connection.MediaServerProfileId,
+            push_favorites = connection.PushFavorites,
+            two_way_sync = connection.TwoWaySyncEnabled,
+        }),
+    };
+
+    /// <summary>
+    /// Reads a boolean query flag in either spelling. The public v1
+    /// contract uses snake_case; older clients sent camelCase, and model
+    /// binding does not treat the two as the same name.
+    /// </summary>
+    private bool QueryFlag(string name) =>
+        Request.Query.TryGetValue(name, out var value)
+        && bool.TryParse(value.ToString(), out var parsed)
+        && parsed;
 
     private async Task<bool?> ResolveSecretExportAsync(
         bool requested, CancellationToken ct)
@@ -273,6 +395,19 @@ public sealed class ApiV1Controller : ControllerBase
         updated_at = job.UpdatedAt,
         completed_at = job.CompletedAt,
     };
+}
+
+/// <summary>PUT body for the built-in Liked Songs policy.</summary>
+public sealed class LikedSettingsRequest
+{
+    [JsonPropertyName("quality")]
+    public string? Quality { get; set; }
+    [JsonPropertyName("connection_id")]
+    public string? ConnectionId { get; set; }
+    [JsonPropertyName("push_favorites")]
+    public bool? PushFavorites { get; set; }
+    [JsonPropertyName("two_way_sync")]
+    public bool? TwoWaySync { get; set; }
 }
 
 /// <summary>PUT body for the Downloads policy.</summary>

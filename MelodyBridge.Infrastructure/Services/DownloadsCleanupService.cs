@@ -13,7 +13,8 @@ public sealed record DownloadsCleanupResult(
     int TracksRemoved,
     int FilesRemoved,
     long BytesFreed,
-    bool ScanTriggered);
+    bool ScanTriggered,
+    int KeptUsedElsewhere = 0);
 
 /// <summary>
 /// Enforces the Downloads retention and size policy. A track that no other
@@ -132,6 +133,7 @@ public sealed class DownloadsCleanupService
         var scanNeeded = false;
         var removedTracks = 0;
         var removedFiles = 0;
+        var keptUsedElsewhere = 0;
         long bytesFreed = 0;
 
         foreach (var candidate in rows.Where(row => candidates.Contains(row.Id)))
@@ -143,6 +145,7 @@ public sealed class DownloadsCleanupService
             var outcome = await ProcessDeletingAsync(
                 candidate.Id, roots, managedProfile, otherTracks, otherCopies, ct);
             if (outcome is null) continue;
+            if (outcome.KeptUsedElsewhere) keptUsedElsewhere++;
             if (outcome.Removed)
             {
                 removedTracks++;
@@ -184,7 +187,8 @@ public sealed class DownloadsCleanupService
         }
 
         if (removedTracks > 0) _changes?.Bump();
-        return new DownloadsCleanupResult(removedTracks, removedFiles, bytesFreed, scanNeeded);
+        return new DownloadsCleanupResult(
+            removedTracks, removedFiles, bytesFreed, scanNeeded, keptUsedElsewhere);
     }
 
     private bool IsActive(int trackId, string? status)
@@ -405,7 +409,8 @@ public sealed class DownloadsCleanupService
 
             var removed = await RemoveRowsAsync(trackId, ct);
             if (!removed) return null;
-            return new TrackCleanupOutcome(true, removedFiles, bytesFreed, managedDeleted);
+            return new TrackCleanupOutcome(
+                true, removedFiles, bytesFreed, managedDeleted, owner is not null);
         }
         finally
         {
@@ -694,5 +699,6 @@ public sealed class DownloadsCleanupService
     }
 
     private sealed record TrackCleanupOutcome(
-        bool Removed, int FilesRemoved, long BytesFreed, bool ManagedFileDeleted);
+        bool Removed, int FilesRemoved, long BytesFreed, bool ManagedFileDeleted,
+        bool KeptUsedElsewhere = false);
 }
