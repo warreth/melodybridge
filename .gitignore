@@ -10,6 +10,10 @@
 # Media-server live-test scratch (containers, fixtures, configs)
 .mb-live/
 
+# Live full-stack E2E cache (Jellyfin binary, baseline snapshot, real model
+# bundle, per-run databases and downloaded media). Never committed.
+.e2e-cache/
+
 # Local Docker state from the dev compose file
 /data/
 
