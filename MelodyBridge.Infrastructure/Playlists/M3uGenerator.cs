@@ -91,6 +91,15 @@ public class M3uGenerator
         var text = string.Join(newline, lines) + newline;
         var encoding = new UTF8Encoding(options.M3uText?.Bom == true);
         var bytes = encoding.GetPreamble().Concat(encoding.GetBytes(text)).ToArray();
+        if (File.Exists(options.OutputPath))
+        {
+            var existing = File.ReadAllBytes(options.OutputPath);
+            if (existing.AsSpan().SequenceEqual(bytes))
+            {
+                _logger.LogDebug("M3U {Output}: unchanged, skipping write", options.OutputPath);
+                return Task.FromResult(options.OutputPath);
+            }
+        }
         File.WriteAllBytes(options.OutputPath, bytes);
 
         if (skipped > 0 || lines.Count <= 1)

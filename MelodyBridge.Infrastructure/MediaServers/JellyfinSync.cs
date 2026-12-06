@@ -238,6 +238,8 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
 
     private readonly object _libraryCacheGate = new();
     private (string Key, DateTime FetchedAtUtc, LibraryIndex Index)? _libraryCache;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _uploadedCovers =
+        new(StringComparer.Ordinal);
 
     private async Task<LibraryIndex> LoadLibraryIndexAsync(
         string baseUrl, string apiKey, CancellationToken ct)
@@ -621,6 +623,14 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
             || !Uri.TryCreate(coverUrl, UriKind.Absolute, out _))
             return;
 
+        var coverKey = $"{baseUrl.TrimEnd('/')}\u0000{playlistId}";
+        if (_lastReport?.Message == "Playlist unchanged"
+            && _uploadedCovers.TryGetValue(coverKey, out var uploadedUrl)
+            && string.Equals(uploadedUrl, coverUrl, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         try
         {
             using var image = await _http.GetAsync(coverUrl, ct);
@@ -654,7 +664,10 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                 $"/Items/{Uri.EscapeDataString(playlistId)}/Images/Primary",
                 HttpMethod.Post, content, ct);
             if (response.IsSuccessStatusCode)
+            {
+                _uploadedCovers[coverKey] = coverUrl;
                 _logger.LogInformation("Jellyfin playlist '{Name}' cover updated", name);
+            }
             else
                 _logger.LogWarning("Jellyfin refused the cover for '{Name}' with {Status}",
                     name, response.StatusCode);

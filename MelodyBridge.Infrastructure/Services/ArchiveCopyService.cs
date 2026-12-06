@@ -43,6 +43,9 @@ public sealed class ArchiveCopyService
         int Total, int Done, int Failed, string? Current, bool Running, string? Message,
         TimeSpan? Eta = null);
 
+    /// <summary>Whether the profile applied and whether a file on disk was created, replaced, or deleted.</summary>
+    public readonly record struct ArchiveCopyResult(bool Applied, bool FileSystemChanged);
+
     /// <summary>
     /// Ensures every selected profile has a copy for this track. The rows
     /// are saved before the per-track lock is released, so a concurrent
@@ -52,6 +55,15 @@ public sealed class ArchiveCopyService
     /// from "written".
     /// </summary>
     public async Task<bool> ArchiveExtraCopiesAsync(
+        TrackEntity track, MelodyBridgeDbContext db,
+        string? onlyProfileId = null, CancellationToken ct = default)
+        => (await ArchiveExtraCopiesDetailedAsync(track, db, onlyProfileId, ct)).Applied;
+
+    /// <summary>
+    /// Same as <see cref="ArchiveExtraCopiesAsync"/>, additionally reporting whether
+    /// any file or hardlink on disk was actually written or removed.
+    /// </summary>
+    public async Task<ArchiveCopyResult> ArchiveExtraCopiesDetailedAsync(
         TrackEntity track, MelodyBridgeDbContext db,
         string? onlyProfileId = null, CancellationToken ct = default)
     {
@@ -68,7 +80,7 @@ public sealed class ArchiveCopyService
             var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
                 .AnyAsync(profile => profile.Id == onlyProfileId
                     && profile.AlwaysInclude, ct);
-            if (!alwaysInclude) return false;
+            if (!alwaysInclude) return new ArchiveCopyResult(false, false);
         }
 
         // A one-profile backfill for a profile this playlist does not use
@@ -80,7 +92,7 @@ public sealed class ArchiveCopyService
         {
             var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
                 .AnyAsync(profile => profile.Id == onlyProfileId && profile.AlwaysInclude, ct);
-            if (!alwaysInclude) return false;
+            if (!alwaysInclude) return new ArchiveCopyResult(false, false);
         }
 
         var enabledProfiles = await db.ArchiveProfiles.AsNoTracking()
@@ -203,12 +215,13 @@ public sealed class ArchiveCopyService
                 db, track, stale.Select(row => row.ProfileId), ct);
             db.TrackArchiveCopies.RemoveRange(stale);
             await db.SaveChangesAsync(ct);
-            return true;
+            return new ArchiveCopyResult(true, false);
         }
 
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var cleanup = new List<(ArchiveProfileEntity Profile, string PreviousPath, string SourcePath, string NewPath)>();
+        var fileSystemChanged = false;
         foreach (var profile in profiles)
         {
             ct.ThrowIfCancellationRequested();
@@ -277,6 +290,7 @@ public sealed class ArchiveCopyService
             var isSourceSwitch = sourceChanged
                 && previousPath is { Length: > 0 };
 
+            var rowChanged = true;
             if (row.Path is { Length: > 0 } current
                 && PlaylistRules.PathEquals(current, preferred)
                 && !isSourceSwitch
@@ -284,12 +298,23 @@ public sealed class ArchiveCopyService
                 && File.Exists(current)
                 && new FileInfo(current).Length > 0)
             {
-                row.SizeBytes = new FileInfo(current).Length;
-                row.IsHardLink = HardLinks.SameFile(sourcePath, current);
-                row.SourceProfileId = sourceId;
-                row.Warning = null;
-                row.UpdatedAt = DateTime.UtcNow;
-                ClearWarning(track, profile.Name);
+                var size = new FileInfo(current).Length;
+                var isHardLink = HardLinks.SameFile(sourcePath, current);
+                var hadTrackWarning = !string.IsNullOrWhiteSpace(track.Warning);
+                rowChanged = row.SizeBytes != size
+                    || row.IsHardLink != isHardLink
+                    || !string.Equals(row.SourceProfileId, sourceId, StringComparison.Ordinal)
+                    || row.Warning != null;
+                if (rowChanged)
+                {
+                    row.SizeBytes = size;
+                    row.IsHardLink = isHardLink;
+                    row.SourceProfileId = sourceId;
+                    row.Warning = null;
+                    row.UpdatedAt = DateTime.UtcNow;
+                }
+                if (hadTrackWarning)
+                    ClearWarning(track, profile.Name);
             }
             else
             {
@@ -347,10 +372,11 @@ public sealed class ArchiveCopyService
                     if (!adopted
                         && profile.HardLink
                         && ArchiveCopier.NormalizeFormat(profile.Format) == "auto"
-                        && TryHardLinkArchive(sourcePath, target))
+                        && TryHardLinkArchive(sourcePath, target, out var createdNewLink))
                     {
                         Adopt(row, track, profile, target, null, true);
                         adopted = true;
+                        fileSystemChanged |= createdNewLink;
                     }
 
                     if (!adopted)
@@ -378,6 +404,7 @@ public sealed class ArchiveCopyService
 
                         if (result.Ok)
                         {
+                            fileSystemChanged = true;
                             row.Path = result.ArchivePath;
                             row.IsHardLink = false;
                             row.SourceProfileId = NormalizeSourceId(profile.SourceProfileId);
@@ -420,7 +447,8 @@ public sealed class ArchiveCopyService
 
             // Saved under the row lock, so the next writer sees the row
             // instead of creating a duplicate.
-            await db.SaveChangesAsync(ct);
+            if (rowChanged || db.ChangeTracker.HasChanges())
+                await db.SaveChangesAsync(ct);
 
             if (profile.ManagedBy is not null
                 && row.Path is { Length: > 0 } newPath
@@ -433,16 +461,20 @@ public sealed class ArchiveCopyService
             }
         }
 
-        await db.SaveChangesAsync(ct);
+        if (db.ChangeTracker.HasChanges())
+            await db.SaveChangesAsync(ct);
         foreach (var item in cleanup)
         {
             using var oldLock = await PathLockTable.Shared.AcquireAsync(
                 item.PreviousPath, ct);
-            await CleanupManagedPreviousAsync(
+            if (await CleanupManagedPreviousAsync(
                 db, track, item.Profile, item.PreviousPath, item.SourcePath,
-                item.NewPath, ct);
+                item.NewPath, ct))
+            {
+                fileSystemChanged = true;
+            }
         }
-        return true;
+        return new ArchiveCopyResult(true, fileSystemChanged);
     }
 
     /// <summary>
@@ -450,8 +482,9 @@ public sealed class ArchiveCopyService
     /// target or a filesystem without links returns false and the caller
     /// falls back to the normal copy.
     /// </summary>
-    private bool TryHardLinkArchive(string primaryPath, string targetPath)
+    private bool TryHardLinkArchive(string primaryPath, string targetPath, out bool createdNewLink)
     {
+        createdNewLink = false;
         try
         {
             var directory = Path.GetDirectoryName(targetPath);
@@ -460,6 +493,7 @@ public sealed class ArchiveCopyService
             if (File.Exists(targetPath))
                 return HardLinks.SameFile(primaryPath, targetPath);
             HardLinks.Create(targetPath, primaryPath);
+            createdNewLink = true;
             return true;
         }
         catch (Exception ex)
@@ -980,7 +1014,7 @@ public sealed class ArchiveCopyService
     /// is removed: the last link, a real copy, and the primary, default
     /// archive or selected source are always kept.
     /// </summary>
-    private async Task CleanupManagedPreviousAsync(
+    private async Task<bool> CleanupManagedPreviousAsync(
         MelodyBridgeDbContext db, TrackEntity track, ArchiveProfileEntity profile,
         string previousPath, string sourcePath, string newPath,
         CancellationToken ct)
@@ -992,33 +1026,35 @@ public sealed class ArchiveCopyService
             || PlaylistRules.PathEquals(previousPath, sourcePath)
             || !File.Exists(previousPath))
         {
-            return;
+            return false;
         }
 
-        if (await OwnedElsewhereAsync(db, track.Id, previousPath, ct)) return;
+        if (await OwnedElsewhereAsync(db, track.Id, previousPath, ct)) return false;
         if (await db.TrackArchiveCopies.AsNoTracking().AnyAsync(
                 copy => copy.TrackId == track.Id
                     && copy.ProfileId != profile.Id
                     && copy.Path == previousPath, ct))
         {
-            return;
+            return false;
         }
 
         if (HardLinks.LinkCount(previousPath) is not > 1)
         {
             _logger.LogInformation(
                 "Kept old Jellyfin file {Path}: it is the last link", previousPath);
-            return;
+            return false;
         }
 
         try
         {
             File.Delete(previousPath);
             _logger.LogInformation("Removed old Jellyfin link {Path}", previousPath);
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not remove old Jellyfin link {Path}", previousPath);
+            return false;
         }
     }
 

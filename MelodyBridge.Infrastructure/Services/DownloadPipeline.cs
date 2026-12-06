@@ -475,7 +475,8 @@ internal sealed class DownloadPipeline
         if (_downloadsLibrary is null) return;
         try
         {
-            await _downloadsLibrary.PublishTrackAsync(trackId, ct);
+            await _downloadsLibrary.PublishTrackAsync(
+                trackId, connectionId: null, fileJustChanged: true, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

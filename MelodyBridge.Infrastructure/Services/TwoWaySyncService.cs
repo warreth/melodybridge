@@ -149,6 +149,7 @@ public sealed class TwoWaySyncService
 
         var states = new Dictionary<string, PlaylistPollState>(StringComparer.Ordinal);
         var likedPlaylists = playlists.Where(IsLikedPlaylist).ToList();
+        var changedConnections = new HashSet<string>(StringComparer.Ordinal);
         foreach (var connection in connections)
         {
             ct.ThrowIfCancellationRequested();
@@ -187,7 +188,7 @@ public sealed class TwoWaySyncService
                     {
                         await PromoteAsync(
                             liked, connection, track, isLiked: true, library,
-                            pathMap, states, source, ct);
+                            pathMap, states, source, changedConnections, ct);
                     }
                 }
                 catch (Exception ex)
@@ -213,7 +214,7 @@ public sealed class TwoWaySyncService
                     foreach (var track in read.Tracks)
                         await PromoteAsync(
                             playlist, connection, track, isLiked: false, library,
-                            pathMap, states, source: null, ct);
+                            pathMap, states, source: null, changedConnections, ct);
                 }
                 catch (Exception ex)
                 {
@@ -222,6 +223,9 @@ public sealed class TwoWaySyncService
                         serverName, connection.Name);
                 }
             }
+
+            if (changedConnections.Contains(connection.Id) && _library is not null)
+                await _library.TriggerScanAsync(connection.Id, ct);
         }
     }
 
@@ -254,7 +258,9 @@ public sealed class TwoWaySyncService
         MediaServerLibraryTrack external, bool isLiked,
         LocalLibraryIndex library, ServerPathMap pathMap,
         Dictionary<string, PlaylistPollState> states,
-        PlaylistSourceEntity? source, CancellationToken ct)
+        PlaylistSourceEntity? source,
+        HashSet<string> changedConnections,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(external.Title)) return;
 
@@ -276,8 +282,9 @@ public sealed class TwoWaySyncService
             state.RemoveTombstone(recordingKey, external.ItemId);
         }
 
+        var mappedExternalPath = pathMap.ToApp(external.Path);
         var existing = state.Find(
-            external, externalMelodyId, pathMap.ToApp(external.Path));
+            external, externalMelodyId, mappedExternalPath);
         var found = FindLocalFile(library, external, pathMap, requested);
         var melodyId = existing?.MelodyId
             ?? found.Row?.MelodyId
@@ -293,22 +300,51 @@ public sealed class TwoWaySyncService
                 // A legacy source row predates the Origin column. Null is
                 // a source row, not a server-created one; giving it the
                 // server origin would let RemoveMissingAsync delete it.
-                row.Origin ??= TrackOrigins.Source;
+                var nextOrigin = row.Origin ?? TrackOrigins.Source;
                 // In the built-in multi-source playlist the source claim
                 // is the authority; a heart on a Spotify row must not pin
                 // the row past the removal of every source.
-                if (!playlist.IsSystemLiked)
-                    row.PinnedLocal = true;
-                row.ExternalId ??= external.ItemId;
-                row.IsLiked |= isLiked;
-                row.AddedAt ??= DateTime.UtcNow;
-                row.DownloadError = null;
-                row.Title = external.Title;
-                row.Artist = external.Artist;
-                row.Album = external.Album ?? row.Album;
-                row.DurationMs = (long?)external.Duration?.TotalMilliseconds ?? row.DurationMs;
-                row.Isrc = external.Isrc ?? row.Isrc;
-                row.RecordingMbid = external.RecordingMbid ?? row.RecordingMbid;
+                var nextPinned = !playlist.IsSystemLiked || row.PinnedLocal;
+                var nextExternalId = row.ExternalId ?? external.ItemId;
+                var nextIsLiked = row.IsLiked | isLiked;
+                var nextAddedAt = row.AddedAt ?? DateTime.UtcNow;
+                var nextDownloadError = (row.AutoUpgradeAttempted && row.DownloadStatus == "failed")
+                    ? row.DownloadError
+                    : null;
+                var nextAlbum = external.Album ?? row.Album;
+                var nextDurationMs = (long?)external.Duration?.TotalMilliseconds ?? row.DurationMs;
+                var nextIsrc = external.Isrc ?? row.Isrc;
+                var nextMbid = external.RecordingMbid ?? row.RecordingMbid;
+
+                var changed = !string.Equals(row.Origin, nextOrigin, StringComparison.Ordinal)
+                    || row.PinnedLocal != nextPinned
+                    || !string.Equals(row.ExternalId, nextExternalId, StringComparison.Ordinal)
+                    || row.IsLiked != nextIsLiked
+                    || row.AddedAt != nextAddedAt
+                    || !string.Equals(row.DownloadError, nextDownloadError, StringComparison.Ordinal)
+                    || !string.Equals(row.Title, external.Title, StringComparison.Ordinal)
+                    || !string.Equals(row.Artist, external.Artist, StringComparison.Ordinal)
+                    || !string.Equals(row.Album, nextAlbum, StringComparison.Ordinal)
+                    || row.DurationMs != nextDurationMs
+                    || !string.Equals(row.Isrc, nextIsrc, StringComparison.Ordinal)
+                    || !string.Equals(row.RecordingMbid, nextMbid, StringComparison.Ordinal);
+
+                if (changed)
+                {
+                    row.Origin = nextOrigin;
+                    row.PinnedLocal = nextPinned;
+                    row.ExternalId = nextExternalId;
+                    row.IsLiked = nextIsLiked;
+                    row.AddedAt = nextAddedAt;
+                    row.DownloadError = nextDownloadError;
+                    row.Title = external.Title;
+                    row.Artist = external.Artist;
+                    row.Album = nextAlbum;
+                    row.DurationMs = nextDurationMs;
+                    row.Isrc = nextIsrc;
+                    row.RecordingMbid = nextMbid;
+                    await SaveAsync(db, ct);
+                }
             }
             else
             {
@@ -335,13 +371,14 @@ public sealed class TwoWaySyncService
                     AddedAt = DateTime.UtcNow,
                 };
                 db.Tracks.Add(row);
+                await SaveAsync(db, ct);
             }
-            await SaveAsync(db, ct);
             if (source is not null)
             {
                 await LikedPlaylistService.AddTrackSourceCoreAsync(
                     db, row.Id, source.Id, external.ItemId, ct);
-                await SaveAsync(db, ct);
+                if (db.ChangeTracker.HasChanges())
+                    await SaveAsync(db, ct);
             }
             if (existing is null)
             {
@@ -362,7 +399,8 @@ public sealed class TwoWaySyncService
         // A previous automatic attempt is still visible in Needs attention.
         // A metadata edit that changed the title or artist must not start a
         // second download for the same recording.
-        if (row.AutoUpgradeAttempted || state.HasAttempted(external))
+        if (row.AutoUpgradeAttempted
+            || state.HasAttempted(external, externalMelodyId, mappedExternalPath))
         {
             _logger.LogInformation(
                 "2-way sync left '{Title}' in '{Playlist}': its one automatic upgrade was already attempted",
@@ -393,8 +431,13 @@ public sealed class TwoWaySyncService
                     await SaveAsync(linkDb, ct);
                     state.Refresh(linkedRow);
                     if (playlist.IsSystemLiked && _library is not null)
-                        await _library.PublishTrackAsync(
-                            linkedRow.Id, connection.Id, ct);
+                    {
+                        if (await _library.PublishWithoutScanAsync(
+                                linkedRow.Id, connection.Id, ct))
+                        {
+                            changedConnections.Add(connection.Id);
+                        }
+                    }
                     _logger.LogInformation(
                         "2-way sync linked '{Title}' from {Path} into '{Playlist}' (no download)",
                         row.Title, found.Path, playlist.Name);
@@ -412,6 +455,7 @@ public sealed class TwoWaySyncService
             if (upgradeRow.DownloadStatus == "downloaded")
                 upgradeRow.DownloadStatus = "pending";
             await SaveAsync(upgradeDb, ct);
+            state.Refresh(upgradeRow);
         }
 
         var result = await _store.DownloadTrackAsync(row.Id, ct);
@@ -1476,11 +1520,23 @@ public sealed class TwoWaySyncService
             return null;
         }
 
-        public bool HasAttempted(MediaServerLibraryTrack external)
+        public bool HasAttempted(
+            MediaServerLibraryTrack external, string melodyId, string? appPath)
         {
+            if (appPath is not null
+                && _byPath.TryGetValue(PathKey(appPath), out var byPath)
+                && byPath.AutoUpgradeAttempted)
+            {
+                return true;
+            }
             if (!string.IsNullOrWhiteSpace(external.ItemId)
                 && _byExternal.TryGetValue(external.ItemId, out var byItem)
                 && byItem.AutoUpgradeAttempted)
+            {
+                return true;
+            }
+            if (_byMelody.TryGetValue(melodyId, out var byMelody)
+                && byMelody.AutoUpgradeAttempted)
             {
                 return true;
             }

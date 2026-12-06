@@ -29,6 +29,8 @@ public static class TaglibHelper
         try
         {
             using var file = TagLib.File.Create(filePath);
+            if (string.Equals(ReadMelodyId(file), melodyId, StringComparison.Ordinal))
+                return;
 
             // Path 1: Xiph comment (Ogg Vorbis, Opus, FLAC). Checked first because
             // GetTag(Id3v2, create:true) would fabricate an ID3v2 tag inside FLAC,
@@ -88,15 +90,22 @@ public static class TaglibHelper
         try
         {
             using var file = TagLib.File.Create(filePath);
+            var existingIsrc = ReadExternalId(file, "ISRC");
+            var existingMbid = ReadExternalId(file, "MUSICBRAINZ_TRACKID");
+            var needIsrc = !string.IsNullOrWhiteSpace(isrc)
+                && !string.Equals(existingIsrc, isrc, StringComparison.Ordinal);
+            var needMbid = !string.IsNullOrWhiteSpace(recordingMbid)
+                && !string.Equals(existingMbid, recordingMbid, StringComparison.Ordinal);
+            if (!needIsrc && !needMbid) return;
+
             var wrote = false;
             try
             {
                 var xiph = file.GetTag(TagTypes.Xiph, false) as TagLib.Ogg.XiphComment;
                 if (xiph is not null)
                 {
-                    if (!string.IsNullOrWhiteSpace(isrc)) xiph.SetField("ISRC", isrc);
-                    if (!string.IsNullOrWhiteSpace(recordingMbid))
-                        xiph.SetField("MUSICBRAINZ_TRACKID", recordingMbid);
+                    if (needIsrc) xiph.SetField("ISRC", isrc!);
+                    if (needMbid) xiph.SetField("MUSICBRAINZ_TRACKID", recordingMbid!);
                     wrote = true;
                 }
             }
@@ -109,12 +118,12 @@ public static class TaglibHelper
                     var id3v2 = file.GetTag(TagTypes.Id3v2, false) as TagLib.Id3v2.Tag;
                     if (id3v2 is not null)
                     {
-                        if (!string.IsNullOrWhiteSpace(isrc))
+                        if (needIsrc)
                             TagLib.Id3v2.UserTextInformationFrame.Get(id3v2, "ISRC", true).Text =
-                                new[] { isrc };
-                        if (!string.IsNullOrWhiteSpace(recordingMbid))
+                                new[] { isrc! };
+                        if (needMbid)
                             TagLib.Id3v2.UserTextInformationFrame.Get(
-                                id3v2, "MUSICBRAINZ_TRACKID", true).Text = new[] { recordingMbid };
+                                id3v2, "MUSICBRAINZ_TRACKID", true).Text = new[] { recordingMbid! };
                         wrote = true;
                     }
                 }
@@ -125,12 +134,11 @@ public static class TaglibHelper
             {
                 var lines = (file.Tag.Comment ?? string.Empty)
                     .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                    .Where(line => !line.StartsWith("ISRC=", StringComparison.Ordinal)
-                        && !line.StartsWith("MUSICBRAINZ_TRACKID=", StringComparison.Ordinal))
+                    .Where(line => (!needIsrc || !line.StartsWith("ISRC=", StringComparison.Ordinal))
+                        && (!needMbid || !line.StartsWith("MUSICBRAINZ_TRACKID=", StringComparison.Ordinal)))
                     .ToList();
-                if (!string.IsNullOrWhiteSpace(isrc)) lines.Add("ISRC=" + isrc);
-                if (!string.IsNullOrWhiteSpace(recordingMbid))
-                    lines.Add("MUSICBRAINZ_TRACKID=" + recordingMbid);
+                if (needIsrc) lines.Add("ISRC=" + isrc);
+                if (needMbid) lines.Add("MUSICBRAINZ_TRACKID=" + recordingMbid);
                 file.Tag.Comment = string.Join("\n", lines);
             }
 
@@ -155,6 +163,18 @@ public static class TaglibHelper
         try
         {
             using var file = TagLib.File.Create(filePath);
+            return ReadExternalId(file, field);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ReadExternalId(TagLib.File file, string field)
+    {
+        try
+        {
             var xiph = file.GetTag(TagTypes.Xiph, false) as TagLib.Ogg.XiphComment;
             var fromXiph = xiph?.GetField(field)?.FirstOrDefault();
             if (!string.IsNullOrWhiteSpace(fromXiph)) return fromXiph;
@@ -192,17 +212,57 @@ public static class TaglibHelper
         try
         {
             using var file = TagLib.File.Create(filePath);
-            if (!string.IsNullOrWhiteSpace(title)) file.Tag.Title = title;
-            if (!string.IsNullOrWhiteSpace(artist)) file.Tag.Performers = new[] { artist };
-            if (!string.IsNullOrWhiteSpace(album)) file.Tag.Album = album;
-            if (!string.IsNullOrWhiteSpace(albumArtist)) file.Tag.AlbumArtists = new[] { albumArtist };
-            if (track is > 0) file.Tag.Track = track.Value;
-            if (year is > 0) file.Tag.Year = year.Value;
-            if (coverArt is { Length: > 0 })
+            var changed = false;
+            if (!string.IsNullOrWhiteSpace(title)
+                && !string.Equals(file.Tag.Title, title, StringComparison.Ordinal))
+            {
+                file.Tag.Title = title;
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(artist)
+                && !(file.Tag.Performers is { Length: 1 } p && string.Equals(p[0], artist, StringComparison.Ordinal)))
+            {
+                file.Tag.Performers = new[] { artist };
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(album)
+                && !string.Equals(file.Tag.Album, album, StringComparison.Ordinal))
+            {
+                file.Tag.Album = album;
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(albumArtist)
+                && !(file.Tag.AlbumArtists is { Length: 1 } a && string.Equals(a[0], albumArtist, StringComparison.Ordinal)))
+            {
+                file.Tag.AlbumArtists = new[] { albumArtist };
+                changed = true;
+            }
+            if (track is > 0 && file.Tag.Track != track.Value)
+            {
+                file.Tag.Track = track.Value;
+                changed = true;
+            }
+            if (year is > 0 && file.Tag.Year != year.Value)
+            {
+                file.Tag.Year = year.Value;
+                changed = true;
+            }
+            if (coverArt is { Length: > 0 }
+                && !(file.Tag.Pictures is { Length: 1 } pics
+                     && pics[0].Data?.Data is { } existingBytes
+                     && existingBytes.AsSpan().SequenceEqual(coverArt)))
+            {
                 file.Tag.Pictures = new[] { new TagLib.Picture(coverArt) };
-            if (!string.IsNullOrWhiteSpace(lyrics))
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(lyrics)
+                && !string.Equals(file.Tag.Lyrics, lyrics, StringComparison.Ordinal))
+            {
                 file.Tag.Lyrics = lyrics;
-            file.Save();
+                changed = true;
+            }
+            if (changed)
+                file.Save();
         }
         catch
         {

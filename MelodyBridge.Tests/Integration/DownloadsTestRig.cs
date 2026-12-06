@@ -128,6 +128,7 @@ internal sealed class DownloadsTestRig : IAsyncDisposable
         Library = new DownloadsLibraryService(
             DbFactory, Downloads, Profiles, ArchiveProfiles, ArchiveCopies, Readers,
             NullLogger<DownloadsLibraryService>.Instance, LikedFavorites);
+        Library.BatchCoalesceDelayOverride = TimeSpan.Zero;
         DownloadManager = new FakeDownloadManager();
         Store = new PlaylistStore(
             DbFactory, Array.Empty<ISourceProvider>(), DownloadManager,
@@ -267,7 +268,10 @@ internal sealed class DownloadsTestRig : IAsyncDisposable
         string? isrc = null, string? mbid = null)
     {
         Directory.CreateDirectory(folder);
-        var path = Path.Combine(folder, fileName);
+        var safeName = fileName;
+        foreach (var ch in Path.GetInvalidFileNameChars())
+            safeName = safeName.Replace(ch, '_');
+        var path = Path.Combine(folder, safeName);
         File.Copy(source, path, overwrite: true);
         TaglibHelper.WriteMelodyId(path, melodyId);
         TaglibHelper.WriteExternalIds(path, isrc, mbid);

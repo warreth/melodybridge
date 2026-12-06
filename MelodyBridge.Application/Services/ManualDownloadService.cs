@@ -231,7 +231,8 @@ public sealed class ManualDownloadService
             {
                 var library = scope.ServiceProvider.GetService<DownloadsLibraryService>();
                 if (library is not null)
-                    await library.PublishTrackAsync(row.Id, ct);
+                    await library.PublishTrackAsync(
+                        row.Id, connectionId: null, fileJustChanged: true, ct);
             }
         }
         catch (Exception ex)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using MelodyBridge.Core;
 using Microsoft.Extensions.Logging;
@@ -27,6 +28,15 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
 
     /// <summary>Delay between scan-resolution polls. Tests shorten it.</summary>
     public static TimeSpan WaitPollInterval { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Minimum interval between Library/Refresh requests per Jellyfin server.</summary>
+    public static TimeSpan ScanCooldown { get; set; } = TimeSpan.FromSeconds(90);
+
+    private static readonly ConcurrentDictionary<string, DateTime> LastScanTriggered =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Clears recorded scan cooldown timestamps (intended for tests).</summary>
+    public static void ResetScanCooldown() => LastScanTriggered.Clear();
 
     public async Task<IReadOnlyList<MediaServerLibraryTrack>> GetFavoriteTracksAsync(
         MediaServerConnection connection, CancellationToken ct = default)
@@ -151,6 +161,25 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
     public async Task<bool> TriggerScanAsync(
         MediaServerConnection connection, CancellationToken ct = default)
     {
+        var serverKey = NormalizePath(connection.BaseUrl);
+        var cooldown = ScanCooldown;
+        if (cooldown > TimeSpan.Zero
+            && LastScanTriggered.TryGetValue(serverKey, out var last)
+            && DateTime.UtcNow - last < cooldown)
+        {
+            _logger.LogDebug(
+                "Skipping Jellyfin library scan for {BaseUrl}: cooldown active", connection.BaseUrl);
+            return true;
+        }
+
+        if (await IsLibraryScanRunningAsync(connection, ct))
+        {
+            _logger.LogDebug(
+                "Skipping Jellyfin library scan for {BaseUrl}: a scan task is already running",
+                connection.BaseUrl);
+            return true;
+        }
+
         try
         {
             using var request = Request(connection, "Library/Refresh", HttpMethod.Post);
@@ -161,11 +190,43 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
                     "Jellyfin library scan was refused with HTTP {Status}", (int)response.StatusCode);
                 return false;
             }
+            LastScanTriggered[serverKey] = DateTime.UtcNow;
             return true;
         }
         catch (Exception ex)
         {
             _logger.LogInformation(ex, "Jellyfin library scan could not be requested");
+            return false;
+        }
+    }
+
+    private async Task<bool> IsLibraryScanRunningAsync(
+        MediaServerConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            using var request = Request(connection, "ScheduledTasks", HttpMethod.Get);
+            using var response = await _http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode) return false;
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            if (document.RootElement.ValueKind != JsonValueKind.Array) return false;
+            foreach (var task in document.RootElement.EnumerateArray())
+            {
+                var key = Text(task, "Key");
+                if (!string.Equals(key, "RefreshLibrary", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var state = Text(task, "State");
+                if (string.Equals(state, "Running", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(state, "Cancelling", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        catch
+        {
             return false;
         }
     }

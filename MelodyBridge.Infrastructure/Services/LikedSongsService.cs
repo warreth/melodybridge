@@ -106,7 +106,8 @@ public sealed class LikedSongsService
                 complete: IsComplete(fetched), progress: progress, ct: ct);
             await MarkSourceAsync(source.Id, null, ct);
             var playlist = await _liked.EnsureAsync(ct);
-            await PublishAsync(playlist.Id, ct);
+            await PublishAsync(
+                playlist.Id, pushFavorites: merge.Added > 0 || merge.FilesReused > 0, ct);
             return new LikedImportResult(
                 playlist.Id, playlist.Name, playlist.TrackCount,
                 merge.Added, merge.Merged, merge.FilesReused, source.Id);
@@ -151,7 +152,8 @@ public sealed class LikedSongsService
                 complete: IsComplete(fetched), progress: progress, ct: ct);
             await MarkSourceAsync(sourceId, null, ct);
             var playlist = await _liked.EnsureAsync(ct);
-            await PublishAsync(playlist.Id, ct);
+            await PublishAsync(
+                playlist.Id, pushFavorites: result.Added > 0 || result.FilesReused > 0, ct);
             return result;
         }
         catch (Exception ex)
@@ -546,7 +548,7 @@ public sealed class LikedSongsService
     }
 
     /// <summary>Runs the managed-link and push steps for the downloaded rows.</summary>
-    private async Task PublishAsync(string playlistId, CancellationToken ct)
+    private async Task PublishAsync(string playlistId, bool pushFavorites, CancellationToken ct)
     {
         if (_library is null) return;
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -556,8 +558,7 @@ public sealed class LikedSongsService
                 && track.CurrentPath != null)
             .Select(track => track.Id)
             .ToListAsync(ct);
-        foreach (var id in ids)
-            await _library.PublishTrackAsync(id, ct: ct);
+        await _library.PublishBatchAsync(ids, pushFavorites: pushFavorites, ct: ct);
     }
 
     private Task<PlaylistEntity> AddSeparateAsync(
