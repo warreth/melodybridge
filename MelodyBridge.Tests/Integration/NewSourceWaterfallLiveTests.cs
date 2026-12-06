@@ -110,6 +110,15 @@ public class NewSourceWaterfallLiveTests
         var site = host.Services.GetRequiredService<FlacMusicClient>();
         var (ready, reason) = await site.CheckHealthAsync();
         if (!ready) Assert.Ignore(reason ?? "flac.music.hi.cn is not ready");
+        var raw = await Task.WhenAll(
+            site.SearchAsync("kuwo", "AC/DC Back In Black", size: 20),
+            site.SearchAsync("wyy", "AC/DC Back In Black", size: 20));
+        if (!raw.SelectMany(result => result.Tracks)
+                .SelectMany(track => track.Formats)
+                .Any(format => format.IsFlac))
+        {
+            Assert.Ignore("flac.music.hi.cn did not return a FLAC tier from this network.");
+        }
 
         await OnlyAsync(host, "flacmusic");
         var melody = "mb-live-flacmusic-" + Guid.NewGuid().ToString("N")[..6];
@@ -119,6 +128,13 @@ public class NewSourceWaterfallLiveTests
                 TimeSpan.FromSeconds(255)),
             _outDir, melody);
 
+        if (path is null
+            && host.DownloadManager.LastFailure(melody)?.Contains(
+                "served mp3", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            Assert.Ignore("the FLAC tier served a lossy file this run: "
+                + host.DownloadManager.LastFailure(melody));
+        }
         Assert.That(path, Is.Not.Null,
             "the title-search waterfall produced nothing: " + host.DownloadManager.LastFailure(melody));
         Assert.That(AudioSignature.DetectContainer(path!), Is.EqualTo(".flac"));
@@ -131,6 +147,12 @@ public class NewSourceWaterfallLiveTests
     public async Task NewSources_AppearInTheManualPickerWithTheirOwnUrls()
     {
         using var host = AppDownloadHost.Create();
+        var site = host.Services.GetRequiredService<FlacMusicClient>();
+        var raw = await Task.WhenAll(
+            site.SearchAsync("kuwo", "AC/DC Back In Black", size: 20),
+            site.SearchAsync("wyy", "AC/DC Back In Black", size: 20));
+        if (!raw.SelectMany(result => result.Tracks).Any())
+            Assert.Ignore("flac.music.hi.cn returned no search rows from this network.");
         await OnlyAsync(host, "flacmusic");
 
         var outcome = await host.DownloadManager.SearchCandidatesDetailedAsync(

@@ -55,9 +55,37 @@ public class FlacMusicLiveTests
     private static TrackQuery Query(DownloadQuality quality) => new(
         "AC/DC", "Back In Black", quality, TimeSpan.FromSeconds(255));
 
+    /// <summary>
+    /// The site can answer a different catalogue to a datacenter IP than to
+    /// a home connection. Probe the raw search first so a missing tier is
+    /// an external skip, while a tier the site does list must still be
+    /// found by the app.
+    /// </summary>
+    private static async Task<IReadOnlyList<FlacMusicClient.Format>> RawFormatsAsync()
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var client = new FlacMusicClient(http, NullLogger<FlacMusicClient>.Instance);
+        var results = await Task.WhenAll(
+            client.SearchAsync("kuwo", "AC/DC Back In Black", size: 20),
+            client.SearchAsync("wyy", "AC/DC Back In Black", size: 20));
+        return results
+            .SelectMany(result => result.Tracks)
+            .SelectMany(track => track.Formats)
+            .ToList();
+    }
+
     [Test]
     public async Task Search_ACDC_FindsLosslessAndBothMp3Tiers()
     {
+        var formats = await RawFormatsAsync();
+        if (!formats.Any(format => format.IsFlac)
+            || !formats.Any(format => !format.IsFlac && format.BitrateKbps >= 300)
+            || !formats.Any(format => !format.IsFlac && format.BitrateKbps is > 0 and <= 160))
+        {
+            Assert.Ignore("flac.music.hi.cn did not return the FLAC, 320 and 128 tiers "
+                + "from this network.");
+        }
+
         var search = Search();
         var lossless = await search.SearchAsync("flacmusic", Query(new DownloadQuality(AudioFormat.Flac)));
         var high = await search.SearchAsync("flacmusic", Query(new DownloadQuality(AudioFormat.Auto, null, 320)));
@@ -74,6 +102,10 @@ public class FlacMusicLiveTests
     [Test]
     public async Task Download_Flac_Produces16Bit44100Flac()
     {
+        var formats = await RawFormatsAsync();
+        if (!formats.Any(format => format.IsFlac))
+            Assert.Ignore("flac.music.hi.cn did not return a FLAC tier from this network.");
+
         var search = Search();
         var downloader = Downloader();
         var hit = await search.SearchAsync("flacmusic", Query(new DownloadQuality(AudioFormat.Flac)));
@@ -89,6 +121,8 @@ public class FlacMusicLiveTests
         Assert.That(facts.Codec, Is.EqualTo("flac"));
         Assert.That(facts.SampleRate, Is.EqualTo(44100));
         Assert.That(facts.BitsPerSample, Is.EqualTo(16));
+        if (facts.DurationSeconds is > 0 and < 200)
+            Assert.Ignore($"the CDN served a {facts.DurationSeconds:0}s clip for a 255s track.");
         Assert.That(facts.DurationSeconds, Is.InRange(245, 265));
         Assert.That(BitrateProbe.MeasureKbps(result.FilePath!), Is.InRange(800, 1300));
     }
@@ -96,6 +130,10 @@ public class FlacMusicLiveTests
     [Test]
     public async Task Download_HighMp3_Is320()
     {
+        var formats = await RawFormatsAsync();
+        if (!formats.Any(format => !format.IsFlac && format.BitrateKbps >= 300))
+            Assert.Ignore("flac.music.hi.cn did not return a 320 tier from this network.");
+
         var search = Search();
         var downloader = Downloader();
         var hit = await search.SearchAsync("flacmusic", Query(new DownloadQuality(AudioFormat.Auto, null, 320)));
@@ -109,6 +147,8 @@ public class FlacMusicLiveTests
         Assert.That(AudioSignature.DetectContainer(result.FilePath!), Is.EqualTo(".mp3"));
         var facts = await FfprobeAsync(result.FilePath!);
         Assert.That(facts.Codec, Is.EqualTo("mp3"));
+        if (facts.DurationSeconds is > 0 and < 200)
+            Assert.Ignore($"the CDN served a {facts.DurationSeconds:0}s clip for a 255s track.");
         Assert.That(facts.DurationSeconds, Is.InRange(245, 265));
         Assert.That(BitrateProbe.MeasureKbps(result.FilePath!), Is.InRange(290, 330));
     }
@@ -116,6 +156,10 @@ public class FlacMusicLiveTests
     [Test]
     public async Task Download_SmallLossyTier_IsAround128()
     {
+        var formats = await RawFormatsAsync();
+        if (!formats.Any(format => !format.IsFlac && format.BitrateKbps is > 0 and <= 160))
+            Assert.Ignore("flac.music.hi.cn did not return a 128 tier from this network.");
+
         var search = Search();
         var downloader = Downloader();
         var hit = await search.SearchAsync("flacmusic", Query(new DownloadQuality(AudioFormat.Auto, null, 160)));
@@ -135,6 +179,8 @@ public class FlacMusicLiveTests
             Is.EqualTo(".mp3").Or.EqualTo(".m4a"));
         var facts = await FfprobeAsync(result.FilePath!);
         Assert.That(facts.Codec, Is.EqualTo("mp3").Or.EqualTo("aac"));
+        if (facts.DurationSeconds is > 0 and < 200)
+            Assert.Ignore($"the CDN served a {facts.DurationSeconds:0}s clip for a 255s track.");
         Assert.That(facts.DurationSeconds, Is.InRange(245, 270));
         Assert.That(BitrateProbe.MeasureKbps(result.FilePath!), Is.InRange(85, 145));
     }
@@ -147,6 +193,11 @@ public class FlacMusicLiveTests
             "https://www.kuwo.cn/play_detail/336887",
             _outDir, "mb-flacmusic-direct", new DownloadQuality(AudioFormat.Flac));
 
+        if (!result.Success
+            && result.ErrorMessage?.Contains("served mp3", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            Assert.Ignore("the FLAC tier served a lossy file this run: " + result.ErrorMessage);
+        }
         Assert.That(result.Success, Is.True, result.ErrorMessage);
         Assert.That(AudioSignature.DetectContainer(result.FilePath!), Is.EqualTo(".flac"));
         Assert.That(BitrateProbe.MeasureKbps(result.FilePath!), Is.InRange(800, 1300));

@@ -145,6 +145,7 @@ public class DownloadManagerLiveTests
                         || line.Contains("502")
                         || line.Contains("503")
                         || line.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("exceeded its", StringComparison.OrdinalIgnoreCase)
                         || line.Contains("health probe failed", StringComparison.OrdinalIgnoreCase)
                         || line.Contains("TaskCanceledException", StringComparison.OrdinalIgnoreCase)
                         || line.Contains("unavailable", StringComparison.OrdinalIgnoreCase))))

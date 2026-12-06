@@ -12,9 +12,21 @@ namespace MelodyBridge.Infrastructure.Downloaders;
 internal static class YtDlpProcess
 {
     private static readonly Lazy<string?> Binary = new(ResolveBinary);
+    private static readonly Lazy<string?> JsRuntime = new(ResolveJsRuntime);
 
     /// <summary>Resolved yt-dlp binary path, or null when not installed.</summary>
     public static string? BinaryPath => Binary.Value;
+
+    /// <summary>
+    /// The JavaScript runtime yt-dlp should use for YouTube extraction.
+    /// Recent yt-dlp releases need one for the player response; deno is
+    /// the built-in default, but a host or slim image often has node.
+    /// </summary>
+    public static string? JsRuntimeName => JsRuntime.Value;
+
+    /// <summary>The global arguments that enable the runtime, when one exists.</summary>
+    public static IReadOnlyList<string> JsRuntimeArguments =>
+        JsRuntime.Value is { } runtime ? ["--js-runtimes", runtime] : [];
 
     /// <summary>
     /// Download arguments shared by the yt-dlp-backed plugins. Always
@@ -290,6 +302,11 @@ internal static class YtDlpProcess
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        // YouTube's player response needs a JS runtime on current yt-dlp.
+        // The flag is global, so every call (search, probe, download)
+        // gets it before its own arguments.
+        foreach (var arg in JsRuntimeArguments)
+            psi.ArgumentList.Add(arg);
         foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
 
@@ -333,6 +350,19 @@ internal static class YtDlpProcess
         {
             var found = FindOnPath(name);
             if (found is not null) return found;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The first supported runtime on PATH. yt-dlp expects the runtime
+    /// name, not a full path, when it can resolve it from PATH itself.
+    /// </summary>
+    private static string? ResolveJsRuntime()
+    {
+        foreach (var name in new[] { "deno", "node", "bun", "qjs" })
+        {
+            if (FindOnPath(name) is not null) return name;
         }
         return null;
     }
