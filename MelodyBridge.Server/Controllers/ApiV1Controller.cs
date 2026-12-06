@@ -155,7 +155,7 @@ public sealed class ApiV1Controller : ControllerBase
     public async Task<IActionResult> DownloadsSettings(CancellationToken ct)
     {
         var playlist = await _downloads.EnsureAsync(ct);
-        return Ok(SettingsBody(playlist));
+        return Ok(await SettingsBodyAsync(playlist, ct));
     }
 
     [HttpPut("downloads-playlist/settings")]
@@ -179,14 +179,22 @@ public sealed class ApiV1Controller : ControllerBase
         }
 
         var playlist = await _downloads.EnsureAsync(ct);
-        await _downloads.UpdateSettingsAsync(
-            request.RetentionDays,
-            request.MaxGb is { } gb ? (long)(gb * 1024 * 1024 * 1024) : null,
-            request.Quality,
-            request.ManagedConnectionId,
-            ct: ct);
+        try
+        {
+            await _downloads.UpdateSettingsAsync(
+                request.RetentionDays,
+                request.MaxGb is { } gb ? (long)(gb * 1024 * 1024 * 1024) : null,
+                request.Quality,
+                request.ManagedConnectionId,
+                targetDirectory: request.TargetDirectory,
+                ct: ct);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
         var updated = await _downloads.GetAsync(ct) ?? playlist;
-        return Ok(SettingsBody(updated));
+        return Ok(await SettingsBodyAsync(updated, ct));
     }
 
     [HttpGet("connections/default")]
@@ -350,18 +358,27 @@ public sealed class ApiV1Controller : ControllerBase
         return await ApiCredentialExport.IsAllowedAsync(_settings, ct) ? true : null;
     }
 
-    private static object SettingsBody(PlaylistEntity playlist) => new
+    private async Task<object> SettingsBodyAsync(PlaylistEntity playlist, CancellationToken ct)
     {
-        playlist_id = playlist.Id,
-        name = playlist.Name,
-        retention_days = DownloadsPlaylistService.EffectiveRetentionDays(playlist),
-        max_gb = Math.Round(
-            DownloadsPlaylistService.EffectiveMaxBytes(playlist) / 1024d / 1024d / 1024d, 2),
-        max_bytes = DownloadsPlaylistService.EffectiveMaxBytes(playlist),
-        quality = playlist.PreferredFormat,
-        quality_name = ApiTrackFormats.QualityName(playlist.PreferredFormat),
-        managed_connection_id = playlist.DownloadsManagedConnectionId,
-    };
+        var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+        var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+        var effectiveDirectory = PlaylistStore.EffectivePlaylistFolder(
+            playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+        return new
+        {
+            playlist_id = playlist.Id,
+            name = playlist.Name,
+            retention_days = DownloadsPlaylistService.EffectiveRetentionDays(playlist),
+            max_gb = Math.Round(
+                DownloadsPlaylistService.EffectiveMaxBytes(playlist) / 1024d / 1024d / 1024d, 2),
+            max_bytes = DownloadsPlaylistService.EffectiveMaxBytes(playlist),
+            quality = playlist.PreferredFormat,
+            quality_name = ApiTrackFormats.QualityName(playlist.PreferredFormat),
+            managed_connection_id = playlist.DownloadsManagedConnectionId,
+            target_directory = playlist.TargetDirectory,
+            effective_directory = effectiveDirectory,
+        };
+    }
 
     private static object ConnectionBody(
         DefaultConnectionView view, bool includeSecrets) => new
@@ -421,4 +438,6 @@ public sealed class DownloadsSettingsRequest
     public string? Quality { get; set; }
     [JsonPropertyName("managed_connection_id")]
     public string? ManagedConnectionId { get; set; }
+    [JsonPropertyName("target_directory")]
+    public string? TargetDirectory { get; set; }
 }

@@ -511,10 +511,16 @@ internal sealed class PlaylistQueries
         entity.AutoSyncEnabled = autoSync;
         entity.AutoSyncIntervalMinutes = autoSync ? intervalMinutes : null;
         // Empty clears the per-playlist override, null leaves it alone.
-        // The built-in Downloads folder is fixed to the music root; the
-        // cleanup path guard must not have to trust an edited path.
-        if (targetDirectory is not null && !entity.IsSystem)
-            entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
+        // Downloads stays constrained inside the music path; Liked Songs
+        // keeps its managed folder untouched.
+        if (targetDirectory is not null)
+        {
+            if (entity.IsSystemDownloads)
+                await DownloadsPlaylistService.ApplyTargetDirectoryAsync(
+                    db, _settings, entity, targetDirectory, ct);
+            else if (!entity.IsSystem)
+                entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
+        }
         if (syncMode is not null) entity.SyncMode = syncMode.Value.ToString();
         if (preferredFormat is { Length: > 0 } fmt)
             entity.PreferredFormat = PlaylistStore.IsValidFormat(fmt) ? fmt : "auto";
@@ -547,10 +553,15 @@ internal sealed class PlaylistQueries
             ? schedule.IntervalMinutes
             : null;
         // Empty clears the per-playlist override (the default music path
-        // takes over again), null leaves the stored value. The built-in
-        // Downloads folder is owned by the system row.
-        if (targetDirectory is not null && !entity.IsSystem)
-            entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
+        // takes over again), null leaves the stored value.
+        if (targetDirectory is not null)
+        {
+            if (entity.IsSystemDownloads)
+                await DownloadsPlaylistService.ApplyTargetDirectoryAsync(
+                    db, _settings, entity, targetDirectory, ct);
+            else if (!entity.IsSystem)
+                entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
+        }
         if (syncMode is not null) entity.SyncMode = syncMode.Value.ToString();
         if (preferredFormat is { Length: > 0 } fmt)
             entity.PreferredFormat = PlaylistStore.IsValidFormat(fmt) ? fmt : "auto";

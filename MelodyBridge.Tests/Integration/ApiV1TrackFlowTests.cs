@@ -721,6 +721,32 @@ public class ApiV1TrackFlowTests
         });
     }
 
+    [Test]
+    public async Task DownloadsSettings_UpdatesAndValidatesTargetDirectory()
+    {
+        var controller = NewController();
+        var customFolder = Path.Combine(_rig.MusicPath, "ApiDownloads");
+
+        var okResult = await controller.UpdateDownloadsSettings(
+            new MelodyBridge.Server.Controllers.DownloadsSettingsRequest
+            {
+                TargetDirectory = customFolder,
+            },
+            CancellationToken.None);
+        Assert.That(okResult, Is.InstanceOf<OkObjectResult>());
+
+        var stored = await _rig.Downloads.GetAsync();
+        Assert.That(stored!.TargetDirectory, Is.EqualTo(Path.GetFullPath(customFolder)));
+
+        var badResult = await controller.UpdateDownloadsSettings(
+            new MelodyBridge.Server.Controllers.DownloadsSettingsRequest
+            {
+                TargetDirectory = Path.Combine(_rig.Root, "outside-music"),
+            },
+            CancellationToken.None);
+        Assert.That(badResult, Is.InstanceOf<BadRequestObjectResult>());
+    }
+
     private ApiV1Controller NewController()
     {
         var backfill = new ArchiveBackfillService(

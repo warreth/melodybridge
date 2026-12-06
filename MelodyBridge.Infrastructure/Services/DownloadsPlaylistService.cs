@@ -325,9 +325,87 @@ public sealed class DownloadsPlaylistService
             ?? (long)(SystemPlaylists.DownloadsMaxGigabytes * 1024 * 1024 * 1024));
 
     /// <summary>
-    /// Writes the three Downloads settings and the two-way toggle. Null
-    /// leaves a value alone, so a caller that only changes one field does
-    /// not reset the others.
+    /// Validates and normalizes an optional custom folder for the built-in
+    /// Downloads playlist. An empty value clears the override (using the
+    /// default folder under the music path); any non-empty path must sit
+    /// inside or equal the music path and stay clear of active managed
+    /// Jellyfin libraries.
+    /// </summary>
+    public static string? ValidateTargetDirectory(string? raw, string musicPath)
+    {
+        var trimmed = raw?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0) return null;
+        if (!Path.IsPathRooted(trimmed))
+            throw new ArgumentException("Downloads folder must be an absolute path inside the music path.");
+
+        string normalized;
+        try
+        {
+            normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new ArgumentException("Downloads folder is not a valid path.", ex);
+        }
+
+        var root = Path.TrimEndingDirectorySeparator(Path.GetPathRoot(normalized) ?? string.Empty);
+        var musicFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(musicPath));
+        if (normalized.Length == 0
+            || (string.Equals(normalized, root, StringComparison.OrdinalIgnoreCase)
+                && !PlaylistRules.PathEquals(normalized, musicFull)))
+        {
+            throw new ArgumentException("Downloads folder must be inside the music path.");
+        }
+
+        if (!PlaylistRules.PathIsUnder(normalized, new[] { musicFull })
+            && !PlaylistRules.PathEquals(normalized, musicFull))
+        {
+            throw new ArgumentException("Downloads folder must be inside the music path.");
+        }
+        return normalized;
+    }
+
+    public static async Task<string?> ApplyTargetDirectoryAsync(
+        MelodyBridgeDbContext db,
+        SettingsStore settings,
+        PlaylistEntity playlist,
+        string? targetDirectory,
+        CancellationToken ct = default)
+    {
+        if (targetDirectory is null || !playlist.IsSystemDownloads)
+            return playlist.TargetDirectory;
+
+        var musicPath = await settings.GetAsync("music_path", "/music", ct);
+        var playlistFolders = await settings.GetBoolAsync("playlist_folders", true, ct);
+        var validated = ValidateTargetDirectory(targetDirectory, musicPath);
+        if (validated is not null)
+        {
+            var managedRoots = await db.ArchiveProfiles.AsNoTracking()
+                .Where(p => p.ManagedBy != null && p.ManagedBy != ArchiveProfileStore.RetiredOwner)
+                .Select(p => new { p.Name, p.RootPath })
+                .ToListAsync(ct);
+            foreach (var managed in managedRoots)
+            {
+                if (PlaylistRules.PathEquals(validated, managed.RootPath)
+                    || PlaylistRules.PathIsUnder(validated, new[] { managed.RootPath })
+                    || PlaylistRules.PathIsUnder(managed.RootPath, new[] { validated }))
+                {
+                    throw new ArgumentException(
+                        $"Downloads folder cannot overlap the managed Jellyfin library '{managed.Name}'.");
+                }
+            }
+        }
+
+        playlist.TargetDirectory = validated;
+        var effective = PlaylistRules.ResolvePlaylistFolder(
+            validated, musicPath, playlist.Name, playlistFolders);
+        await ScanLocations.EnsureAsync(db, effective, ct);
+        return validated;
+    }
+
+    /// <summary>
+    /// Writes the Downloads settings and two-way toggle. Null leaves a value
+    /// alone, so a caller that only changes one field does not reset the others.
     /// </summary>
     public async Task UpdateSettingsAsync(
         int? retentionDays = null,
@@ -335,6 +413,7 @@ public sealed class DownloadsPlaylistService
         string? quality = null,
         string? managedConnectionId = null,
         bool? twoWaySync = null,
+        string? targetDirectory = null,
         CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -353,6 +432,8 @@ public sealed class DownloadsPlaylistService
                 : managedConnectionId;
         if (twoWaySync is { } enabled)
             playlist.TwoWaySyncEnabled = enabled;
+        if (targetDirectory is not null)
+            await ApplyTargetDirectoryAsync(db, _settings, playlist, targetDirectory, ct);
         await db.SaveChangesAsync(ct);
         _changes?.Bump();
     }

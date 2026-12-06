@@ -383,6 +383,56 @@ public class PlaylistAutoSaveTests
             "no save pill appears without an edit");
     }
 
+    [Test]
+    public async Task DownloadsPlaylist_FolderInputIsEditable_AndSavesCustomSubfolder()
+    {
+        var musicRoot = Path.Combine(Path.GetTempPath(), $"mb-dl-ui-{Guid.NewGuid():N}");
+        var customFolder = Path.Combine(musicRoot, "Incoming");
+        var expected = Path.GetFullPath(customFolder);
+        try
+        {
+            using (var db = _factory.CreateDbContext())
+            {
+                db.DownloaderSettings.Add(new DownloaderSettingEntity
+                    { Key = "music_path", Value = musicRoot });
+                db.Playlists.Add(new PlaylistEntity
+                {
+                    Id = SystemPlaylists.DownloadsId,
+                    Name = SystemPlaylists.DownloadsName,
+                    SourceUrl = SystemPlaylists.DownloadsSourceUrl,
+                    IsSystemDownloads = true,
+                    PreferredFormat = SystemPlaylists.DownloadsQuality,
+                    ArchiveEnabled = false,
+                });
+                db.SaveChanges();
+            }
+
+            var cut = _ctx.Render<PlaylistDetails>(
+                p => p.Add(x => x.PlaylistId, SystemPlaylists.DownloadsId));
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.Markup, Does.Contain("Downloads")), TimeSpan.FromSeconds(3));
+
+            var folderInput = cut.Find(".path-field input");
+            Assert.That(folderInput.HasAttribute("readonly"), Is.False,
+                "Downloads storage folder input must be editable");
+
+            folderInput.Input(customFolder);
+            string? saved = null;
+            for (var i = 0; i < 40 && saved != expected; i++)
+            {
+                await Task.Delay(100);
+                using var db = _factory.CreateDbContext();
+                saved = db.Playlists.AsNoTracking()
+                    .Single(p => p.Id == SystemPlaylists.DownloadsId).TargetDirectory;
+            }
+            Assert.That(saved, Is.EqualTo(expected));
+        }
+        finally
+        {
+            try { Directory.Delete(musicRoot, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
     /// <summary>
     /// The real store with a single injected transient failure: the first
     /// UpdateScheduleAsync throws, later calls delegate. This simulates a

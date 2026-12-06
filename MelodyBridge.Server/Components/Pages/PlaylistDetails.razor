@@ -190,18 +190,22 @@ else
                     Download folder
                     <span class="path-field">
                         <input value="@editTargetDirectory" @oninput="OnFolderInput"
-                               readonly="@playlist.IsSystem"
+                               readonly="@(playlist.IsSystem && !playlist.IsSystemDownloads)"
                                placeholder="@resolvedDefaultMusicPath" />
                         @if (playlistFolders && string.IsNullOrWhiteSpace(editTargetDirectory))
                         {
                             <span class="path-suffix" title="Added to the music path">{playlist name}</span>
                         }
-                        @if (!playlist.IsSystem)
+                        @if (!playlist.IsSystem || playlist.IsSystemDownloads)
                         {
                             <FolderBrowseButton Value="@editTargetDirectory" ValueChanged="@SetTargetDirectory" Label="the playlist download folder" />
                         }
                     </span>
                     <small class="text-muted">@DownloadFolderHint</small>
+                    @if (!string.IsNullOrWhiteSpace(folderError))
+                    {
+                        <div class="hint-box danger" role="alert">@folderError</div>
+                    }
                 </label>
             </div>
         </div>
@@ -584,6 +588,7 @@ else
 
     private string editName = string.Empty;
     private string editTargetDirectory = string.Empty;
+    private string? folderError;
     private string editQuality = "auto";
     private List<ArchiveProfileEntity> archiveProfiles = new();
     private bool hasManagedJellyfin;
@@ -783,9 +788,13 @@ else
             // choice: show the field empty so the placeholder names the
             // effective per-playlist folder (a later save normalizes the row).
             editTargetDirectory = playlist.TargetDirectory is { } storedDir
-                && !PlaylistStore.PathsEqual(storedDir, resolvedDefaultMusicPath)
+                && !PlaylistStore.PathsEqual(
+                    storedDir,
+                    PlaylistStore.EffectivePlaylistFolder(
+                        null, resolvedDefaultMusicPath, playlist.Name, playlistFolders))
                     ? storedDir
                     : string.Empty;
+            folderError = null;
             editQuality = PlaylistStore.IsValidFormat(playlist.PreferredFormat) ? playlist.PreferredFormat : "auto";
             var allArchiveProfiles = await ArchiveProfiles.GetAllIncludingManagedAsync();
             allArchiveProfilesCache = allArchiveProfiles.ToList();
@@ -1004,12 +1013,14 @@ else
     private void OnFolderInput(ChangeEventArgs e)
     {
         editTargetDirectory = e.Value?.ToString() ?? string.Empty;
+        folderError = null;
         MarkDirty();
     }
 
     private void SetTargetDirectory(string value)
     {
         editTargetDirectory = value;
+        folderError = null;
         MarkDirty();
     }
 
@@ -1085,6 +1096,7 @@ else
 
         saveInFlight = true;
         saveState = SaveState.Saving;
+        folderError = null;
         await InvokeAsync(StateHasChanged);
         try
         {
@@ -1140,6 +1152,20 @@ else
             persisted = (editName, editTargetDirectory, editQuality, ArchiveSelectionKey(), editSchedule, editSyncMode, editAutoDownload, editStrictQuality, editAllowContainerChange);
             saveState = SaveState.Saved;
             ScheduleSavedPillReset();
+        }
+        catch (ArgumentException ex)
+        {
+            folderError = ex.Message;
+            editName = persisted.name;
+            editTargetDirectory = persisted.dir;
+            editQuality = persisted.quality;
+            RestoreArchiveSelection(persisted.archiveSelection);
+            editSchedule = persisted.schedule;
+            editSyncMode = persisted.mode;
+            editAutoDownload = persisted.autoDownload;
+            editStrictQuality = persisted.strict;
+            editAllowContainerChange = persisted.allowContainerChange;
+            saveState = SaveState.Failed;
         }
         catch (Exception)
         {

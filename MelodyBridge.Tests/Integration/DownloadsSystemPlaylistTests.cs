@@ -273,4 +273,37 @@ public class DownloadsSystemPlaylistTests
         Assert.That(copies, Is.Empty,
             "a Downloads row writes only the managed library of its chosen connection");
     }
+
+    [Test]
+    public async Task TargetDirectory_CanBeEditedInsideMusicPath_AndRejectsOutsideOrManagedOverlap()
+    {
+        await _rig.Downloads.EnsureAsync();
+        var customFolder = Path.Combine(_rig.MusicPath, "Incoming");
+
+        await _rig.Downloads.UpdateSettingsAsync(targetDirectory: customFolder);
+        await _rig.Downloads.EnsureAsync();
+
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var row = await db.Playlists.AsNoTracking()
+                .SingleAsync(p => p.Id == SystemPlaylists.DownloadsId);
+            Assert.That(row.TargetDirectory, Is.EqualTo(Path.GetFullPath(customFolder)),
+                "valid Downloads custom folder inside music_path persists across EnsureAsync");
+        }
+
+        // Empty string resets back to default (null).
+        await _rig.Downloads.UpdateSettingsAsync(targetDirectory: "");
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var row = await db.Playlists.AsNoTracking()
+                .SingleAsync(p => p.Id == SystemPlaylists.DownloadsId);
+            Assert.That(row.TargetDirectory, Is.Null);
+        }
+
+        var outside = Path.Combine(_rig.Root, "outside");
+        Assert.ThrowsAsync<ArgumentException>(() =>
+            _rig.Downloads.UpdateSettingsAsync(targetDirectory: outside));
+        Assert.ThrowsAsync<ArgumentException>(() =>
+            _rig.Downloads.UpdateSettingsAsync(targetDirectory: _rig.ManagedPath));
+    }
 }
