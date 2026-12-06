@@ -11,19 +11,17 @@ namespace MelodyBridge.Server.Controllers;
 
 /// <summary>
 /// The clean external surface for discovery tools (MelodyFlow,
-/// MelodyBrain): request a track, read its status, manage the Downloads
-/// policy and share the default media connection. Thin on purpose: every
-/// decision lives in an Application or Infrastructure service.
+/// MelodyBrain): request a track, read its status and manage the
+/// Downloads policy. Thin on purpose: every decision lives in an
+/// Application or Infrastructure service.
 /// </summary>
 [ApiController]
 [Route("api/v1")]
-[ApiKeyAuth]
 public sealed class ApiV1Controller : ControllerBase
 {
     private readonly ApiTrackService _tracks;
     private readonly PlaylistStore _store;
     private readonly DownloadsPlaylistService _downloads;
-    private readonly DefaultConnectionService _connections;
     private readonly MediaServerProfileStore _profiles;
     private readonly SettingsStore _settings;
     private readonly LikedPlaylistService? _liked;
@@ -36,7 +34,6 @@ public sealed class ApiV1Controller : ControllerBase
         ApiTrackService tracks,
         PlaylistStore store,
         DownloadsPlaylistService downloads,
-        DefaultConnectionService connections,
         MediaServerProfileStore profiles,
         SettingsStore settings,
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -48,7 +45,6 @@ public sealed class ApiV1Controller : ControllerBase
         _tracks = tracks;
         _store = store;
         _downloads = downloads;
-        _connections = connections;
         _profiles = profiles;
         _settings = settings;
         _liked = liked;
@@ -72,7 +68,7 @@ public sealed class ApiV1Controller : ControllerBase
             liked_playlist_id = SystemPlaylists.LikedId,
             features = new[]
             {
-                "tracks", "downloads_settings", "shared_connections",
+                "tracks", "downloads_settings",
                 "two_way_sync", "liked_songs", "liked_sources",
             },
         });
@@ -197,46 +193,6 @@ public sealed class ApiV1Controller : ControllerBase
         return Ok(await SettingsBodyAsync(updated, ct));
     }
 
-    [HttpGet("connections/default")]
-    public async Task<IActionResult> DefaultConnection(
-        [FromQuery] bool includeSecrets, CancellationToken ct)
-    {
-        var include = await ResolveSecretExportAsync(
-            includeSecrets || QueryFlag("include_secrets"), ct);
-        if (include is null)
-            return StatusCode(403, new { error = "credential export is disabled" });
-
-        var view = await _connections.GetAsync(ct);
-        return view is null ? NotFound(new { error = "no default media connection is configured" })
-            : Ok(ConnectionBody(view, include.Value));
-    }
-
-    [HttpPost("connections/default")]
-    public async Task<IActionResult> SaveDefaultConnection(
-        [FromBody] DefaultConnectionRequest request,
-        [FromQuery] bool includeSecrets, CancellationToken ct)
-    {
-        var include = await ResolveSecretExportAsync(
-            includeSecrets || QueryFlag("include_secrets"), ct);
-        if (include is null)
-            return StatusCode(403, new { error = "credential export is disabled" });
-
-        try
-        {
-            var view = await _connections.SaveAsync(request, ct);
-            return Ok(ConnectionBody(view, include.Value));
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { error = ex.Message });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Saving the default media connection failed");
-            return StatusCode(500, new { error = "internal server error" });
-        }
-    }
-
     /// <summary>
     /// The built-in Liked Songs policy: its quality target and the Jellyfin
     /// connections that read or push hearts. A trusted tool can configure
@@ -341,23 +297,6 @@ public sealed class ApiV1Controller : ControllerBase
         }),
     };
 
-    /// <summary>
-    /// Reads a boolean query flag in either spelling. The public v1
-    /// contract uses snake_case; older clients sent camelCase, and model
-    /// binding does not treat the two as the same name.
-    /// </summary>
-    private bool QueryFlag(string name) =>
-        Request.Query.TryGetValue(name, out var value)
-        && bool.TryParse(value.ToString(), out var parsed)
-        && parsed;
-
-    private async Task<bool?> ResolveSecretExportAsync(
-        bool requested, CancellationToken ct)
-    {
-        if (!requested) return false;
-        return await ApiCredentialExport.IsAllowedAsync(_settings, ct) ? true : null;
-    }
-
     private async Task<object> SettingsBodyAsync(PlaylistEntity playlist, CancellationToken ct)
     {
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
@@ -379,24 +318,6 @@ public sealed class ApiV1Controller : ControllerBase
             effective_directory = effectiveDirectory,
         };
     }
-
-    private static object ConnectionBody(
-        DefaultConnectionView view, bool includeSecrets) => new
-    {
-        id = view.Id,
-        name = view.Name,
-        kind = view.Kind.ToLowerInvariant(),
-        url = view.Url,
-        username = view.Username,
-        has_api_key = !string.IsNullOrWhiteSpace(view.ApiKey),
-        has_token = !string.IsNullOrWhiteSpace(view.ApiKey),
-        api_key = includeSecrets ? view.ApiKey : null,
-        token = includeSecrets ? view.ApiKey : null,
-        user_id = view.UserId,
-        has_managed_library = view.HasManagedLibrary,
-        library_path = view.LibraryPath,
-        warning = view.Warning,
-    };
 
     private static object ToStatusBody(ApiJobEntity job) => new
     {

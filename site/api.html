@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>API | MelodyBridge</title>
-  <meta name="description" content="The MelodyBridge /api/v1 contract: health, playlists, track requests, job status, Downloads settings and the shared media connection.">
+  <meta name="description" content="The MelodyBridge /api/v1 contract: health, playlists, track requests, job status and Downloads settings.">
   <meta name="theme-color" content="#0F766E">
   <link rel="canonical" href="https://melodybridge.app/api.html">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -63,7 +63,7 @@
       <div class="container">
         <p class="eyebrow">Developer reference</p>
         <h1>The /api/v1 contract.</h1>
-        <p>A small JSON API for tools that request tracks, queue downloads or read the shared media connection. MelodyBrain uses it; yours can too.</p>
+        <p>A small JSON API for tools on your private or Docker network to request tracks, check job status and read or update Downloads settings. MelodyBrain uses it; yours can too.</p>
       </div>
     </section>
 
@@ -71,24 +71,21 @@
       <aside class="toc">
         <p>On this page</p>
         <nav aria-label="API sections">
-          <a href="#auth">Authentication</a>
+          <a href="#overview">Local access</a>
           <a href="#endpoints">Endpoints</a>
           <a href="#request-track">Request a track</a>
           <a href="#jobs">Job status</a>
           <a href="#downloads-settings">Downloads settings</a>
-          <a href="#connections">Media connection</a>
           <a href="#errors">Errors</a>
         </nav>
       </aside>
 
       <article>
-        <section class="guide-section" id="auth">
-          <h2>Authentication</h2>
-          <p>Every call needs a key. Set <code>MELODYBRIDGE_API_KEY</code> in the container, or create one under <strong>Advanced, API access</strong>. The environment variable wins when both exist.</p>
-          <p>Send the key as <code>X-Api-Key</code> or as a bearer token:</p>
-          <pre class="code-block"><span class="prompt">$</span>curl -H "X-Api-Key: $MB_KEY" http://localhost:3333/api/v1/health
-<span class="prompt">$</span>curl -H "Authorization: Bearer $MB_KEY" http://localhost:3333/api/v1/health</pre>
-          <p>With no key configured, every API call is refused. Keys are compared in constant time and never written to the log.</p>
+        <section class="guide-section" id="overview">
+          <h2>Local access</h2>
+          <p><code>/api/v1</code> runs without built-in API keys for tools on localhost or your Docker network.</p>
+          <pre class="code-block"><span class="prompt">$</span>curl http://localhost:3333/api/v1/health</pre>
+          <p>If you expose MelodyBridge outside a private or Docker network, put it behind a reverse proxy with authentication and TLS.</p>
           <p class="api-note">Base URL: <code>http://localhost:3333/api/v1</code>. Requests and responses are JSON. Unknown <code>/api</code> paths answer with JSON 404; the web UI never answers there.</p>
         </section>
 
@@ -105,10 +102,8 @@
                 <tr><td><span class="api-method post">POST</span></td><td><code>/tracks/request</code></td><td>Request one track. Answers at once when it exists, otherwise queues a job.</td></tr>
                 <tr><td><span class="api-method get">GET</span></td><td><code>/tracks/status/{jobId}</code></td><td>State, path, format, bitrate and error for one job.</td></tr>
                 <tr><td><span class="api-method get">GET</span></td><td><code>/tracks/jobs?limit=50</code></td><td>Recent jobs, newest first. <code>limit</code> is 1 to 200.</td></tr>
-                <tr><td><span class="api-method get">GET</span></td><td><code>/downloads-playlist/settings</code></td><td>Retention, size cap, quality and managed connection of Downloads.</td></tr>
+                <tr><td><span class="api-method get">GET</span></td><td><code>/downloads-playlist/settings</code></td><td>Retention, size cap, quality, target folder and managed connection of Downloads.</td></tr>
                 <tr><td><span class="api-method put">PUT</span></td><td><code>/downloads-playlist/settings</code></td><td>Update those settings. Send only the fields you change.</td></tr>
-                <tr><td><span class="api-method get">GET</span></td><td><code>/connections/default</code></td><td>The shared media server connection, without secrets unless asked.</td></tr>
-                <tr><td><span class="api-method post">POST</span></td><td><code>/connections/default</code></td><td>Create or update the shared connection. Read-only unless <code>update_existing</code> is true.</td></tr>
               </tbody>
             </table>
           </div>
@@ -118,7 +113,6 @@
           <h2>Request a track</h2>
           <p><code>artist</code> and <code>title</code> are required. Add <code>isrc</code>, <code>recording_mbid</code> or <code>duration_seconds</code> when you have them; they make a repeat request match the same recording.</p>
           <pre class="code-block"><span class="prompt">$</span>curl -X POST http://localhost:3333/api/v1/tracks/request \
-  -H "X-Api-Key: $MB_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "artist": "Daft Punk",
@@ -138,8 +132,7 @@
 
         <section class="guide-section" id="jobs">
           <h2>Job status</h2>
-          <pre class="code-block"><span class="prompt">$</span>curl -H "X-Api-Key: $MB_KEY" \
-  http://localhost:3333/api/v1/tracks/status/&lt;job-id&gt;</pre>
+          <pre class="code-block"><span class="prompt">$</span>curl http://localhost:3333/api/v1/tracks/status/&lt;job-id&gt;</pre>
           <p>The status is <code>queued</code>, <code>downloading</code>, <code>completed</code> or <code>failed</code>. A completed job carries the real <code>path</code>, <code>format</code>, <code>bitrate</code>, <code>melody_id</code> and <code>completed_at</code>. A failed job carries an <code>error</code> that names the reason.</p>
           <p><code>GET /tracks/jobs</code> returns the same shape for recent jobs, newest first. Use it to recover after a restart, since jobs live in SQLite.</p>
         </section>
@@ -156,19 +149,7 @@
   "quality_name": "Opus 192",
   "managed_connection_id": null
 }</pre>
-          <p><code>PUT</code> accepts <code>retention_days</code> (0 to 3650), <code>max_gb</code> (0 to 100000), <code>quality</code> and <code>managed_connection_id</code>. A managed connection must be a Jellyfin profile. Omitted fields keep their current value.</p>
-        </section>
-
-        <section class="guide-section" id="connections">
-          <h2>Media connection</h2>
-          <p><code>GET /connections/default</code> returns the shared Jellyfin, Plex or Subsonic connection with the API key and token masked. Pass <code>?include_secrets=true</code> to read them, but only when credential export is allowed:</p>
-          <ul>
-            <li>Set <code>MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true</code> in the container.</li>
-            <li>Or enable it under <strong>Advanced, API access</strong>.</li>
-            <li>Otherwise the request answers <strong>403</strong> with <code>credential export is disabled</code>.</li>
-          </ul>
-          <p><code>POST /connections/default</code> accepts <code>name</code>, <code>kind</code> (<code>jellyfin</code>, <code>subsonic</code> or <code>plex</code>), <code>url</code>, <code>username</code>, <code>api_key</code> or <code>token</code>, <code>user_id</code>, <code>library_path</code>, <code>library_path_in_server</code>, <code>allow_copies</code> and <code>update_existing</code>. URLs must be absolute HTTP or HTTPS. <code>library_path</code> must stay under the music path.</p>
-          <p class="api-note">The full stack compose file sets the export flag and a local API key for MelodyBrain. Change the key before exposing either port.</p>
+          <p><code>PUT</code> accepts <code>retention_days</code> (0 to 3650), <code>max_gb</code> (0 to 100000), <code>quality</code>, <code>managed_connection_id</code> and <code>target_directory</code> (inside the music path). A managed connection must be a Jellyfin profile. Omitted fields keep their current value.</p>
         </section>
 
         <section class="guide-section" id="errors">
@@ -179,16 +160,14 @@
                 <tr><th>Status</th><th>When</th></tr>
               </thead>
               <tbody>
-                <tr><td><strong>400</strong></td><td>Missing artist or title, bad ISRC or MBID, unknown format, negative duration or a value outside its range.</td></tr>
-                <tr><td><strong>401</strong></td><td>No key configured, or the key is wrong.</td></tr>
-                <tr><td><strong>403</strong></td><td>Secrets were requested while credential export is off.</td></tr>
-                <tr><td><strong>404</strong></td><td>The playlist, job or media connection does not exist.</td></tr>
+                <tr><td><strong>400</strong></td><td>Missing artist or title, bad ISRC or MBID, unknown format, invalid folder, negative duration or a value outside its range.</td></tr>
+                <tr><td><strong>404</strong></td><td>The playlist or job does not exist.</td></tr>
                 <tr><td><strong>429</strong></td><td>The API download queue is full. Retry later.</td></tr>
                 <tr><td><strong>500</strong></td><td>An unexpected failure. The response is a generic JSON error.</td></tr>
               </tbody>
             </table>
           </div>
-          <p>Architecture and test notes live in the <a href="https://github.com/warreth/melodybridge/blob/main/docs/developer.md">developer guide</a>. The app itself links here from <strong>Advanced, API access</strong>.</p>
+          <p>Architecture and test notes live in the <a href="https://github.com/warreth/melodybridge/blob/main/docs/developer.md">developer guide</a>.</p>
         </section>
       </article>
     </div>

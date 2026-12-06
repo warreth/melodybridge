@@ -15,7 +15,6 @@ services:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
       - DOWNLOADER_URL=http://melodybridge:3333
-      - MELODYBRIDGE_API_KEY=${MELODYBRIDGE_API_KEY:-melodybridge-local-key}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -45,8 +44,6 @@ services:
       - ASPNETCORE_URLS=http://+:3333
       - FlareSolverr__Url=auto
       - MELODYBRIDGE_DB=/app/state/melodybridge.db
-      - MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true
-      - MELODYBRIDGE_API_KEY=${MELODYBRIDGE_API_KEY:-melodybridge-local-key}
     ports:
       - "127.0.0.1:3333:3333"
     volumes:

@@ -60,13 +60,10 @@ builder.Logging.AddLogCollector(logCollector);
 builder.Services.AddMelodyBridge();
 builder.Services.AddSingleton<MelodyBridge.Server.Services.UiModeService>();
 builder.Services.AddMediaServerSyncs();
-// External API: the key store, the persistent job queue and the default
-// media connection helper.
-builder.Services.AddSingleton<MelodyBridge.Server.Services.ApiKeyStore>();
+// External API: the persistent job queue and track request service.
 builder.Services.AddSingleton<MelodyBridge.Application.Services.ApiJobQueue>();
 builder.Services.AddScoped<MelodyBridge.Application.Services.ApiTrackService>();
 builder.Services.AddHostedService<MelodyBridge.Application.Services.ApiJobWorker>();
-builder.Services.AddSingleton<MelodyBridge.Infrastructure.Services.DefaultConnectionService>();
 
 // Update check: dedicated client because GitHub requires a User-Agent
 // header and we never want to share the app's own BaseAddress client.
@@ -281,12 +278,8 @@ app.MapBlazorHub();
 app.MapControllers();
 
 // ── Log export endpoint ──────────────────────────────────
-app.MapGet("/api/logs/export", async (
-    HttpContext context, LogExporter exporter, ApiKeyStore keys) =>
+app.MapGet("/api/logs/export", (LogExporter exporter) =>
 {
-    var expected = await keys.GetKeyAsync(context.RequestAborted);
-    if (!ApiKeyStore.IsValid(expected, ApiKeyAuthAttribute.ReadKey(context.Request)))
-        return Results.Unauthorized();
     var bytes = exporter.ExportToBytes();
     return Results.File(
         bytes,
@@ -325,7 +318,6 @@ static bool IsKnownApiPath(PathString path)
         || value.Equals("/api/v1/tracks/jobs", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/downloads-playlist/settings", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/liked-playlist/settings", StringComparison.OrdinalIgnoreCase)
-        || value.Equals("/api/v1/connections/default", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/maintenance/two-way-sync", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/maintenance/downloads-cleanup", StringComparison.OrdinalIgnoreCase)
         || value.StartsWith("/api/v1/tracks/status/", StringComparison.OrdinalIgnoreCase);

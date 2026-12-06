@@ -281,107 +281,6 @@ public class ApiV1TrackFlowTests
     }
 
     [Test]
-    [NonParallelizable]
-    public async Task DefaultConnection_MasksSecrets_UnlessOptedIn()
-    {
-        var previous = Environment.GetEnvironmentVariable(ApiCredentialExport.EnvironmentVariable);
-        Environment.SetEnvironmentVariable(ApiCredentialExport.EnvironmentVariable, null);
-        try
-        {
-            await _rig.Settings.SetAsync(ApiCredentialExport.SettingKey, "");
-            var controller = NewController();
-
-            var masked = await controller.DefaultConnection(
-                includeSecrets: false, CancellationToken.None);
-            using var maskedJson = JsonDocument.Parse(
-                JsonSerializer.Serialize(((OkObjectResult)masked).Value));
-            Assert.Multiple(() =>
-            {
-                Assert.That(maskedJson.RootElement.GetProperty("api_key").ValueKind,
-                    Is.EqualTo(JsonValueKind.Null));
-                Assert.That(maskedJson.RootElement.GetProperty("token").ValueKind,
-                    Is.EqualTo(JsonValueKind.Null));
-                Assert.That(maskedJson.RootElement.GetProperty("has_api_key").GetBoolean(),
-                    Is.True);
-                Assert.That(maskedJson.RootElement.GetProperty("has_token").GetBoolean(),
-                    Is.True);
-            });
-
-            var blocked = await controller.DefaultConnection(
-                includeSecrets: true, CancellationToken.None);
-            Assert.That(blocked, Is.InstanceOf<ObjectResult>());
-            Assert.That(((ObjectResult)blocked).StatusCode, Is.EqualTo(403));
-
-            await _rig.Settings.SetAsync(ApiCredentialExport.SettingKey, "true");
-            var full = await controller.DefaultConnection(
-                includeSecrets: true, CancellationToken.None);
-            using var fullJson = JsonDocument.Parse(
-                JsonSerializer.Serialize(((OkObjectResult)full).Value));
-            Assert.That(fullJson.RootElement.GetProperty("api_key").GetString(),
-                Is.EqualTo(_rig.Connection.ApiKey));
-        }
-        finally
-        {
-            await _rig.Settings.SetAsync(ApiCredentialExport.SettingKey, "");
-            Environment.SetEnvironmentVariable(
-                ApiCredentialExport.EnvironmentVariable, previous);
-        }
-    }
-
-    [Test]
-    public async Task DefaultConnection_PostValidatesAndRequiresExplicitUpdate()
-    {
-        var controller = NewController();
-        var original = _rig.Connection.Name;
-
-        var badUrl = await controller.SaveDefaultConnection(
-            new DefaultConnectionRequest
-            {
-                Id = _rig.Connection.Id,
-                Kind = "jellyfin",
-                Url = "file:///tmp/not-a-server",
-                UpdateExisting = true,
-            }, includeSecrets: false, CancellationToken.None);
-        Assert.That(badUrl, Is.InstanceOf<BadRequestObjectResult>());
-
-        var badPath = await controller.SaveDefaultConnection(
-            new DefaultConnectionRequest
-            {
-                Id = _rig.Connection.Id,
-                Kind = "jellyfin",
-                Url = _rig.Connection.BaseUrl,
-                LibraryPath = "/etc",
-                UpdateExisting = true,
-            }, includeSecrets: false, CancellationToken.None);
-        Assert.That(badPath, Is.InstanceOf<BadRequestObjectResult>());
-
-        var readOnly = await controller.SaveDefaultConnection(
-            new DefaultConnectionRequest
-            {
-                Id = _rig.Connection.Id,
-                Kind = "jellyfin",
-                Name = "Changed without opt-in",
-                UpdateExisting = false,
-            }, includeSecrets: false, CancellationToken.None);
-        Assert.That(readOnly, Is.InstanceOf<OkObjectResult>());
-        Assert.That((await _rig.Profiles.FindAsync(_rig.Connection.Id))!.Name,
-            Is.EqualTo(original), "a read-only POST must not update the connection");
-
-        var updated = await controller.SaveDefaultConnection(
-            new DefaultConnectionRequest
-            {
-                Id = _rig.Connection.Id,
-                Kind = "jellyfin",
-                Name = "Changed with opt-in",
-                Url = _rig.Connection.BaseUrl,
-                UpdateExisting = true,
-            }, includeSecrets: false, CancellationToken.None);
-        Assert.That(updated, Is.InstanceOf<OkObjectResult>());
-        Assert.That((await _rig.Profiles.FindAsync(_rig.Connection.Id))!.Name,
-            Is.EqualTo("Changed with opt-in"));
-    }
-
-    [Test]
     public async Task Request_RejectsOverlongAndInjectedMetadata()
     {
         var longTitle = await _rig.Api.RequestAsync(new ApiTrackRequest
@@ -690,38 +589,6 @@ public class ApiV1TrackFlowTests
     }
 
     [Test]
-    public async Task DefaultConnection_GetAndPostSubsonic()
-    {
-        var controller = NewController();
-        var get = await controller.DefaultConnection(
-            includeSecrets: false, CancellationToken.None);
-        Assert.That(get, Is.InstanceOf<OkObjectResult>());
-
-        var post = await controller.SaveDefaultConnection(
-            new DefaultConnectionRequest
-            {
-                Id = "nav-test",
-                Kind = "subsonic",
-                Name = "Navidrome",
-                Url = "http://navidrome.test:4533",
-                Username = "listener",
-                ApiKey = "nav-password",
-            }, includeSecrets: false, CancellationToken.None);
-        Assert.That(post, Is.InstanceOf<OkObjectResult>());
-
-        var stored = await _rig.Profiles.GetAllAsync();
-        var navidrome = stored.Single(profile => profile.Name == "Navidrome");
-        var defaultId = await _rig.Settings.GetAsync("default_media_server_profile_id", "");
-        Assert.Multiple(() =>
-        {
-            Assert.That(navidrome.Kind, Is.EqualTo("Subsonic"));
-            Assert.That(navidrome.BaseUrl, Is.EqualTo("http://navidrome.test:4533"));
-            Assert.That(navidrome.Username, Is.EqualTo("listener"));
-            Assert.That(defaultId, Is.EqualTo(navidrome.Id));
-        });
-    }
-
-    [Test]
     public async Task DownloadsSettings_UpdatesAndValidatesTargetDirectory()
     {
         var controller = NewController();
@@ -749,19 +616,8 @@ public class ApiV1TrackFlowTests
 
     private ApiV1Controller NewController()
     {
-        var backfill = new ArchiveBackfillService(
-            _rig.ArchiveCopies,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<ArchiveBackfillService>.Instance);
-        var publishProfiles = new SyncRuleProfileStore(_rig.DbFactory);
-        var jellyfinLibrary = new JellyfinLibraryService(
-            _rig.ArchiveProfiles, publishProfiles, backfill, _rig.Settings,
-            new MelodyBridge.Infrastructure.Files.HardLinkService(), _rig.DbFactory,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<JellyfinLibraryService>.Instance);
-        var connections = new DefaultConnectionService(
-            _rig.Profiles, _rig.Downloads, _rig.ArchiveProfiles, jellyfinLibrary, _rig.Settings,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<DefaultConnectionService>.Instance);
         return new ApiV1Controller(
-            _rig.Api, _rig.Store, _rig.Downloads, connections, _rig.Profiles,
+            _rig.Api, _rig.Store, _rig.Downloads, _rig.Profiles,
             _rig.Settings, _rig.DbFactory,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ApiV1Controller>.Instance,
             _rig.Liked)

@@ -105,7 +105,7 @@
             </table>
           </div>
           <p>Paths you type in settings are always the right-hand column. The app cannot see your host paths. Point Jellyfin, Plex or Navidrome at <code>./data/music</code> on the host side.</p>
-          <div class="note"><strong>Local only.</strong> The compose file binds to <code>127.0.0.1:3333</code>. Put a reverse proxy with authentication and TLS in front before other machines can reach it.</div>
+          <div class="note"><strong>Local only.</strong> The compose file binds to <code>127.0.0.1:3333</code>. Both the web UI and <code>/api/v1</code> run without built-in authentication, so put a reverse proxy with authentication and TLS in front before other machines can reach it.</div>
           <p>FlareSolverr is included for the Lucida plugin. It stays on the internal network and is never published to the host. If you use Podman, the same commands work with <code>podman compose</code>.</p>
         </section>
 
@@ -114,7 +114,7 @@
           <p>The first start asks which interface you want. You can switch at any time with the toggle at the top of the sidebar.</p>
           <ul>
             <li><strong>Simple</strong> keeps the app to playlists, downloads, attention, plugins and sync jobs. The dashboard shows a two-step checklist.</li>
-            <li><strong>Advanced</strong> adds the library tools, one-song downloads, sync diagnostics, API access, logs and every settings tab.</li>
+            <li><strong>Advanced</strong> adds the library tools, one-song downloads, sync diagnostics, logs and every settings tab.</li>
           </ul>
           <p>Neither mode changes what the app can do. Simple hides the tools you do not need on day one.</p>
         </section>
@@ -206,7 +206,7 @@
 
         <section class="guide-section" id="settings">
           <h2>Settings and help</h2>
-          <p>Settings covers accounts, paths, quality, network access, notifications and appearance. Advanced holds download limits, dedup, logging, maintenance and the API key. The <a href="api.html">API page</a> lists the external endpoints.</p>
+          <p>Settings covers accounts, paths, quality, network access, notifications and appearance. Advanced holds download limits, dedup, logging and maintenance. The <a href="api.html">API page</a> lists the external endpoints.</p>
           <p>The appearance tab offers light, dark and auto, plus an accent color. The default teal is the one used across the Melody sites.</p>
           <p>Something broken? Open <strong>Needs attention</strong> first; failed downloads, quality reviews and login problems land there with a reason. For bugs and feature requests, use the <a href="https://github.com/warreth/melodybridge/issues" rel="noopener">GitHub issue tracker</a>.</p>
         </section>

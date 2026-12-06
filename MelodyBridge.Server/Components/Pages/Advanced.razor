@@ -127,11 +127,6 @@
             harder. The limit covers playlist and manual downloads together;
             the next run uses the new value.
         </div>
-        <div class="hint-box">
-            Higher values finish large playlists faster but hit every source
-            harder. The limit covers playlist and manual downloads together;
-            the next run uses the new value.
-        </div>
     </div>
     <div class="advanced-side">
         <div class="settings-card">
@@ -168,81 +163,6 @@
             </div>
             <div class="hint-box">
                 Shows the file behind each track, archive copies included.
-            </div>
-        </div>
-
-        <div class="settings-card">
-            <div class="settings-head">
-                <div>
-                    <span class="eyebrow">Integrations</span>
-                    <h2>API access</h2>
-                </div>
-            </div>
-            <p class="text-muted">
-                Discovery tools such as MelodyFlow and MelodyBrain use the
-                <code>/api/v1</code> surface on this port. Every call needs the key
-                in <code>X-Api-Key</code> or as a bearer token.
-            </p>
-            <div class="hint-box">
-                Treat this key like an admin password. It can start downloads,
-                change playlist and Downloads settings, and read or replace the
-                shared media server connection. Only give it to tools you trust.
-            </div>
-            @if (ApiKeyStore.EnvironmentKeyConfigured)
-            {
-                <div class="hint-box">
-                    The key comes from the <code>MELODYBRIDGE_API_KEY</code>
-                    environment variable. That value wins over the stored key.
-                </div>
-            }
-            else
-            {
-                <div class="hint-box">
-                    @if (apiKeyConfigured)
-                    {
-                        <span>A key is configured. Rotating it invalidates the old key at once.</span>
-                    }
-                    else
-                    {
-                        <span>No key is set: every API call is refused until you create one.</span>
-                    }
-                </div>
-                @if (generatedApiKey is { Length: > 0 })
-                {
-                    <p class="manual-path"><code>@generatedApiKey</code></p>
-                    <p class="text-muted">Copy it now; it is not shown again after a reload.</p>
-                }
-                <div class="flex-actions">
-                    <button class="btn-modern primary" disabled="@apiKeyBusy" @onclick="GenerateApiKey">
-                        @(apiKeyBusy ? "Working..." : apiKeyConfigured ? "Rotate key" : "Generate key")
-                    </button>
-                    @if (apiKeyConfigured)
-                    {
-                        <button class="btn-modern secondary" disabled="@apiKeyBusy" @onclick="CopyApiKey">
-                            <Icon Name="copy" Size="14" /> Copy key
-                        </button>
-                    }
-                </div>
-            }
-            <div class="toggle-with-help">
-                <label class="toggle-switch wide">
-                    <input type="checkbox" @bind="allowCredentialExport"
-                           @bind:after="MarkDirty"
-                           disabled="@ApiCredentialExport.EnvironmentAllows" />
-                    <span class="toggle-slider"></span>
-                    <span>Allow trusted API clients to read the media connection credentials</span>
-                </label>
-                <HelpTip Path="api.html#auth" Text="Adds ?include_secrets=true to GET /api/v1/connections/default. Off by default; only enable it for a tool that really needs the server key or password." />
-            </div>
-            <div class="hint-box">
-                @if (ApiCredentialExport.EnvironmentAllows)
-                {
-                    <span>Enabled by <code>MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT</code>.</span>
-                }
-                else
-                {
-                    <span>Credential export is off. The API otherwise returns masked values and a boolean that a credential exists.</span>
-                }
             </div>
         </div>
 
@@ -497,13 +417,6 @@
     private bool removingDuplicates;
     private string? fileRepairResult;
     private DuplicateFileReport? duplicateReport;
-    private bool apiKeyConfigured;
-    private bool apiKeyBusy;
-    private bool allowCredentialExport;
-    private string? generatedApiKey;
-    /// <summary>The key store is one settings row; build it from the page's
-    /// existing settings service so the page has no extra DI requirement.</summary>
-    private ApiKeyStore ApiKeys => new(Settings);
 
     // Unsaved-changes state for the floating save bar.
     private bool dirty;
@@ -526,53 +439,6 @@
         logDatabaseActivity = await Settings.GetBoolAsync(DatabaseLogSwitch.SettingKey, false);
         advancedMode = await Settings.GetBoolAsync(AdvancedMode.SettingKey, false);
         fileNamePattern = await Settings.GetAsync(FileNamePattern.SettingKey, FileNamePattern.Default);
-        apiKeyConfigured = await ApiKeys.IsConfiguredAsync();
-        allowCredentialExport = await Settings.GetBoolAsync(
-            ApiCredentialExport.SettingKey, false);
-    }
-
-    private async Task GenerateApiKey()
-    {
-        apiKeyBusy = true;
-        try
-        {
-            generatedApiKey = await ApiKeys.GenerateAsync();
-            apiKeyConfigured = true;
-            Notifications.Success("API key generated. Copy it now.");
-        }
-        catch (Exception ex)
-        {
-            Notifications.Error($"Could not generate an API key: {ex.Message}");
-        }
-        finally
-        {
-            apiKeyBusy = false;
-        }
-    }
-
-    private async Task CopyApiKey()
-    {
-        apiKeyBusy = true;
-        try
-        {
-            var key = generatedApiKey ?? await ApiKeys.GetKeyAsync();
-            if (string.IsNullOrWhiteSpace(key))
-            {
-                Notifications.Warn("No API key is configured.");
-                return;
-            }
-            var copied = await JS.InvokeAsync<bool>("melody.copyText", key);
-            if (copied) Notifications.Success("API key copied.");
-            else Notifications.Warn("The browser would not let the page copy the key.");
-        }
-        catch (Exception ex)
-        {
-            Notifications.Error($"Could not copy the API key: {ex.Message}");
-        }
-        finally
-        {
-            apiKeyBusy = false;
-        }
     }
 
     private async Task RepairFileLinks()
@@ -675,8 +541,6 @@
             await Settings.SetAsync("two_way_sync_enabled", twoWaySyncEnabled ? "true" : "false");
             await Settings.SetAsync("two_way_sync_interval_minutes",
                 Math.Clamp(twoWaySyncIntervalMinutes, 1, 120).ToString());
-            await Settings.SetAsync(ApiCredentialExport.SettingKey,
-                allowCredentialExport ? "true" : "false");
             await Settings.SetAsync(DatabaseLogSwitch.SettingKey, logDatabaseActivity ? "true" : "false");
             await Settings.SetAsync(AdvancedMode.SettingKey, advancedMode ? "true" : "false");
             await Settings.SetAsync(FileNamePattern.SettingKey, fileNamePattern.Trim());

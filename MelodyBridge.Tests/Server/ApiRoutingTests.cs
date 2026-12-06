@@ -1,6 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
-using MelodyBridge.Server.Services;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 
@@ -8,7 +6,8 @@ namespace MelodyBridge.Tests.Server;
 
 /// <summary>
 /// The real HTTP pipeline: unknown API routes stay JSON, wrong methods
-/// return 405, and the log export uses the same key gate as /api/v1.
+/// return 405, /api/v1 endpoints and /api/logs/export answer without API
+/// keys, and removed credential-exchange routes return JSON 404.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -18,16 +17,13 @@ public class ApiRoutingTests
     private WebApplicationFactory<Program> _factory = null!;
     private HttpClient _client = null!;
     private string? _previousDb;
-    private string? _previousKey;
 
     [SetUp]
     public void SetUp()
     {
         _previousDb = Environment.GetEnvironmentVariable("MELODYBRIDGE_DB");
-        _previousKey = Environment.GetEnvironmentVariable(ApiKeyStore.EnvironmentVariable);
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-routing-{Guid.NewGuid():N}.db");
         Environment.SetEnvironmentVariable("MELODYBRIDGE_DB", _dbPath);
-        Environment.SetEnvironmentVariable(ApiKeyStore.EnvironmentVariable, "route-key");
         _factory = new WebApplicationFactory<Program>()
             .WithWebHostBuilder(builder => builder.UseEnvironment("Development"));
         _client = _factory.CreateClient(new WebApplicationFactoryClientOptions
@@ -42,10 +38,36 @@ public class ApiRoutingTests
         _client.Dispose();
         await _factory.DisposeAsync();
         Environment.SetEnvironmentVariable("MELODYBRIDGE_DB", _previousDb);
-        Environment.SetEnvironmentVariable(ApiKeyStore.EnvironmentVariable, _previousKey);
         try { File.Delete(_dbPath); } catch { }
         try { File.Delete(_dbPath + "-wal"); } catch { }
         try { File.Delete(_dbPath + "-shm"); } catch { }
+    }
+
+    [Test]
+    public async Task Health_WorksWithoutApiKey()
+    {
+        var response = await _client.GetAsync("/api/v1/health");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(body, Does.Contain("\"status\":\"ok\""));
+            Assert.That(body, Does.Not.Contain("shared_connections"));
+        });
+    }
+
+    [Test]
+    public async Task ConnectionsDefault_IsRemovedAndReturnsJsonNotFound()
+    {
+        var response = await _client.GetAsync("/api/v1/connections/default");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+            Assert.That(response.Content.Headers.ContentType?.MediaType,
+                Is.EqualTo("application/json"));
+        });
     }
 
     [Test]
@@ -67,7 +89,6 @@ public class ApiRoutingTests
     public async Task WrongMethodOnKnownApiRoute_IsJsonMethodNotAllowed()
     {
         using var request = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/health");
-        request.Headers.Add("X-Api-Key", "route-key");
         var response = await _client.SendAsync(request);
 
         Assert.Multiple(() =>
@@ -79,14 +100,9 @@ public class ApiRoutingTests
     }
 
     [Test]
-    public async Task LogExport_RequiresTheApiKey()
+    public async Task LogExport_WorksWithoutApiKey()
     {
-        var unauthorized = await _client.GetAsync("/api/logs/export");
-        Assert.That(unauthorized.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
-
-        using var authorized = new HttpRequestMessage(HttpMethod.Get, "/api/logs/export");
-        authorized.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "route-key");
-        var response = await _client.SendAsync(authorized);
+        var response = await _client.GetAsync("/api/logs/export");
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
     }
 }

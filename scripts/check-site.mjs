@@ -64,13 +64,13 @@ if (!readFileSync(join(root, 'compose-beta.yml'), 'utf8').includes('melodybridge
 
 for (const file of ['compose-stack.yml', 'compose-stack-beta.yml']) {
   const text = readFileSync(join(root, file), 'utf8')
-  if (!text.includes('MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT=true'))
-    fail(`${file} must enable the credential export flag`)
+  if (text.includes('MELODYBRIDGE_API_ALLOW_CREDENTIAL_EXPORT'))
+    fail(`${file} must not enable credential export`)
   if (!text.includes('TZ=Europe/Brussels')) fail(`${file} must set TZ=Europe/Brussels`)
   if (!text.includes('./melodybridge/data/music:/music')) fail(`${file} must keep the local ./melodybridge bind mounts`)
   if (!text.includes('./melodybrain/data:/app/data')) fail(`${file} must keep the local ./melodybrain bind mounts`)
   if (!text.includes('PUID=') || !text.includes('PGID=')) fail(`${file} must pass PUID and PGID`)
-  if (!text.includes('MELODYBRIDGE_API_KEY')) fail(`${file} must pass a shared API key`)
+  if (text.includes('MELODYBRIDGE_API_KEY')) fail(`${file} must not include MELODYBRIDGE_API_KEY`)
 }
 
 function walk(dir, out = []) {

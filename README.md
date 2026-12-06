@@ -26,7 +26,9 @@ docker compose up -d
 Open http://localhost:3333, add a playlist, press Download missing.
 
 The full stack `compose-stack.yml` adds MelodyBrain for discovery. Both files
-use local `./data` folders and bind to localhost only.
+use local `./data` folders, run without API keys on the private/Docker network,
+and bind to localhost only (put a reverse proxy with authentication in front
+before exposing either app externally).
 
 ## Documentation
 
