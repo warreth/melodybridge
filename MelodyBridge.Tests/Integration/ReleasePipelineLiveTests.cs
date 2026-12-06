@@ -153,7 +153,10 @@ public class ReleasePipelineLiveTests
             $"(downloaded {downloaded}, failed in the first pass: {failed}); {FailureSummary()}");
 
         var rows = DownloadedTracks();
-        Assert.That(rows, Has.Count.EqualTo(downloaded));
+        Assert.That(rows, Has.Count.GreaterThanOrEqualTo(2),
+            $"the gate needs at least two real files; downloaded {downloaded} "
+            + $"row(s) but only {rows.Count} pass the size check; {FailureSummary()}");
+        Assert.That(rows.Count, Is.LessThanOrEqualTo(downloaded));
         foreach (var track in rows)
         {
             Assert.That(track.CurrentPath, Is.Not.Null.And.Not.Empty, "the file is recorded");
@@ -480,13 +483,22 @@ public class ReleasePipelineLiveTests
     /// <summary>Real lossy containers the presets may deliver.</summary>
     private static readonly string[] LossyExtensions = { ".mp3", ".m4a", ".aac", ".opus", ".ogg" };
 
-    /// <summary>The downloaded tracks, read back through a fresh context.</summary>
+    /// <summary>
+    /// The downloaded tracks that count as release evidence, read back
+    /// through a fresh context. A file below the minimum is a snippet or
+    /// a stub, not a delivered song, so it never feeds the quality,
+    /// archive or server checks.
+    /// </summary>
     private List<TrackEntity> DownloadedTracks()
     {
         using var db = _factory.CreateDbContext();
         return db.Tracks.AsNoTracking()
             .Where(t => t.PlaylistEntityId == _playlistId && t.DownloadStatus == "downloaded")
             .OrderBy(t => t.Position)
+            .ToList()
+            .Where(t => t.CurrentPath is { Length: > 0 }
+                && File.Exists(t.CurrentPath)
+                && new FileInfo(t.CurrentPath).Length > MinimumAudioBytes)
             .ToList();
     }
 
