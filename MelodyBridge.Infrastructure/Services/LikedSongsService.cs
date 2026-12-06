@@ -8,7 +8,11 @@ namespace MelodyBridge.Infrastructure.Services;
 
 /// <summary>What one merge into Liked Songs changed.</summary>
 public sealed record LikedMergeResult(
-    int Added, int Merged, int Removed, int FilesReused);
+    int Added,
+    int Merged,
+    int Removed,
+    int FilesReused,
+    IReadOnlyList<int>? ChangedTrackIds = null);
 
 /// <summary>What one account import changed.</summary>
 public sealed record LikedImportResult(
@@ -106,8 +110,8 @@ public sealed class LikedSongsService
                 complete: IsComplete(fetched), progress: progress, ct: ct);
             await MarkSourceAsync(source.Id, null, ct);
             var playlist = await _liked.EnsureAsync(ct);
-            await PublishAsync(
-                playlist.Id, pushFavorites: merge.Added > 0 || merge.FilesReused > 0, ct);
+            if (merge.ChangedTrackIds is { Count: > 0 } changedIds)
+                await PublishTracksAsync(changedIds, pushFavorites: true, ct);
             return new LikedImportResult(
                 playlist.Id, playlist.Name, playlist.TrackCount,
                 merge.Added, merge.Merged, merge.FilesReused, source.Id);
@@ -152,8 +156,8 @@ public sealed class LikedSongsService
                 complete: IsComplete(fetched), progress: progress, ct: ct);
             await MarkSourceAsync(sourceId, null, ct);
             var playlist = await _liked.EnsureAsync(ct);
-            await PublishAsync(
-                playlist.Id, pushFavorites: result.Added > 0 || result.FilesReused > 0, ct);
+            if (result.ChangedTrackIds is { Count: > 0 } changedIds)
+                await PublishTracksAsync(changedIds, pushFavorites: true, ct);
             return result;
         }
         catch (Exception ex)
@@ -235,8 +239,17 @@ public sealed class LikedSongsService
                 incomingMelodies.Add(mapped.MelodyId);
         }
 
+        HashSet<int> beforeDownloadedIds;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
+            beforeDownloadedIds = (await db.Tracks.AsNoTracking()
+                    .Where(track => track.PlaylistEntityId == SystemPlaylists.LikedId
+                        && track.DownloadStatus == "downloaded"
+                        && track.CurrentPath != null)
+                    .Select(track => track.Id)
+                    .ToListAsync(ct))
+                .ToHashSet();
+
             var rows = await db.Tracks
                 .Where(track => track.PlaylistEntityId == SystemPlaylists.LikedId)
                 .ToListAsync(ct);
@@ -391,12 +404,25 @@ public sealed class LikedSongsService
         }
 
         var filesReused = await CountLinkedFilesAsync(ct);
+        List<int> changedTrackIds;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            var afterDownloadedIds = await db.Tracks.AsNoTracking()
+                .Where(track => track.PlaylistEntityId == SystemPlaylists.LikedId
+                    && track.DownloadStatus == "downloaded"
+                    && track.CurrentPath != null)
+                .Select(track => track.Id)
+                .ToListAsync(ct);
+            changedTrackIds = afterDownloadedIds
+                .Where(id => !beforeDownloadedIds.Contains(id))
+                .ToList();
+        }
         await MarkSourceAsync(source.Id, null, ct);
         _changes?.Bump();
         _logger.LogInformation(
-            "Liked Songs merge: {Added} new, {Merged} merged, {Removed} removed, {Files} files reused",
-            added, merged, removed, filesReused);
-        return new LikedMergeResult(added, merged, removed, filesReused);
+            "Liked Songs merge: {Added} new, {Merged} merged, {Removed} removed, {Files} files reused ({Changed} newly linked)",
+            added, merged, removed, filesReused, changedTrackIds.Count);
+        return new LikedMergeResult(added, merged, removed, filesReused, changedTrackIds);
     }
 
     private async Task LinkNewClaimsAsync(
@@ -547,18 +573,12 @@ public sealed class LikedSongsService
         return paths.Count(File.Exists);
     }
 
-    /// <summary>Runs the managed-link and push steps for the downloaded rows.</summary>
-    private async Task PublishAsync(string playlistId, bool pushFavorites, CancellationToken ct)
+    /// <summary>Runs managed-link and heart-push steps only for newly changed rows.</summary>
+    private async Task PublishTracksAsync(
+        IReadOnlyList<int> trackIds, bool pushFavorites, CancellationToken ct)
     {
-        if (_library is null) return;
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var ids = await db.Tracks.AsNoTracking()
-            .Where(track => track.PlaylistEntityId == playlistId
-                && track.DownloadStatus == "downloaded"
-                && track.CurrentPath != null)
-            .Select(track => track.Id)
-            .ToListAsync(ct);
-        await _library.PublishBatchAsync(ids, pushFavorites: pushFavorites, ct: ct);
+        if (_library is null || trackIds.Count == 0) return;
+        await _library.PublishBatchAsync(trackIds, pushFavorites: pushFavorites, ct: ct);
     }
 
     private Task<PlaylistEntity> AddSeparateAsync(

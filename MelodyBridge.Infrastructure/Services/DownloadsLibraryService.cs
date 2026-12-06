@@ -136,10 +136,7 @@ public sealed class DownloadsLibraryService
         foreach (var changedConnection in changedConnections)
             QueueScan(changedConnection);
         if (pushFavorites && _favorites is not null)
-        {
-            foreach (var id in trackIds)
-                await _favorites.PushTrackAsync(id, ct);
-        }
+            await _favorites.PushTracksAsync(trackIds, ct);
     }
 
     private async Task<(bool FileSystemChanged, string? ConnectionId)> PublishTrackCoreAsync(

@@ -60,21 +60,33 @@ public sealed class LikedFavoritesService
 
     /// <summary>Pushes one track to the connections that want hearts.</summary>
     public async Task<int> PushTrackAsync(int trackId, CancellationToken ct = default)
+        => await PushTracksAsync(new[] { trackId }, ct);
+
+    /// <summary>Pushes only the requested tracks to the connections that want hearts.</summary>
+    public async Task<int> PushTracksAsync(
+        IReadOnlyList<int> trackIds, CancellationToken ct = default)
     {
+        if (trackIds.Count == 0) return 0;
+        var distinct = trackIds.Distinct().ToList();
         List<LikedPlaylistConnectionEntity> connections;
-        TrackEntity? track;
+        List<TrackEntity> tracks;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             connections = await db.LikedPlaylistConnections.AsNoTracking()
                 .Where(connection => connection.PlaylistEntityId == SystemPlaylists.LikedId
                     && connection.PushFavorites)
                 .ToListAsync(ct);
-            track = await db.Tracks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == trackId, ct);
+            if (connections.Count == 0) return 0;
+            tracks = await db.Tracks.AsNoTracking()
+                .Where(t => distinct.Contains(t.Id)
+                    && t.DownloadStatus == "downloaded"
+                    && t.CurrentPath != null)
+                .ToListAsync(ct);
         }
-        if (track is null || connections.Count == 0) return 0;
+        if (tracks.Count == 0 || connections.Count == 0) return 0;
         var pushed = 0;
         foreach (var connection in connections)
-            pushed += await PushAsync(connection.MediaServerProfileId, new[] { track }, ct);
+            pushed += await PushAsync(connection.MediaServerProfileId, tracks, ct);
         return pushed;
     }
 

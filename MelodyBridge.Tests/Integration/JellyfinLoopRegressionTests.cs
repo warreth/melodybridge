@@ -206,6 +206,71 @@ public class JellyfinLoopRegressionTests
         });
     }
 
+    [Test]
+    public async Task NoOpHourlyLikedSongsSync_TriggersZeroFavoritePushesZeroFileWritesAndZeroScans()
+    {
+        var spotify = new FakeLikedAccount("Spotify", "spotify:liked",
+            new Track
+            {
+                SongID = new SongID(Platform.Spotify, "sp-loop-1"),
+                PlatformSongID = new SongID(Platform.Spotify, "sp-loop-1"),
+                Artist = "Loop Artist",
+                Title = "Loop Song",
+                Isrc = "USLOOP00001",
+                Duration = TimeSpan.FromSeconds(180),
+            });
+        await using var rig = DownloadsTestRig.Create(spotify);
+        await rig.Downloads.EnsureAsync();
+
+        // Pre-seed a downloaded file in another playlist so Liked import links & reuses it.
+        var src = rig.AudioFile("liked-existing", "flac");
+        var dest = DownloadsTestRig.Place(
+            src, Path.Combine(rig.MusicPath, "Other"), "Loop Song.flac",
+            "isrc:USLOOP00001", "USLOOP00001");
+        await rig.AddTrackAsync(SystemPlaylists.DownloadsId, "Loop Artist", "Loop Song", "isrc:USLOOP00001", dest, isrc: "USLOOP00001");
+
+        rig.Library.ScanDebounceOverride = TimeSpan.Zero;
+        rig.Library.BatchCoalesceDelayOverride = TimeSpan.Zero;
+
+        var first = await rig.Songs.ImportLikedAsync("Spotify");
+        await Task.Delay(50);
+        Assert.That(first.Added, Is.EqualTo(1));
+        Assert.That(first.FilesReused, Is.EqualTo(1));
+
+        var favCallsAfterFirst = rig.FavoriteWriter.Calls;
+        var scansAfterFirst = rig.Reader.ScanCalls;
+        var mtimesAfterFirst = Directory.Exists(rig.ManagedPath)
+            ? Directory.EnumerateFiles(rig.ManagedPath, "*", SearchOption.AllDirectories)
+                .ToDictionary(p => p, File.GetLastWriteTimeUtc, StringComparer.Ordinal)
+            : new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        Assert.That(favCallsAfterFirst, Is.EqualTo(1));
+
+        // Repeat hourly sync with identical liked tracks (FilesReused == 1, Added == 0, newly linked == 0).
+        await Task.Delay(50);
+        var second = await rig.Songs.SyncSourceAsync(first.SourceId!);
+        var third = await rig.Songs.SyncSourceAsync(first.SourceId!);
+        await Task.Delay(80);
+
+        var mtimesAfterLater = Directory.Exists(rig.ManagedPath)
+            ? Directory.EnumerateFiles(rig.ManagedPath, "*", SearchOption.AllDirectories)
+                .ToDictionary(p => p, File.GetLastWriteTimeUtc, StringComparer.Ordinal)
+            : new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(second!.Added, Is.Zero);
+            Assert.That(second.FilesReused, Is.EqualTo(1));
+            Assert.That(second.ChangedTrackIds, Is.Empty);
+            Assert.That(third!.ChangedTrackIds, Is.Empty);
+            Assert.That(rig.FavoriteWriter.Calls, Is.EqualTo(favCallsAfterFirst),
+                "no-op hourly LikedSongsService sync must perform zero favorite push/GET calls");
+            Assert.That(rig.Reader.ScanCalls, Is.EqualTo(scansAfterFirst),
+                "no-op hourly LikedSongsService sync must trigger zero Jellyfin scans");
+            Assert.That(mtimesAfterLater, Is.EqualTo(mtimesAfterFirst),
+                "no-op hourly LikedSongsService sync must touch zero files");
+        });
+    }
+
     private Dictionary<string, DateTime> SnapshotManagedMtimes()
     {
         if (!Directory.Exists(_rig.ManagedPath)) return new();
