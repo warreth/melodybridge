@@ -23,13 +23,17 @@ public sealed partial class LiveStackScenarios
         Assert.That(new FileInfo(dllPath).Length, Is.GreaterThan(0));
         var pluginFiles = Directory.GetFiles(pluginDir)
             .Select(Path.GetFileName)
+            .Where(name => name is not null)
+            .Cast<string>()
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray();
-        Assert.That(pluginFiles, Is.EqualTo(new[]
+        Assert.That(pluginFiles, Is.SupersetOf(new[]
         {
             "MelodyBrain.JellyfinPlugin.dll",
             "meta.json",
-        }), "The plugin folder contains host or build sidecar files.");
+        }), "The plugin folder is missing required package files.");
+        Assert.That(pluginFiles.All(name => name is "MelodyBrain.JellyfinPlugin.dll" or "meta.json" or "melodybrain-icon.png"), Is.True,
+            "The plugin folder contains unexpected host or build sidecar files.");
 
         var meta = E2E.Parse(await File.ReadAllTextAsync(metaPath), "plugin meta.json");
         var pluginGuid = E2E.ReadString(meta, "guid");

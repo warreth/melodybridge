@@ -9,15 +9,18 @@
 # Usage:
 #   ./scripts/run-live-e2e.sh                 # normal cached run
 #   ./scripts/run-live-e2e.sh --clean-cache   # rebuild the Jellyfin baseline
+#   ./scripts/run-live-e2e.sh --with-navidrome # also boot real Navidrome + WASM plugin
 #   ./scripts/run-live-e2e.sh --brain-root ../MelodyBrain
 #
 # Environment overrides: E2E_JELLYFIN_PORT, E2E_BRIDGE_PORT,
-# E2E_BRAIN_PORT, E2E_BASELINE_PORT, E2E_JELLYFIN_VERSION.
+# E2E_BRAIN_PORT, E2E_NAVIDROME_PORT, E2E_BASELINE_PORT,
+# E2E_JELLYFIN_VERSION, E2E_WITH_NAVIDROME.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRAIN_ROOT="${MELODYBRAIN_ROOT:-}"
 CLEAN_CACHE=0
+WITH_NAVIDROME="${E2E_WITH_NAVIDROME:-0}"
 
 # The Jellyfin 12 plugin targets .NET 10. Prefer the user-space SDK when it
 # is installed there, while leaving the MelodyBridge and Hub apps on net8.0.
@@ -29,6 +32,7 @@ fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --clean-cache) CLEAN_CACHE=1; shift ;;
+    --with-navidrome) WITH_NAVIDROME=1; shift ;;
     --brain-root) BRAIN_ROOT="${2:?--brain-root needs a path}"; shift 2 ;;
     --help|-h)
       sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -59,15 +63,20 @@ SHARED="$CACHE/shared"
 RUN="$CACHE/run-current"
 BASELINE="$SHARED/jellyfin-baseline"
 JELLYFIN_BIN="$SHARED/jellyfin-bin"
+NAVIDROME_BIN="$SHARED/navidrome-bin"
 MODEL="$SHARED/melodybrain-model"
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
 JF_PORT="${E2E_JELLYFIN_PORT:-18100}"
 BRIDGE_PORT="${E2E_BRIDGE_PORT:-18101}"
 BRAIN_PORT="${E2E_BRAIN_PORT:-18102}"
+ND_PORT="${E2E_NAVIDROME_PORT:-18103}"
 BASELINE_PORT="${E2E_BASELINE_PORT:-18110}"
 JELLYFIN_URL="http://127.0.0.1:$JF_PORT"
 BRIDGE_URL="http://127.0.0.1:$BRIDGE_PORT"
 BRAIN_URL="http://127.0.0.1:$BRAIN_PORT"
+NAVIDROME_URL="http://127.0.0.1:$ND_PORT"
+NAVIDROME_USER="e2e-admin"
+NAVIDROME_PASS="MelodyBrainE2E!2026"
 FFMPEG="$(command -v ffmpeg || true)"
 FFPROBE="$(command -v ffprobe || true)"
 E2E_PROJECT="$ROOT/e2e/MelodyStack.LiveE2E/MelodyStack.LiveE2E.csproj"
@@ -81,6 +90,7 @@ JELLYFIN_DOWNLOAD_DIR="https://repo.jellyfin.org/files/server/linux/latest-stabl
 LOG_JF=""
 LOG_BRIDGE=""
 LOG_BRAIN=""
+LOG_ND=""
 declare -a PIDS=()
 declare -a PID_NAMES=()
 
@@ -128,10 +138,11 @@ cleanup() {
   pkill -f "jellyfin --datadir $RUN/jellyfin/data" 2>/dev/null || true
   pkill -f "MelodyBridge.Server.dll --urls $BRIDGE_URL" 2>/dev/null || true
   pkill -f "MelodyBrain.Api.dll --urls $BRAIN_URL" 2>/dev/null || true
+  pkill -f "navidrome --datafolder $RUN/navidrome/data" 2>/dev/null || true
   if [[ $status -ne 0 ]]; then
     echo
     echo "Run failed (exit $status)."
-    for pair in "jellyfin:$LOG_JF" "melodybridge:$LOG_BRIDGE" "melodybrain:$LOG_BRAIN"; do
+    for pair in "jellyfin:$LOG_JF" "melodybridge:$LOG_BRIDGE" "melodybrain:$LOG_BRAIN" "navidrome:$LOG_ND"; do
       local name="${pair%%:*}"
       local file="${pair#*:}"
       if [[ -n "$file" && -f "$file" ]]; then
@@ -188,10 +199,18 @@ echo "  Run id:       $RUN_ID"
 echo "  Ports:        Jellyfin $JF_PORT, MelodyBridge $BRIDGE_PORT, MelodyBrain $BRAIN_PORT"
 
 for command in dotnet curl python3 tar ffmpeg ffprobe yt-dlp node; do require "$command"; done
+if [[ "$WITH_NAVIDROME" == "1" ]]; then
+  require go
+  echo "  Navidrome:    enabled on port $ND_PORT"
+fi
 [[ -n "$FFMPEG" && -n "$FFPROBE" ]] || fail "ffmpeg and ffprobe must be on PATH."
 dotnet --list-sdks | grep -q '^10\.' \
   || fail "The MelodyBrain Jellyfin 12 plugin needs the .NET 10 SDK (dotnet --list-sdks)."
-for port in "$JF_PORT" "$BRIDGE_PORT" "$BRAIN_PORT" "$BASELINE_PORT"; do
+PORTS_TO_CHECK=("$JF_PORT" "$BRIDGE_PORT" "$BRAIN_PORT" "$BASELINE_PORT")
+if [[ "$WITH_NAVIDROME" == "1" ]]; then
+  PORTS_TO_CHECK+=("$ND_PORT")
+fi
+for port in "${PORTS_TO_CHECK[@]}"; do
   check_port_free "$port" || fail "Port $port is already in use."
 done
 
@@ -226,6 +245,43 @@ if [[ ! -x "$JELLYFIN_BIN/jellyfin" ]]; then
   echo "  Jellyfin $( "$JELLYFIN_BIN/jellyfin" --version 2>/dev/null | head -n 1 )"
 else
   echo "  Jellyfin binary cached: $( "$JELLYFIN_BIN/jellyfin" --version 2>/dev/null | head -n 1 )"
+fi
+
+# ---- Navidrome binary (optional, --with-navidrome) --------------------
+if [[ "$WITH_NAVIDROME" == "1" ]]; then
+  if [[ ! -x "$NAVIDROME_BIN/navidrome" ]]; then
+    echo "  downloading the latest stable Navidrome linux_amd64 release"
+    nd_url="$(python3 - <<'PY'
+import json, urllib.request
+req = urllib.request.Request(
+    "https://api.github.com/repos/navidrome/navidrome/releases/latest",
+    headers={"User-Agent": "melodybridge-live-e2e"},
+)
+with urllib.request.urlopen(req, timeout=30) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+for asset in data.get("assets", []):
+    name = asset.get("name", "")
+    if "linux_amd64" in name and name.endswith(".tar.gz"):
+        print(asset["browser_download_url"])
+        break
+PY
+)"
+    [[ -n "$nd_url" ]] || fail "Could not locate a Navidrome linux_amd64.tar.gz release asset."
+    nd_archive="$CACHE/navidrome-linux-amd64.tar.gz"
+    curl -fL --retry 3 -o "$nd_archive" "$nd_url" || fail "Could not download Navidrome from $nd_url"
+    nd_extract="$SHARED/navidrome-extract"
+    rm -rf "$nd_extract"
+    mkdir -p "$nd_extract"
+    tar -xzf "$nd_archive" -C "$nd_extract"
+    rm -rf "$NAVIDROME_BIN"
+    mkdir -p "$NAVIDROME_BIN"
+    nd_bin="$(find "$nd_extract" -type f -name navidrome | head -n 1)"
+    [[ -n "$nd_bin" ]] || fail "Navidrome archive did not contain a navidrome binary."
+    mv "$nd_bin" "$NAVIDROME_BIN/navidrome"
+    chmod +x "$NAVIDROME_BIN/navidrome"
+    rm -rf "$nd_extract"
+  fi
+  echo "  Navidrome binary cached: $("$NAVIDROME_BIN/navidrome" --version 2>/dev/null | head -n 1 || echo ready)"
 fi
 
 # ---- Real Lite 1M model ---------------------------------------------
@@ -372,9 +428,11 @@ import json, sys, zipfile
 from pathlib import Path
 
 archive, target = Path(sys.argv[1]), Path(sys.argv[2])
+allowed = {"MelodyBrain.JellyfinPlugin.dll", "meta.json", "melodybrain-icon.png"}
+required = {"MelodyBrain.JellyfinPlugin.dll", "meta.json"}
 with zipfile.ZipFile(archive) as package:
     names = sorted(package.namelist())
-    if names != ["MelodyBrain.JellyfinPlugin.dll", "meta.json"]:
+    if not required.issubset(names) or not set(names).issubset(allowed):
         raise SystemExit(f"ERROR: unexpected Jellyfin plugin package contents: {names}")
     package.extractall(target)
 
@@ -389,9 +447,13 @@ PY
 LOG_JF="$RUN/logs/$RUN_ID-jellyfin.log"
 LOG_BRIDGE="$RUN/logs/$RUN_ID-melodybridge.log"
 LOG_BRAIN="$RUN/logs/$RUN_ID-melodybrain.log"
+LOG_ND="$RUN/logs/$RUN_ID-navidrome.log"
 ln -sf "$(basename "$LOG_JF")" "$RUN/logs/jellyfin.log"
 ln -sf "$(basename "$LOG_BRIDGE")" "$RUN/logs/melodybridge.log"
 ln -sf "$(basename "$LOG_BRAIN")" "$RUN/logs/melodybrain.log"
+if [[ "$WITH_NAVIDROME" == "1" ]]; then
+  ln -sf "$(basename "$LOG_ND")" "$RUN/logs/navidrome.log"
+fi
 
 # ---- Boot the real servers -----------------------------------------
 say "Starting real Jellyfin"
@@ -441,6 +503,70 @@ PIDS+=("$BRAIN_PID"); PID_NAMES+=("melodybrain")
 wait_for_http "MelodyBrain health" "$BRAIN_URL/api/v1/health" '"status":"ok"' 240
 wait_for_http "MelodyBrain model" "$BRAIN_URL/api/model" '"tier":"lite"' 60
 
+if [[ "$WITH_NAVIDROME" == "1" ]]; then
+  say "Building and starting Navidrome with the MelodyBrain WASM plugin"
+  mkdir -p "$RUN/navidrome/data" "$RUN/navidrome/plugins"
+  (
+    cd "$BRAIN_ROOT/plugins/navidrome"
+    bash ./build.sh
+  )
+  cp "$BRAIN_ROOT/plugins/navidrome/dist/melodybrain.ndp" "$RUN/navidrome/plugins/melodybrain.ndp"
+
+  ND_MUSICFOLDER="$MANAGED" \
+  ND_DATAFOLDER="$RUN/navidrome/data" \
+  ND_ADDRESS="127.0.0.1" \
+  ND_PORT="$ND_PORT" \
+  ND_PLUGINS_ENABLED="true" \
+  ND_PLUGINS_FOLDER="$RUN/navidrome/plugins" \
+  ND_PLUGINS_AUTORELOAD="false" \
+  ND_SCANINTERVAL="0" \
+    "$NAVIDROME_BIN/navidrome" --datafolder "$RUN/navidrome/data" >> "$LOG_ND" 2>&1 &
+  ND_PID=$!
+  PIDS+=("$ND_PID"); PID_NAMES+=("navidrome")
+  wait_for_http "Navidrome" "$NAVIDROME_URL/ping" "pong" 120
+
+  python3 - "$NAVIDROME_URL" "$NAVIDROME_USER" "$NAVIDROME_PASS" "$BRAIN_URL" <<'PY'
+import json, sys, urllib.request
+
+nd_url, user, password, brain_url = sys.argv[1:]
+
+def req_json(url, method="GET", body=None, token=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["x-nd-authorization"] = f"Bearer {token}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    r = urllib.request.Request(url, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(r, timeout=15) as resp:
+        raw = resp.read().decode("utf-8")
+        return json.loads(raw) if raw else {}
+
+auth = req_json(f"{nd_url}/auth/createAdmin", "POST", {"username": user, "password": password})
+token = auth.get("token")
+if not token:
+    auth = req_json(f"{nd_url}/auth/login", "POST", {"username": user, "password": password})
+    token = auth["token"]
+
+plugins = req_json(f"{nd_url}/api/plugin", "GET", token=token)
+for plugin in plugins:
+    pid = plugin.get("id", "")
+    if "melodybrain" in pid.lower():
+        cfg = plugin.get("config") or {}
+        if isinstance(cfg, str):
+            cfg = json.loads(cfg or "{}")
+        cfg["melodybrain_url"] = brain_url
+        req_json(
+            f"{nd_url}/api/plugin/{pid}",
+            "PUT",
+            {"enabled": True, "config": json.dumps(cfg)},
+            token=token,
+        )
+        print(f"  configured Navidrome plugin {pid} -> {brain_url}")
+        break
+else:
+    raise SystemExit("ERROR: melodybrain plugin was not discovered by Navidrome")
+PY
+fi
+
 JELLYFIN_VERSION="$(python3 -c "import json;print(json.load(open('$BASELINE/baseline-meta.json'))['jellyfin_version'])")"
 cat > "$RUN/logs/run-meta.json" <<EOF
 {
@@ -476,6 +602,9 @@ E2E_LOGS="$RUN/logs" \
 E2E_PLUGIN_DIR="$PLUGIN_DIR" \
 E2E_FFPROBE="$FFPROBE" \
 E2E_EVIDENCE="$RUN/logs/evidence.log" \
+E2E_NAVIDROME_URL="$([[ "$WITH_NAVIDROME" == "1" ]] && printf '%s' "$NAVIDROME_URL" || true)" \
+E2E_NAVIDROME_USER="$([[ "$WITH_NAVIDROME" == "1" ]] && printf '%s' "$NAVIDROME_USER" || true)" \
+E2E_NAVIDROME_PASS="$([[ "$WITH_NAVIDROME" == "1" ]] && printf '%s' "$NAVIDROME_PASS" || true)" \
   dotnet test "$E2E_PROJECT" -c Release --no-build \
     --filter "FullyQualifiedName~LiveStackScenarios" \
     --logger "console;verbosity=detailed" 2>&1 | tee "$RUN/logs/test.log"
