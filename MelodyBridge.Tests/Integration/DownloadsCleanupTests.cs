@@ -304,16 +304,9 @@ public class DownloadsCleanupTests
         await _rig.Downloads.EnsureAsync();
         await _rig.Downloads.UpdateSettingsAsync(
             retentionDays: 1, maxBytes: 0, ct: CancellationToken.None);
-        var outside = Path.Combine(_rig.Root, "outside", "Old.flac");
+        var outside = Path.Combine(_rig.Root, "unmanaged-outside", "Old.flac");
         Directory.CreateDirectory(Path.GetDirectoryName(outside)!);
         File.Copy(_rig.AudioFile("outside-source", "flac"), outside);
-        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
-        {
-            var playlist = await db.Playlists.FirstAsync(
-                p => p.Id == SystemPlaylists.DownloadsId);
-            playlist.TargetDirectory = Path.GetDirectoryName(outside);
-            await db.SaveChangesAsync();
-        }
         var row = await _rig.AddTrackAsync(
             SystemPlaylists.DownloadsId, "Artist", "Old", "outside-1", outside,
             addedAt: DateTime.UtcNow.AddDays(-10));
@@ -327,6 +320,38 @@ public class DownloadsCleanupTests
             Assert.That(check.Tracks.Any(t => t.Id == row.Id), Is.True);
             Assert.That(File.Exists(outside), Is.True,
                 "cleanup must not delete outside the managed roots");
+        });
+    }
+
+    [Test]
+    public async Task CustomDownloadsFolderOutsideMusicPath_DeletesOnlyTrackedTemporaryFiles_NeverPreExistingFiles()
+    {
+        await _rig.Downloads.EnsureAsync();
+        var prodDir = Path.Combine(_rig.Root, "prod");
+        Directory.CreateDirectory(prodDir);
+        await _rig.Downloads.UpdateSettingsAsync(
+            retentionDays: 1, maxBytes: 0, targetDirectory: prodDir, ct: CancellationToken.None);
+
+        var untrackedFile = Path.Combine(prodDir, "PreExistingAlbum.flac");
+        File.Copy(_rig.AudioFile("pre-existing", "flac"), untrackedFile);
+
+        var expiredTracked = Path.Combine(prodDir, "TempDownload.flac");
+        File.Copy(_rig.AudioFile("temp-dl", "flac"), expiredTracked);
+        var row = await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "TempDownload", "temp-dl-1", expiredTracked,
+            addedAt: DateTime.UtcNow.AddDays(-10));
+
+        var result = await _rig.Cleanup.RunAsync();
+
+        await using var check = await _rig.DbFactory.CreateDbContextAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TracksRemoved, Is.EqualTo(1));
+            Assert.That(check.Tracks.Any(t => t.Id == row.Id), Is.False);
+            Assert.That(File.Exists(expiredTracked), Is.False,
+                "expired tracked Downloads file in custom folder is cleaned up");
+            Assert.That(File.Exists(untrackedFile), Is.True,
+                "pre-existing untracked files in custom Downloads folder must never be deleted");
         });
     }
 

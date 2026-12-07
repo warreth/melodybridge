@@ -20,10 +20,11 @@ public static class ArchiveWarningPolicy
         string? archiveProfileIds,
         string? globalArchivePath)
     {
+        if (isSystemDownloads) return false;
         var selection = PlaylistArchiveSelection.Parse(archiveProfileIds);
         if (selection is null)
         {
-            if (isSystemDownloads || !archiveEnabled) return false;
+            if (!archiveEnabled) return false;
             return !string.IsNullOrWhiteSpace(archiveDirectory)
                 || !string.IsNullOrWhiteSpace(globalArchivePath);
         }
@@ -72,12 +73,7 @@ public static class ArchiveWarningPolicy
                     continue;
                 }
 
-                if (selection is not null
-                    && (profile.AlwaysInclude
-                        || selection.Contains(profile.Id, StringComparer.Ordinal)))
-                {
-                    active.Add(profile.Name);
-                }
+                // User archive profiles are disabled on Downloads.
                 continue;
             }
 

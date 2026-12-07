@@ -275,21 +275,37 @@ public class DownloadsSystemPlaylistTests
     }
 
     [Test]
-    public async Task TargetDirectory_CanBeEditedInsideMusicPath_AndRejectsOutsideOrManagedOverlap()
+    public async Task TargetDirectory_AllowsValidCustomFoldersOutsideMusicPath_AndRejectsSystemRootsOrManagedOverlap()
     {
         await _rig.Downloads.EnsureAsync();
-        var customFolder = Path.Combine(_rig.MusicPath, "Incoming");
+        var customInside = Path.Combine(_rig.MusicPath, "Incoming");
 
-        await _rig.Downloads.UpdateSettingsAsync(targetDirectory: customFolder);
+        await _rig.Downloads.UpdateSettingsAsync(targetDirectory: customInside);
         await _rig.Downloads.EnsureAsync();
 
         await using (var db = await _rig.DbFactory.CreateDbContextAsync())
         {
             var row = await db.Playlists.AsNoTracking()
                 .SingleAsync(p => p.Id == SystemPlaylists.DownloadsId);
-            Assert.That(row.TargetDirectory, Is.EqualTo(Path.GetFullPath(customFolder)),
+            Assert.That(row.TargetDirectory, Is.EqualTo(Path.GetFullPath(customInside)),
                 "valid Downloads custom folder inside music_path persists across EnsureAsync");
         }
+
+        // Custom folder outside music_path (for example /music/prod) is allowed
+        // and emits a non-blocking cross-filesystem hint.
+        var customOutside = Path.Combine(_rig.Root, "prod");
+        await _rig.Downloads.UpdateSettingsAsync(targetDirectory: customOutside);
+        await _rig.Downloads.EnsureAsync();
+
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var row = await db.Playlists.AsNoTracking()
+                .SingleAsync(p => p.Id == SystemPlaylists.DownloadsId);
+            Assert.That(row.TargetDirectory, Is.EqualTo(Path.GetFullPath(customOutside)),
+                "valid Downloads custom folder outside music_path persists across EnsureAsync");
+        }
+        var hints = await _rig.Downloads.GetTargetDirectoryHintsAsync(customOutside);
+        Assert.That(hints.Any(h => h.Contains("hardlinks will fall back to file copies")), Is.True);
 
         // Empty string resets back to default (null).
         await _rig.Downloads.UpdateSettingsAsync(targetDirectory: "");
@@ -300,10 +316,49 @@ public class DownloadsSystemPlaylistTests
             Assert.That(row.TargetDirectory, Is.Null);
         }
 
-        var outside = Path.Combine(_rig.Root, "outside");
+        var fsRoot = Path.GetPathRoot(_rig.Root)!;
         Assert.ThrowsAsync<ArgumentException>(() =>
-            _rig.Downloads.UpdateSettingsAsync(targetDirectory: outside));
+            _rig.Downloads.UpdateSettingsAsync(targetDirectory: fsRoot));
+        Assert.ThrowsAsync<ArgumentException>(() =>
+            _rig.Downloads.UpdateSettingsAsync(targetDirectory: "relative/folder"));
         Assert.ThrowsAsync<ArgumentException>(() =>
             _rig.Downloads.UpdateSettingsAsync(targetDirectory: _rig.ManagedPath));
+    }
+
+    [Test]
+    public async Task Archive_IsAlwaysDisabledOnDownloads_AndCannotBeEnabled()
+    {
+        await _rig.Downloads.EnsureAsync();
+
+        Assert.ThrowsAsync<ArgumentException>(() =>
+            _rig.Store.UpdateScheduleAsync(
+                SystemPlaylists.DownloadsId,
+                SystemPlaylists.DownloadsName,
+                ScanSchedule.Manual,
+                archiveEnabled: true));
+
+        Assert.ThrowsAsync<ArgumentException>(() =>
+            _rig.Store.UpdateScheduleAsync(
+                SystemPlaylists.DownloadsId,
+                SystemPlaylists.DownloadsName,
+                ScanSchedule.Manual,
+                archiveProfileIds: new[] { PlaylistArchiveSelection.DefaultId }));
+
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var dl = await db.Playlists.SingleAsync(p => p.Id == SystemPlaylists.DownloadsId);
+            dl.ArchiveEnabled = true;
+            dl.ArchiveProfileIds = "[\"__default__\"]";
+            dl.ArchiveDirectory = Path.Combine(_rig.Root, "archive");
+            await db.SaveChangesAsync();
+        }
+
+        var healed = await _rig.Downloads.EnsureAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(healed.ArchiveEnabled, Is.False);
+            Assert.That(healed.ArchiveProfileIds, Is.Null);
+            Assert.That(healed.ArchiveDirectory, Is.Null);
+        });
     }
 }

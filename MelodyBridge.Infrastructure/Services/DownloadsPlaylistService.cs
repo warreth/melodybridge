@@ -89,6 +89,17 @@ public sealed class DownloadsPlaylistService
         else
         {
             var changed = false;
+            if (playlist.ArchiveEnabled
+                || playlist.ArchiveProfileIds is not null
+                || playlist.ArchiveDirectory is not null
+                || playlist.ArchiveFormat is not null)
+            {
+                playlist.ArchiveEnabled = false;
+                playlist.ArchiveProfileIds = null;
+                playlist.ArchiveDirectory = null;
+                playlist.ArchiveFormat = null;
+                changed = true;
+            }
             var globalArchivePath = await _settings.GetAsync("archive_path", "", ct);
             await ArchiveWarningPolicy.ClearDisabledArchiveWarningsAsync(
                 db, globalArchivePath, SystemPlaylists.DownloadsId, ct);
@@ -105,18 +116,27 @@ public sealed class DownloadsPlaylistService
                 playlist.Name = SystemPlaylists.DownloadsName;
                 changed = true;
             }
-            // A system row may never point outside the music root. Cleanup
-            // refuses such a path anyway, but normalizing it here keeps
-            // every new download in the expected folder.
-            if (playlist.TargetDirectory is { Length: > 0 } target
-                && !PlaylistRules.PathIsUnder(target, new[] { musicPath })
-                && !PlaylistRules.PathEquals(target, musicPath))
+            // Custom folders anywhere in a writable container directory are
+            // valid; only invalid or system-root paths are reset to default.
+            if (playlist.TargetDirectory is { Length: > 0 } target)
             {
-                playlist.TargetDirectory = null;
-                changed = true;
-                _logger.LogWarning(
-                    "Downloads target folder '{Path}' is outside the music root; using the default folder",
-                    target);
+                try
+                {
+                    var normalized = ValidateTargetDirectory(target, musicPath);
+                    if (!string.Equals(normalized, target, StringComparison.Ordinal))
+                    {
+                        playlist.TargetDirectory = normalized;
+                        changed = true;
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    playlist.TargetDirectory = null;
+                    changed = true;
+                    _logger.LogWarning(
+                        "Downloads target folder '{Path}' is not a valid writable path; using the default folder",
+                        target);
+                }
             }
             // An older build could store the app's Subsonic or Plex
             // default here. The managed link is Jellyfin-only, so a target
@@ -324,19 +344,24 @@ public sealed class DownloadsPlaylistService
         => Math.Max(0, playlist.DownloadsMaxSizeBytes
             ?? (long)(SystemPlaylists.DownloadsMaxGigabytes * 1024 * 1024 * 1024));
 
+    private static readonly string[] DisallowedSystemRoots =
+    [
+        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64",
+        "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var",
+    ];
+
     /// <summary>
     /// Validates and normalizes an optional custom folder for the built-in
     /// Downloads playlist. An empty value clears the override (using the
-    /// default folder under the music path); any non-empty path must sit
-    /// inside or equal the music path and stay clear of active managed
-    /// Jellyfin libraries.
+    /// default folder under the music path); any non-empty absolute path
+    /// outside dangerous OS system roots is allowed.
     /// </summary>
     public static string? ValidateTargetDirectory(string? raw, string musicPath)
     {
         var trimmed = raw?.Trim() ?? string.Empty;
         if (trimmed.Length == 0) return null;
         if (!Path.IsPathRooted(trimmed))
-            throw new ArgumentException("Downloads folder must be an absolute path inside the music path.");
+            throw new ArgumentException("Downloads folder must be an absolute path.");
 
         string normalized;
         try
@@ -354,15 +379,97 @@ public sealed class DownloadsPlaylistService
             || (string.Equals(normalized, root, StringComparison.OrdinalIgnoreCase)
                 && !PlaylistRules.PathEquals(normalized, musicFull)))
         {
-            throw new ArgumentException("Downloads folder must be inside the music path.");
+            throw new ArgumentException("Downloads folder cannot be a filesystem root.");
         }
 
+        if (!PlaylistRules.PathEquals(normalized, musicFull) && IsSystemRootPath(normalized))
+        {
+            throw new ArgumentException("Downloads folder cannot be a system root directory.");
+        }
+
+        return normalized;
+    }
+
+    private static bool IsSystemRootPath(string normalized)
+    {
+        foreach (var sys in DisallowedSystemRoots)
+        {
+            if (PlaylistRules.PathEquals(normalized, sys))
+                return true;
+        }
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrWhiteSpace(winDir)
+            && PlaylistRules.PathEquals(normalized, Path.TrimEndingDirectorySeparator(Path.GetFullPath(winDir))))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns non-blocking informational hints for a Downloads folder (for
+    /// example when hardlinks may fall back to copies across filesystems or
+    /// when the path overlaps an archive folder).
+    /// </summary>
+    public async Task<IReadOnlyList<string>> GetTargetDirectoryHintsAsync(
+        string? targetDirectory, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await GetTargetDirectoryHintsAsync(db, _settings, targetDirectory, ct);
+    }
+
+    public static async Task<IReadOnlyList<string>> GetTargetDirectoryHintsAsync(
+        MelodyBridgeDbContext db,
+        SettingsStore settings,
+        string? targetDirectory,
+        CancellationToken ct = default)
+    {
+        var trimmed = targetDirectory?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0) return Array.Empty<string>();
+
+        var musicPath = await settings.GetAsync("music_path", "/music", ct);
+        string normalized;
+        try
+        {
+            normalized = ValidateTargetDirectory(trimmed, musicPath) ?? string.Empty;
+        }
+        catch (ArgumentException)
+        {
+            return Array.Empty<string>();
+        }
+        if (normalized.Length == 0) return Array.Empty<string>();
+
+        var hints = new List<string>();
+        var musicFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(musicPath));
         if (!PlaylistRules.PathIsUnder(normalized, new[] { musicFull })
             && !PlaylistRules.PathEquals(normalized, musicFull))
         {
-            throw new ArgumentException("Downloads folder must be inside the music path.");
+            hints.Add("This folder is outside your main music path. If it is on a different filesystem from your managed library, hardlinks will fall back to file copies.");
         }
-        return normalized;
+
+        var archivePaths = new List<string>();
+        var globalArchive = await settings.GetAsync("archive_path", "", ct);
+        if (!string.IsNullOrWhiteSpace(globalArchive))
+            archivePaths.Add(globalArchive);
+        var userArchiveRoots = await db.ArchiveProfiles.AsNoTracking()
+            .Where(p => p.Enabled && p.ManagedBy == null)
+            .Select(p => p.RootPath)
+            .ToListAsync(ct);
+        archivePaths.AddRange(userArchiveRoots);
+
+        foreach (var archiveRoot in archivePaths)
+        {
+            if (string.IsNullOrWhiteSpace(archiveRoot)) continue;
+            if (PlaylistRules.PathEquals(normalized, archiveRoot)
+                || PlaylistRules.PathIsUnder(normalized, new[] { archiveRoot })
+                || PlaylistRules.PathIsUnder(archiveRoot, new[] { normalized }))
+            {
+                hints.Add("This folder overlaps an archive folder. Auto-cleanup only deletes tracked temporary Downloads items, but keeping Downloads separate from permanent archives is recommended.");
+                break;
+            }
+        }
+
+        return hints;
     }
 
     public static async Task<string?> ApplyTargetDirectoryAsync(

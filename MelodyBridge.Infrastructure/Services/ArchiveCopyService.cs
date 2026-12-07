@@ -100,26 +100,18 @@ public sealed class ArchiveCopyService
             .OrderBy(profile => profile.Priority)
             .ThenBy(profile => profile.Name)
             .ToListAsync(ct);
-        // Downloads writes links for exactly one chosen media connection.
-        // Without an explicit archive selection it must not pick up the
-        // global archive path or a normal archive profile: a temporary
-        // download is not a library copy. An explicit profile selection
-        // still wins, because the user asked for that destination.
+        // Downloads is a temporary holding folder: user archive profiles are
+        // disabled on it. Only the managed Jellyfin library of its chosen
+        // connection receives links.
         if (playlist is { IsSystemDownloads: true })
         {
             var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
                 ? "jellyfin:" + connectionId
                 : null;
-            enabledProfiles = selection is null
-                ? enabledProfiles
-                    .Where(profile => wantedOwner is not null
-                        && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
-                    .ToList()
-                : enabledProfiles
-                    .Where(profile => profile.ManagedBy is null
-                        || (wantedOwner is not null
-                            && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal)))
-                    .ToList();
+            enabledProfiles = enabledProfiles
+                .Where(profile => wantedOwner is not null
+                    && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
+                .ToList();
         }
         var profiles = onlyProfileId is null
             ? enabledProfiles.ToList()
@@ -814,11 +806,10 @@ public sealed class ArchiveCopyService
                 }
             }
             var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
-            if (playlist is { IsSystemDownloads: true } && selection is null)
+            if (playlist is { IsSystemDownloads: true })
             {
-                // The managed library is the only default destination for
-                // Downloads. Normal archive profiles stay out unless the
-                // user selected one explicitly.
+                // Downloads only publishes to its chosen managed library; user
+                // archive profiles are disabled on this temporary playlist.
                 var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
                     ? "jellyfin:" + connectionId
                     : null;

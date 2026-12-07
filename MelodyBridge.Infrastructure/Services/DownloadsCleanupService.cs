@@ -611,10 +611,7 @@ public sealed class DownloadsCleanupService
             fileRoots.Add(musicPath);
             pruneRoots.Add(musicPath);
         }
-        if (!string.IsNullOrWhiteSpace(downloadsFolder)
-            && !PlaylistRules.PathEquals(downloadsFolder, musicPath)
-            && (PlaylistRules.PathIsUnder(downloadsFolder, new[] { musicPath })
-                || PlaylistRules.PathEquals(downloadsFolder, musicPath)))
+        if (SafeRoot(downloadsFolder) && !PlaylistRules.PathEquals(downloadsFolder, musicPath))
         {
             fileRoots.Add(downloadsFolder);
         }

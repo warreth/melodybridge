@@ -565,33 +565,51 @@ internal sealed class PlaylistQueries
         if (syncMode is not null) entity.SyncMode = syncMode.Value.ToString();
         if (preferredFormat is { Length: > 0 } fmt)
             entity.PreferredFormat = PlaylistStore.IsValidFormat(fmt) ? fmt : "auto";
-        // Archive copy: empty string clears the override (the global
-        // default takes over again), null leaves the stored value. The
-        // same rule as targetDirectory above. "default" is the explicit
-        // UI form of clearing; "auto" means copy as-is for this playlist.
-        if (archiveDirectory is not null)
-            entity.ArchiveDirectory = archiveDirectory.Length == 0 ? null : archiveDirectory;
-        if (archiveFormat is not null)
-            entity.ArchiveFormat = archiveFormat.Length == 0 || archiveFormat == "default"
-                ? null
-                : archiveFormat;
-        // Per-playlist archive switch: null leaves the stored value.
-        if (archiveEnabled is { } archiveOn)
-            entity.ArchiveEnabled = archiveOn;
-        // An explicit profile selection owns the archive destinations from
-        // now on. The old per-playlist folder/format overrides and the
-        // master switch are no longer edited by the UI.
-        if (archiveProfileIds is not null)
+        // Downloads is a temporary holding folder; archive copies are always disabled on it.
+        if (entity.IsSystemDownloads)
         {
-            var keepLegacy = archiveProfileIds.Contains(
-                PlaylistArchiveSelection.LegacyId, StringComparer.Ordinal);
-            entity.ArchiveProfileIds = PlaylistArchiveSelection.Serialize(archiveProfileIds);
-            if (!keepLegacy)
+            if (archiveEnabled == true
+                || (archiveProfileIds is { Count: > 0 })
+                || !string.IsNullOrWhiteSpace(archiveDirectory))
             {
-                entity.ArchiveDirectory = null;
-                entity.ArchiveFormat = null;
+                throw new ArgumentException(
+                    "Archive copies are disabled for the Downloads playlist. Permanent tracks belong in Liked Songs or regular playlists.");
             }
-            entity.ArchiveEnabled = archiveProfileIds.Count > 0;
+            entity.ArchiveDirectory = null;
+            entity.ArchiveFormat = null;
+            entity.ArchiveEnabled = false;
+            entity.ArchiveProfileIds = null;
+        }
+        else
+        {
+            // Archive copy: empty string clears the override (the global
+            // default takes over again), null leaves the stored value. The
+            // same rule as targetDirectory above. "default" is the explicit
+            // UI form of clearing; "auto" means copy as-is for this playlist.
+            if (archiveDirectory is not null)
+                entity.ArchiveDirectory = archiveDirectory.Length == 0 ? null : archiveDirectory;
+            if (archiveFormat is not null)
+                entity.ArchiveFormat = archiveFormat.Length == 0 || archiveFormat == "default"
+                    ? null
+                    : archiveFormat;
+            // Per-playlist archive switch: null leaves the stored value.
+            if (archiveEnabled is { } archiveOn)
+                entity.ArchiveEnabled = archiveOn;
+            // An explicit profile selection owns the archive destinations from
+            // now on. The old per-playlist folder/format overrides and the
+            // master switch are no longer edited by the UI.
+            if (archiveProfileIds is not null)
+            {
+                var keepLegacy = archiveProfileIds.Contains(
+                    PlaylistArchiveSelection.LegacyId, StringComparer.Ordinal);
+                entity.ArchiveProfileIds = PlaylistArchiveSelection.Serialize(archiveProfileIds);
+                if (!keepLegacy)
+                {
+                    entity.ArchiveDirectory = null;
+                    entity.ArchiveFormat = null;
+                }
+                entity.ArchiveEnabled = archiveProfileIds.Count > 0;
+            }
         }
         // Auto-download toggle: null leaves the stored value, so callers
         // that only touch the schedule never reset it.

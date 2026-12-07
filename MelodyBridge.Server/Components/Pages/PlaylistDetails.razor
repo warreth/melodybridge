@@ -202,6 +202,10 @@ else
                         }
                     </span>
                     <small class="text-muted">@DownloadFolderHint</small>
+                    @foreach (var hint in downloadsFolderHints)
+                    {
+                        <div class="hint-box">@hint</div>
+                    }
                     @if (!string.IsNullOrWhiteSpace(folderError))
                     {
                         <div class="hint-box danger" role="alert">@folderError</div>
@@ -282,6 +286,26 @@ else
 
         </div>
         <div class="playlist-settings-column">
+        @if (playlist.IsSystemDownloads)
+        {
+            <div class="settings-section archive-section">
+                <div class="section-line">
+                    <span class="eyebrow">Archive copies</span>
+                </div>
+                <p class="settings-hint">
+                    Archive copies are disabled for Downloads because it is a temporary holding folder. Permanent tracks belong in Liked Songs or regular playlists.
+                </p>
+                @if (hasManagedJellyfin)
+                {
+                    <div class="hint-box">
+                        The managed Jellyfin library is maintained automatically and is not
+                        part of this selection.
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
         <div class="settings-section archive-section">
             <div class="section-line">
                 <span class="eyebrow">Archive copies</span>
@@ -354,6 +378,7 @@ else
                 </div>
             }
         </div>
+        }
 
         @if (!playlist.IsSystem)
         {
@@ -589,6 +614,7 @@ else
     private string editName = string.Empty;
     private string editTargetDirectory = string.Empty;
     private string? folderError;
+    private IReadOnlyList<string> downloadsFolderHints = Array.Empty<string>();
     private string editQuality = "auto";
     private List<ArchiveProfileEntity> archiveProfiles = new();
     private bool hasManagedJellyfin;
@@ -851,6 +877,11 @@ else
                 editRetentionDays = DownloadsPlaylistService.EffectiveRetentionDays(playlist);
                 editMaxGigabytes = Math.Round(
                     DownloadsPlaylistService.EffectiveMaxBytes(playlist) / 1024d / 1024d / 1024d, 2);
+                downloadsFolderHints = await Downloads.GetTargetDirectoryHintsAsync(editTargetDirectory);
+            }
+            else
+            {
+                downloadsFolderHints = Array.Empty<string>();
             }
             ApplyCounts();
             filteredCache = null;
@@ -1106,7 +1137,8 @@ else
             // Only an actual archive-selection change writes the new model
             // and clears the old per-playlist folder/format overrides. A
             // name or quality edit leaves a legacy row untouched.
-            var archiveChanged = ArchiveSelectionKey() != persisted.archiveSelection;
+            var archiveChanged = playlist?.IsSystemDownloads != true
+                && ArchiveSelectionKey() != persisted.archiveSelection;
             await Store.UpdateScheduleAsync(PlaylistId, editName, editSchedule, target, editSyncMode,
                 editQuality, autoDownload: editAutoDownload,
                 strictQuality: editStrictQuality,
@@ -1114,6 +1146,7 @@ else
                 archiveProfileIds: archiveChanged ? selectedArchiveProfileIds.ToList() : null);
             if (playlist?.IsSystemDownloads == true)
             {
+                downloadsFolderHints = await Downloads.GetTargetDirectoryHintsAsync(target);
                 await Store.UpdateDownloadsSettingsAsync(
                     PlaylistId,
                     editRetentionDays,
@@ -1912,9 +1945,11 @@ else
 
     /// <summary>The hint under the download folder field, with the path it
     /// actually resolves to today.</summary>
-    private string DownloadFolderHint => playlistFolders
-        ? $"Leave empty to use the music path plus this playlist's own folder ({resolvedDefaultPlaylistPath}). A folder typed here is used as it is."
-        : $"Leave empty to drop this playlist's files directly in the music path ({resolvedDefaultMusicPath}). A folder typed here is used as it is.";
+    private string DownloadFolderHint => playlist?.IsSystemDownloads == true
+        ? $"Leave empty to use the default folder ({resolvedDefaultPlaylistPath}). Any writable folder path inside the container is allowed."
+        : (playlistFolders
+            ? $"Leave empty to use the music path plus this playlist's own folder ({resolvedDefaultPlaylistPath}). A folder typed here is used as it is."
+            : $"Leave empty to drop this playlist's files directly in the music path ({resolvedDefaultMusicPath}). A folder typed here is used as it is.");
 
     /// <summary>True when this playlist still carries a manual archive override
     /// from before the profile checklist.</summary>

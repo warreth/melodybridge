@@ -475,6 +475,34 @@ public class ArchiveCopyUiTests
     }
 
     [Test]
+    public void DownloadsPlaylist_DisablesArchiveControls_AndShowsNote()
+    {
+        SeedDefaultArchive();
+        SeedProfile("Opus mirror", "/archive-opus", "opus:128");
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.DownloadsId,
+                Name = SystemPlaylists.DownloadsName,
+                SourceUrl = SystemPlaylists.DownloadsSourceUrl,
+                IsSystemDownloads = true,
+                ArchiveEnabled = false,
+            });
+            db.SaveChanges();
+        }
+
+        var cut = _ctx.Render<PlaylistDetails>(
+            p => p.Add(x => x.PlaylistId, SystemPlaylists.DownloadsId));
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Archive copies are disabled for Downloads")),
+            TimeSpan.FromSeconds(3));
+
+        Assert.That(cut.FindAll(".archive-choice"), Is.Empty,
+            "Downloads must not render archive destination checkboxes");
+    }
+
+    [Test]
     public void ArchiveDialog_Create_WritesTheCopyAndCloses()
     {
         var root = Path.Combine(Path.GetTempPath(), $"mb-arc-dialog-{Guid.NewGuid():N}");

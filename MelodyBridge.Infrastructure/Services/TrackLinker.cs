@@ -837,13 +837,12 @@ public sealed class TrackLinker
             playlist = await db.Playlists.AsNoTracking()
                 .FirstOrDefaultAsync(p => p.Id == playlistId, ct);
         }
+        // Downloads is temporary storage: archive copies are disabled on it.
+        // It only gets the managed Jellyfin link, never the global archive path.
+        if (playlist is { IsSystemDownloads: true })
+            return new ArchiveTarget(false, null, null);
         var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
         if (selection is null && playlist is { ArchiveEnabled: false })
-            return new ArchiveTarget(false, null, null);
-        // Downloads is temporary storage. Without an explicit archive
-        // selection it gets the managed Jellyfin link only, never the
-        // global archive path.
-        if (selection is null && playlist is { IsSystemDownloads: true })
             return new ArchiveTarget(false, null, null);
 
         var legacySelected = selection is null
