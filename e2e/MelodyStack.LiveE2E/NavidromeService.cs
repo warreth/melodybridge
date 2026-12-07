@@ -31,6 +31,13 @@ internal sealed class NavidromeService
         return resp.Json ?? throw new InvalidDataException("Empty getOpenSubsonicExtensions response.");
     }
 
+    public async Task<JsonNode> StartScanAsync(CancellationToken ct = default)
+    {
+        var resp = await _http.GetAsync($"/rest/startScan?{SubsonicQuery()}", ct);
+        Assert.That(resp.Ok, Is.True, resp.ToString());
+        return resp.Json ?? throw new InvalidDataException("Empty startScan response.");
+    }
+
     public async Task<JsonNode> SearchSongsAsync(string query, int songCount = 20, CancellationToken ct = default)
     {
         var resp = await _http.GetAsync(
@@ -49,34 +56,32 @@ internal sealed class NavidromeService
         return resp.Json ?? throw new InvalidDataException("Empty getSimilarSongs2 response.");
     }
 
-    public async Task<string> LoginJellyfinTokenAsync(CancellationToken ct = default)
+    public async Task<JsonNode> GetSonicSimilarTracksAsync(
+        string songId, int count = 10, CancellationToken ct = default)
     {
-        var resp = await _http.PostAsync("/Users/AuthenticateByName", new
-        {
-            Username = _username,
-            Pw = _password,
-        }, ct);
-        Assert.That(resp.Ok, Is.True, $"Navidrome Jellyfin auth failed: {resp}");
-        var token = E2E.ReadString(resp.Json, "AccessToken");
-        Assert.That(token, Is.Not.Empty, "Navidrome did not return an AccessToken.");
-        return token;
+        var resp = await _http.GetAsync(
+            $"/rest/getSonicSimilarTracks?{SubsonicQuery($"id={Uri.EscapeDataString(songId)}&count={count}")}",
+            ct);
+        Assert.That(resp.Ok, Is.True, resp.ToString());
+        return resp.Json ?? throw new InvalidDataException("Empty getSonicSimilarTracks response.");
     }
 
-    public async Task<ApiResponse> AudioMuseSimilarAsync(string token, string itemId, int count = 10, CancellationToken ct = default)
+    public async Task<JsonNode> FindSonicPathAsync(
+        string startSongId, string endSongId, int count = 10, CancellationToken ct = default)
     {
-        return await _http.SendAsync(
-            HttpMethod.Get,
-            $"/AudioMuseAI/similar_tracks?item_id={Uri.EscapeDataString(itemId)}&n={count}&eliminate_duplicates=true",
-            headers: [new("X-Emby-Token", token)],
-            ct: ct);
+        var resp = await _http.GetAsync(
+            $"/rest/findSonicPath?{SubsonicQuery($"startSongId={Uri.EscapeDataString(startSongId)}&endSongId={Uri.EscapeDataString(endSongId)}&count={count}")}",
+            ct);
+        Assert.That(resp.Ok, Is.True, resp.ToString());
+        return resp.Json ?? throw new InvalidDataException("Empty findSonicPath response.");
     }
 
-    public async Task<ApiResponse> AudioMuseFindPathAsync(string token, string startSongId, string endSongId, int maxSteps = 15, CancellationToken ct = default)
+    public async Task<JsonNode> ScrobbleAsync(string songId, CancellationToken ct = default)
     {
-        return await _http.SendAsync(
-            HttpMethod.Get,
-            $"/AudioMuseAI/find_path?start_song_id={Uri.EscapeDataString(startSongId)}&end_song_id={Uri.EscapeDataString(endSongId)}&max_steps={maxSteps}",
-            headers: [new("X-Emby-Token", token)],
-            ct: ct);
+        var resp = await _http.GetAsync(
+            $"/rest/scrobble?{SubsonicQuery($"id={Uri.EscapeDataString(songId)}&submission=true")}",
+            ct);
+        Assert.That(resp.Ok, Is.True, resp.ToString());
+        return resp.Json ?? throw new InvalidDataException("Empty scrobble response.");
     }
 }

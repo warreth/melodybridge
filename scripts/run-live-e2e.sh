@@ -523,7 +523,7 @@ if [[ "$WITH_NAVIDROME" == "1" ]]; then
     "$NAVIDROME_BIN/navidrome" --datafolder "$RUN/navidrome/data" >> "$LOG_ND" 2>&1 &
   ND_PID=$!
   PIDS+=("$ND_PID"); PID_NAMES+=("navidrome")
-  wait_for_http "Navidrome" "$NAVIDROME_URL/ping" "pong" 120
+  wait_for_http "Navidrome" "$NAVIDROME_URL/ping" "." 120
 
   python3 - "$NAVIDROME_URL" "$NAVIDROME_USER" "$NAVIDROME_PASS" "$BRAIN_URL" <<'PY'
 import json, sys, urllib.request
@@ -557,7 +557,7 @@ for plugin in plugins:
         req_json(
             f"{nd_url}/api/plugin/{pid}",
             "PUT",
-            {"enabled": True, "config": json.dumps(cfg)},
+            {"enabled": True, "config": json.dumps(cfg), "allUsers": True},
             token=token,
         )
         print(f"  configured Navidrome plugin {pid} -> {brain_url}")

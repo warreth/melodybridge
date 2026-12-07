@@ -25,7 +25,10 @@ public sealed partial class LiveStackScenarios
         var hasSonic = extensions.Any(e => string.Equals(E2E.ReadString(e, "name"), "sonicSimilarity", StringComparison.OrdinalIgnoreCase));
         Assert.That(hasSonic, Is.True, $"Navidrome did not advertise sonicSimilarity in getOpenSubsonicExtensions: {ext}");
 
-        // 2. Locate indexed tracks on the live Navidrome server.
+        // 2. Ask Navidrome to index the managed folder, then locate tracks.
+        // The folder is filled after Navidrome starts, and its watcher may
+        // take longer than the scenario budget on a busy host.
+        await navidrome.StartScanAsync();
         JsonArray songs = new();
         await E2E.WaitUntilAsync(async () =>
         {
@@ -44,14 +47,50 @@ public sealed partial class LiveStackScenarios
         var simSongs = sim2["subsonic-response"]?["similarSongs2"]?["song"]?.AsArray() ?? new JsonArray();
         Assert.That(simSongs.Count, Is.GreaterThan(0), $"getSimilarSongs2 returned no tracks: {sim2}");
 
-        var token = await navidrome.LoginJellyfinTokenAsync();
-        var sonicSim = await navidrome.AudioMuseSimilarAsync(token, firstId, 5);
-        Assert.That(sonicSim.Ok, Is.True, sonicSim.ToString());
-        Assert.That(sonicSim.Json?.AsArray()?.Count ?? 0, Is.GreaterThan(0), "Expected >=1 track from /AudioMuseAI/similar_tracks");
+        // 3. OpenSubsonic sonic endpoints backed by the real MelodyBrain model.
+        var sonicSim = await navidrome.GetSonicSimilarTracksAsync(firstId, 5);
+        var sonicMatches = sonicSim["subsonic-response"]?["sonicMatch"]?.AsArray() ?? new JsonArray();
+        Assert.That(sonicMatches.Count, Is.GreaterThan(0),
+            $"getSonicSimilarTracks returned no matches: {sonicSim}");
 
-        var sonicPath = await navidrome.AudioMuseFindPathAsync(token, firstId, secondId, 10);
-        Assert.That(sonicPath.Ok, Is.True, sonicPath.ToString());
-        var pathArr = sonicPath.Json?["path"]?.AsArray() ?? new JsonArray();
-        Assert.That(pathArr.Count, Is.GreaterThanOrEqualTo(2), $"Expected >=2 path steps from /AudioMuseAI/find_path: {sonicPath}");
+        var sonicPath = await navidrome.FindSonicPathAsync(firstId, secondId, 10);
+        var pathMatches = sonicPath["subsonic-response"]?["sonicMatch"]?.AsArray() ?? new JsonArray();
+        Assert.That(pathMatches.Count, Is.GreaterThanOrEqualTo(2),
+            $"Expected >=2 path steps from findSonicPath: {sonicPath}");
+
+        // 4. A real Navidrome scrobble must reach the live MelodyBrain API.
+        // Pick a track the Jellyfin scenarios did not already play, otherwise
+        // MelodyBrain deduplicates the event and the total count stays flat.
+        var beforeEvents = await _brain.EventsAsync();
+        var playedTitles = beforeEvents
+            .Select(item => E2E.ReadString(item, "title"))
+            .Where(title => !string.IsNullOrWhiteSpace(title))
+            .Select(title => title!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var scrobbleSong = songs.FirstOrDefault(song =>
+        {
+            var title = E2E.ReadString(song, "title") ?? E2E.ReadString(song, "name");
+            return !string.IsNullOrWhiteSpace(title) && !playedTitles.Contains(title);
+        });
+        Assert.That(scrobbleSong, Is.Not.Null,
+            "Every Navidrome track was already played; no unplayed track for the scrobble check.");
+        var scrobbleId = E2E.ReadString(scrobbleSong!, "id");
+        var scrobbleTitle = E2E.ReadString(scrobbleSong!, "title")
+                            ?? E2E.ReadString(scrobbleSong!, "name");
+        Assert.That(scrobbleId, Is.Not.Empty);
+        Assert.That(scrobbleTitle, Is.Not.Empty);
+        var eventsBefore = beforeEvents.Count;
+        await navidrome.ScrobbleAsync(scrobbleId);
+        await E2E.WaitUntilAsync(async () =>
+        {
+            var events = await _brain.EventsAsync();
+            return events.Any(item =>
+                string.Equals(E2E.ReadString(item, "title"), scrobbleTitle,
+                    StringComparison.OrdinalIgnoreCase)
+                && string.Equals(E2E.ReadString(item, "eventType"), "completed",
+                    StringComparison.OrdinalIgnoreCase));
+        }, TimeSpan.FromSeconds(30), "Navidrome scrobble to reach MelodyBrain");
+        var scrobbledEvents = await _brain.EventsAsync();
+        Assert.That(scrobbledEvents.Count, Is.GreaterThan(eventsBefore));
     }
 }
