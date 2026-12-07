@@ -72,7 +72,7 @@ FFMPEG="$(command -v ffmpeg || true)"
 FFPROBE="$(command -v ffprobe || true)"
 E2E_PROJECT="$ROOT/e2e/MelodyStack.LiveE2E/MelodyStack.LiveE2E.csproj"
 PLUGIN_PROJECT="$BRAIN_ROOT/plugins/jellyfin/src/MelodyBrain.JellyfinPlugin/MelodyBrain.JellyfinPlugin.csproj"
-PLUGIN_VERSION="0.2.0.0"
+PLUGIN_VERSION=""
 PLUGIN_TAG="v1.0.0-beta3"
 PLUGIN_DIR=""
 PLUGIN_ZIP=""
@@ -318,6 +318,9 @@ dotnet build "$E2E_PROJECT" -c Release --nologo -v minimal
 
 say "Building the real MelodyBrain Jellyfin 12 plugin"
 [[ -f "$PLUGIN_PROJECT" ]] || fail "The MelodyBrain Jellyfin plugin project is missing at $PLUGIN_PROJECT."
+PLUGIN_VERSION="$(sed -n 's:.*<AssemblyVersion>\(.*\)</AssemblyVersion>.*:\1:p' "$PLUGIN_PROJECT" | head -n 1)"
+[[ "$PLUGIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || fail "Could not read a four-part plugin version from $PLUGIN_PROJECT."
 bash "$BRAIN_ROOT/plugins/jellyfin/build.sh" "$PLUGIN_VERSION" "$PLUGIN_TAG"
 PLUGIN_ZIP="$(ls -1t "$BRAIN_ROOT"/plugins/jellyfin/dist/melodybrain-jellyfin-*.zip 2>/dev/null | head -n 1)"
 [[ -n "$PLUGIN_ZIP" && -f "$PLUGIN_ZIP" ]] || fail "The Jellyfin plugin build produced no package."

@@ -34,11 +34,15 @@ public sealed partial class LiveStackScenarios
         var meta = E2E.Parse(await File.ReadAllTextAsync(metaPath), "plugin meta.json");
         var pluginGuid = E2E.ReadString(meta, "guid");
         var pluginVersion = E2E.ReadString(meta, "version");
+        var assemblyVersion = System.Reflection.AssemblyName.GetAssemblyName(dllPath)
+            .Version?.ToString() ?? string.Empty;
         Assert.Multiple(() =>
         {
             Assert.That(pluginGuid, Is.EqualTo(PluginGuid));
-            Assert.That(pluginVersion, Does.StartWith("0.2."),
-                "The plugin manifest does not carry the Jellyfin 12 plugin version.");
+            Assert.That(pluginVersion, Does.Match(@"^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$"),
+                "The plugin manifest does not carry a four-part version.");
+            Assert.That(pluginVersion, Is.EqualTo(assemblyVersion),
+                "The plugin manifest version differs from the built assembly.");
             Assert.That(E2E.ReadString(meta, "targetAbi"), Is.EqualTo("12.0.0.0"),
                 "The plugin manifest does not target Jellyfin 12.");
             Assert.That(E2E.ReadString(meta, "name"), Is.EqualTo("MelodyBrain"));
@@ -66,7 +70,7 @@ public sealed partial class LiveStackScenarios
         {
             Assert.That(loadedGuid, Is.EqualTo(Guid.Parse(pluginGuid)),
                 "Jellyfin loaded a different plugin id than the built meta.json.");
-            Assert.That(loadedVersion, Does.StartWith("0.2."),
+            Assert.That(loadedVersion, Is.EqualTo(assemblyVersion),
                 "Jellyfin reports a different plugin version than the built package.");
             Assert.That(loadedStatus, Is.EqualTo("Active"),
                 $"The plugin is not active: {loadedStatus}");
