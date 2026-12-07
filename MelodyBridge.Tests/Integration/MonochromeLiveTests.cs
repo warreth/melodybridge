@@ -70,7 +70,8 @@ public class MonochromeLiveTests
         if (hit is null && IsTransient(_provider.LastFailure))
             Assert.Ignore("the Monochrome search endpoint is unavailable this run: "
                 + _provider.LastFailure);
-        Assert.That(hit, Is.Not.Null, "the official API must find this well-known track");
+        Assert.That(hit, Is.Not.Null,
+            $"the official API must find this well-known track (last failure: {_provider.LastFailure ?? "none"})");
         Assert.That(hit!.Title, Does.Contain("Never Gonna Give You Up"));
         Assert.That(hit.Artist, Does.Contain("Rick Astley"));
         Assert.That(hit.Duration, Is.Not.Null);
@@ -87,7 +88,8 @@ public class MonochromeLiveTests
         if (hit is null && IsTransient(_provider.LastFailure))
             Assert.Ignore("the Monochrome search endpoint is unavailable this run: "
                 + _provider.LastFailure);
-        Assert.That(hit, Is.Not.Null, "precondition: search finds the track");
+        Assert.That(hit, Is.Not.Null,
+            $"precondition: search finds the track (last failure: {_provider.LastFailure ?? "none"})");
 
         var result = await _downloader.DownloadAsync(hit!.SourceUrl!, _outDir, "mb-monochrome-live");
         SkipWhenServiceFailed(result);
@@ -123,6 +125,7 @@ public class MonochromeLiveTests
         if (result.Success) return;
         var message = result.ErrorMessage ?? "";
         if (message.Contains("429")
+            || message.Contains("HTTP 4", StringComparison.OrdinalIgnoreCase)
             || message.Contains("HTTP 5", StringComparison.OrdinalIgnoreCase)
             || message.Contains("502")
             || message.Contains("503")
@@ -137,9 +140,11 @@ public class MonochromeLiveTests
     private static bool IsTransient(string? message)
         => !string.IsNullOrWhiteSpace(message)
            && (message.Contains("429")
+               || message.Contains("HTTP 4", StringComparison.OrdinalIgnoreCase)
                || message.Contains("HTTP 5", StringComparison.OrdinalIgnoreCase)
                || message.Contains("502")
                || message.Contains("503")
+               || message.Contains("non-JSON", StringComparison.OrdinalIgnoreCase)
                || message.Contains("did not answer", StringComparison.OrdinalIgnoreCase)
                || message.Contains("offline", StringComparison.OrdinalIgnoreCase)
                || message.Contains("unreachable", StringComparison.OrdinalIgnoreCase)

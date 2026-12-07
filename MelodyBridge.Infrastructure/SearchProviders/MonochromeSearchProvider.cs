@@ -92,6 +92,12 @@ public sealed class MonochromeSearchProvider : ISearchProvider
             }
 
             var body = await resp.Content.ReadAsStringAsync(request.Token);
+            if (body.TrimStart().StartsWith('<'))
+            {
+                LastFailure = "non-JSON response";
+                _logger.LogDebug("Monochrome search returned an HTML page instead of JSON");
+                return null;
+            }
             var hit = ParseSearchTracks(body, baseUrl, query.Artist, query.Title,
                 query.ExpectedDuration, query.Isrc, requireIsrcMatch);
             LastFailure = hit is null ? "no usable result" : null;

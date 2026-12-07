@@ -70,6 +70,26 @@ public class MonochromeSearchProviderTests
         => Uri.UnescapeDataString(request.RequestUri!.Query);
 
     [Test]
+    public async Task Search_HtmlChallenge_SetsNonJsonFailure()
+    {
+        var handler = new StubHttpMessageHandler
+        {
+            Respond = _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><body>challenge</body></html>",
+                    Encoding.UTF8, "text/html"),
+            },
+        };
+        var provider = Create(handler);
+
+        var hit = await provider.SearchAsync("monochrome",
+            new TrackQuery("Rick Astley", "Never Gonna Give You Up", DownloadQuality.Any));
+
+        Assert.That(hit, Is.Null);
+        Assert.That(provider.LastFailure, Is.EqualTo("non-JSON response"));
+    }
+
+    [Test]
     public async Task SearchAsync_WithAnIsrc_AsksForTheCodeFirst()
     {
         var queries = new List<string>();
