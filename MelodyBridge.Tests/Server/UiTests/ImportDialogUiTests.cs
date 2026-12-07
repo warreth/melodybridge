@@ -17,7 +17,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class ImportDialogUiTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
     private TestSqliteFactory _factory = null!;
     private AccountTokenStore _tokens = null!;
@@ -25,7 +25,7 @@ public class ImportDialogUiTests
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-import-ui-{Guid.NewGuid():N}.db");
         _factory = new TestSqliteFactory(_dbPath);
         using (var db = _factory.CreateDbContext()) db.Database.EnsureCreated();

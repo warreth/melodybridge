@@ -17,7 +17,7 @@ public interface IDownloadCoordinator : IDownloadTrigger
     DownloadRun? RunFor(string playlistId);
 
     /// <summary>True while a run for the playlist is running, paused or cancelling.</summary>
-    bool IsActive(string playlistId);
+    new bool IsActive(string playlistId);
 
     /// <summary>Pauses a live run between tracks; a no-op for another state.</summary>
     void Pause(string playlistId);

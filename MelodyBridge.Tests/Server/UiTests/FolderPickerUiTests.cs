@@ -15,13 +15,13 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class FolderPickerUiTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _root = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _root = Path.Combine(Path.GetTempPath(), $"mb-picker-ui-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(_root, "music"));
         Directory.CreateDirectory(Path.Combine(_root, "music", "2026"));

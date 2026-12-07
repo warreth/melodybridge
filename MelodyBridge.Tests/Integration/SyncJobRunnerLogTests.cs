@@ -71,7 +71,7 @@ public class SyncJobRunnerLogTests
         return entity;
     }
 
-    private async Task AddTrackAsync(string title, string path,
+    private async Task AddTrackAsync(string title, string? path,
         string status = "downloaded", string? playlistId = null, bool isLiked = false)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();

@@ -19,7 +19,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class LibraryLocationsTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
     private TestSqliteFactory _factory = null!;
     private Mock<ILibraryScanner> _scanner = null!;
@@ -27,7 +27,7 @@ public class LibraryLocationsTests
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-lib-{Guid.NewGuid():N}.db");
         _factory = new TestSqliteFactory(_dbPath);
         _scanner = new Mock<ILibraryScanner>();

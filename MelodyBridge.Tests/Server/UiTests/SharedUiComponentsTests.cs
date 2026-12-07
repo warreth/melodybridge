@@ -1,4 +1,4 @@
-using TestContext = Bunit.TestContext;
+using TestContext = Bunit.BunitContext;
 using Bunit;
 using Microsoft.AspNetCore.Components;
 using MelodyBridge.Server.Components.Shared;

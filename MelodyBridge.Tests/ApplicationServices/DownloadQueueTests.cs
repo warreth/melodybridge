@@ -32,7 +32,7 @@ public class DownloadQueueTests
         public Task<bool> IsAvailableAsync(CancellationToken ct = default) => Task.FromResult(true);
 
         public Task<DownloaderSearchHit?> SearchAsync(TrackQuery query, CancellationToken ct = default)
-            => Task.FromResult(new DownloaderSearchHit(query.Title, query.Artist, "https://slow.example/" + query.Title, TimeSpan.FromSeconds(1)));
+            => Task.FromResult<DownloaderSearchHit?>(new DownloaderSearchHit(query.Title, query.Artist, "https://slow.example/" + query.Title, TimeSpan.FromSeconds(1)));
 
         public async Task<DownloaderDownloadResult> DownloadAsync(
             string sourceUrl, string outputDirectory, string? melodyId,

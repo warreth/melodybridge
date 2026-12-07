@@ -119,7 +119,7 @@ public class AppleMusicAccountProviderTests
             Assert.That(playlist.Tracks, Has.Count.EqualTo(2));
             Assert.That(playlist.Tracks!.All(t => !t.IsLiked), Is.True,
                 "Apple has no liked-song list, so these stay unmarked");
-            Assert.That(playlist.Tracks[0].PlatformSongID!.ID, Is.EqualTo("31"),
+            Assert.That(playlist.Tracks![0].PlatformSongID!.ID, Is.EqualTo("31"),
                 "the catalog id is used when Apple reports one");
             Assert.That(playlist.Tracks[0].Isrc, Is.EqualTo("USCCC0000031"));
         });

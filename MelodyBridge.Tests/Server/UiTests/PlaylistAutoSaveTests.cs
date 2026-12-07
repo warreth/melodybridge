@@ -19,14 +19,14 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class PlaylistAutoSaveTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
     private TestSqliteFactory _factory = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _ctx.Services.AddPluginAuthMonitor();
         _ctx.Services.AddSingleton<IDownloaderRegistry>(new EmptyRegistry());
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-auto-{Guid.NewGuid():N}.db");
@@ -160,7 +160,7 @@ public class PlaylistAutoSaveTests
 
         var toggle = cut.FindAll("label.toggle-switch.wide")
             .Single(l => l.TextContent.Contains("Download new tracks after auto-sync"))
-            .QuerySelector("input");
+            .QuerySelector("input")!;
         Assert.That(toggle.HasAttribute("checked"), Is.False, "off by default");
         toggle.Change(true);
 

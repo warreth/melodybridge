@@ -158,7 +158,7 @@ public sealed class ManualDownloadService
         }
 
         var finalArtist = FirstNonEmpty(artist, resolved?.Artist);
-        var finalTitle = FirstNonEmpty(title, resolved?.Title, DeriveTitle(uri));
+        var finalTitle = FirstNonEmpty(title, resolved?.Title) ?? DeriveTitle(uri);
         if (string.IsNullOrWhiteSpace(title))
         {
             // YouTube and SoundCloud titles often repeat the artist. The

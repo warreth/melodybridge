@@ -18,14 +18,14 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class PlaylistDeleteUiTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
     private string _musicDir = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _ctx.Services.AddPluginAuthMonitor();
         _ctx.Services.AddSingleton<IDownloaderRegistry>(new EmptyRegistry());
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-del-{Guid.NewGuid():N}.db");

@@ -463,7 +463,7 @@
         pagedCache = null;
         page = 1; // a new order starts at the top, not halfway down
         NotifyVisibleTracks();
-        OnSortChanged.InvokeAsync(StateHasChanged);
+        _ = OnSortChanged.InvokeAsync();
     }
 
     private IReadOnlyList<TrackEntity> SortedTracks => sortedCache ??= SortTracks();

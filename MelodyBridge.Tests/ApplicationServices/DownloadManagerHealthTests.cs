@@ -291,7 +291,7 @@ public class DownloadManagerHealthTests
         // must not pay for it, and the token has to surface so the caller
         // records an honest cancellation instead of three plugin failures.
         var mp3 = MakeRealMp3();
-        var plugin = new CancellingSwallower("swallower", mp3);
+        var plugin = new CancellingSwallower("swallower");
         var manager = Manager(new ProviderHealth(), settings: null, plugin);
 
         using var cts = new CancellationTokenSource();
@@ -308,7 +308,7 @@ public class DownloadManagerHealthTests
     public async Task A_BurstOfCancels_NeverOpensTheCircuit()
     {
         var mp3 = MakeRealMp3();
-        var plugin = new CancellingSwallower("swallower2", mp3);
+        var plugin = new CancellingSwallower("swallower2");
         var health = new ProviderHealth();
         var manager = new DownloadManager(new ListDownloaderRegistry(plugin),
             NullLogger<DownloadManager>.Instance, health, settings: null);
@@ -328,7 +328,7 @@ public class DownloadManagerHealthTests
             "cancel-shaped failures do not open the provider's circuit");
     }
 
-    private sealed class CancellingSwallower(string id, string file) : IDownloader
+    private sealed class CancellingSwallower(string id) : IDownloader
     {
         public string Id => id;
         public string Name => id;

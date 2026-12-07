@@ -17,7 +17,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class TrackTableTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
 
     public static List<TrackEntity> SampleTracks() => new()
     {
@@ -28,7 +28,7 @@ public class TrackTableTests
     };
 
     [SetUp]
-    public void Setup() => _ctx = new Bunit.TestContext();
+    public void Setup() => _ctx = new Bunit.BunitContext();
 
     [TearDown]
     public void TearDown() => _ctx.Dispose();

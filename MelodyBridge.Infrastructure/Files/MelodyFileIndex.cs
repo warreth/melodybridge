@@ -105,9 +105,11 @@ internal sealed class MelodyFileIndex
             if (isPathOwnedByAnotherRow(file.Path)) continue;
 
             var identity = Identity(file.Path);
-            if (string.IsNullOrWhiteSpace(identity.Title) || string.IsNullOrWhiteSpace(identity.Artist))
+            var identityTitle = identity.Title;
+            var identityArtist = identity.Artist;
+            if (string.IsNullOrWhiteSpace(identityTitle) || string.IsNullOrWhiteSpace(identityArtist))
                 continue;
-            if (FuzzyMatcher.Confidence(artist, title, identity.Artist, identity.Title)
+            if (FuzzyMatcher.Confidence(artist, title, identityArtist, identityTitle)
                 != MatchConfidence.High)
                 continue;
             if (!FuzzyMatcher.DurationPlausible(duration, identity.Duration)) continue;

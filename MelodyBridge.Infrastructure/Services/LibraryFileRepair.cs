@@ -106,12 +106,14 @@ public sealed class LibraryFileRepair
                     continue;
 
                 var identity = index.Identity(file.Path);
-                if (string.IsNullOrWhiteSpace(identity.Title) || string.IsNullOrWhiteSpace(identity.Artist))
+                var identityTitle = identity.Title;
+                var identityArtist = identity.Artist;
+                if (string.IsNullOrWhiteSpace(identityTitle) || string.IsNullOrWhiteSpace(identityArtist))
                     continue;
 
                 var matches = rows
                     .Where(row => FuzzyMatcher.Confidence(
-                            row.Artist, row.Title, identity.Artist, identity.Title)
+                            row.Artist, row.Title, identityArtist, identityTitle)
                         == MatchConfidence.High
                         && FuzzyMatcher.DurationPlausible(DurationOf(row), identity.Duration))
                     .ToList();

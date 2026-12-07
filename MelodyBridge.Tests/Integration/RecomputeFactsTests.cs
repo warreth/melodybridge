@@ -153,7 +153,9 @@ public class RecomputeFactsTests
             "silent files get facts filled, the vanished file is queued, nothing is flagged");
 
         await using var db = _factory.CreateDbContext();
-        var tracks = db.Tracks.AsNoTracking().ToDictionary(t => t.MelodyId);
+        var tracks = db.Tracks.AsNoTracking()
+            .Where(t => t.MelodyId != null)
+            .ToDictionary(t => t.MelodyId!);
 
         var filled1 = tracks["mel-fill-1"];
         Assert.Multiple(() =>
@@ -380,7 +382,7 @@ public class RecomputeFactsTests
         if (!FfmpegAvailable()) Assert.Ignore("ffmpeg not installed");
 
         // Arrange: real store on a real (empty) sqlite database.
-        using var ctx = new Bunit.TestContext();
+        using var ctx = new Bunit.BunitContext();
         ctx.Services.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(_factory);
         ctx.Services.AddSingleton(new SettingsStore(_factory));
         ctx.Services.AddSingleton(new MelodyBridge.Server.Services.NotificationService());

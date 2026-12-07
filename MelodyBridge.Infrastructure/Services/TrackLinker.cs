@@ -546,15 +546,19 @@ public sealed class TrackLinker
         return null;
     }
 
-    private static DedupMatch ToMatch(TrackEntity row) => new(
-        row.CurrentPath!,
-        Path.GetExtension(row.CurrentPath).TrimStart('.').ToLowerInvariant(),
-        row.Bitrate,
-        row.PlaylistEntityId,
-        // Placeholder: TryLinkAsync knows the target and replaces this with
-        // the real verdict.
-        row.Bitrate is > 0,
-        row.ArchivePath);
+    private static DedupMatch ToMatch(TrackEntity row)
+    {
+        var path = row.CurrentPath!;
+        return new(
+            path,
+            Path.GetExtension(path).TrimStart('.').ToLowerInvariant(),
+            row.Bitrate,
+            row.PlaylistEntityId,
+            // Placeholder: TryLinkAsync knows the target and replaces this with
+            // the real verdict.
+            row.Bitrate is > 0,
+            row.ArchivePath);
+    }
 
     private async Task<string> ResolvePlaylistFolderAsync(
         string? playlistId, MelodyBridgeDbContext db, CancellationToken ct)

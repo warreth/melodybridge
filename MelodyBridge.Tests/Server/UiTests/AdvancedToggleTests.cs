@@ -17,13 +17,13 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class AdvancedToggleTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-adv-{Guid.NewGuid():N}.db");
         var factory = new TestSqliteFactory(_dbPath);
         using (var db = factory.CreateDbContext())
@@ -82,7 +82,7 @@ public class AdvancedToggleTests
         var showFile = cut.FindAll("label.toggle-switch.wide")
             .Single(l => l.TextContent.Contains("Show the file column"))
             .QuerySelector("input");
-        showFile.Change(true);
+        showFile!.Change(true);
 
         await cut.InvokeAsync(() => cut.Find("section.page-title button.btn-modern").Click());
 
@@ -106,7 +106,7 @@ public class AdvancedToggleTests
 
         var dbToggle = cut.FindAll("label.toggle-switch.wide")
             .Single(l => l.TextContent.Contains("Show database activity in the logs"))
-            .QuerySelector("input");
+            .QuerySelector("input")!;
         Assert.That(dbToggle.HasAttribute("checked"), Is.False,
             "database activity logging starts off for a fresh install");
 

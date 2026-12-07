@@ -20,14 +20,14 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class ArchiveCopyUiTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
     private TestSqliteFactory _factory = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _ctx.Services.AddPluginAuthMonitor();
         _ctx.Services.AddSingleton<IDownloaderRegistry>(new EmptyRegistry());
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-arc-{Guid.NewGuid():N}.db");
@@ -150,7 +150,7 @@ public class ArchiveCopyUiTests
             Assert.That(choices[0].TextContent, Does.Contain("FLAC"));
             Assert.That(choices[1].TextContent, Does.Contain("Opus mirror"));
             Assert.That(choices[1].TextContent, Does.Contain("Opus 128 kbps"));
-            Assert.That(choices.All(c => c.QuerySelector("input[type='checkbox']")
+            Assert.That(choices.All(c => c.QuerySelector("input[type='checkbox']")!
                 .HasAttribute("checked")), Is.True,
                 "a legacy playlist selects every destination by default");
         });

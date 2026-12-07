@@ -18,13 +18,13 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class SettingsNotificationsTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         // A real SQLite file on disk: the save test asserts persisted
         // rows, so the EF InMemory provider would not prove anything.
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-notif-{Guid.NewGuid():N}.db");

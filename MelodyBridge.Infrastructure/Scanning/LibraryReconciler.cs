@@ -130,6 +130,7 @@ public class LibraryReconciler
             .SelectMany(p => p.Tracks)
             .Select(t => t.ArchivePath)
             .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => path!)
             .ToHashSet(FileRelocator.PathComparer);
         foreach (var copyPath in await db.TrackArchiveCopies.AsNoTracking()
                      .Where(copy => copy.Path != null)

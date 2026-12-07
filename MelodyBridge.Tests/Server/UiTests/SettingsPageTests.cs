@@ -18,12 +18,12 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class SettingsPageTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
 
         var factory = TestHelpers.CreateInMemFactory();
         _ctx.Services.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(factory);
@@ -1226,7 +1226,7 @@ public class SettingsPageTests
         Assert.That(swatches.Count, Is.EqualTo(9),
             "all nine palettes are offered");
         Assert.That(
-            swatches.Select(s => s.GetAttribute("title").ToLowerInvariant()),
+            swatches.Select(s => s.GetAttribute("title")!.ToLowerInvariant()),
             Is.EquivalentTo(new[] { "teal", "cyan", "blue", "green", "violet", "rose", "orange", "amber", "slate" }),
             "the swatches carry their palette names");
     }

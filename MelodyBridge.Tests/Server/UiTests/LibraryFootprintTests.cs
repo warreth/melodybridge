@@ -17,7 +17,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class LibraryFootprintTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _root = null!;
     private string _music = null!;
     private string _archive = null!;
@@ -27,7 +27,7 @@ public class LibraryFootprintTests
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _root = Path.Combine(Path.GetTempPath(), $"mb-footprint-{Guid.NewGuid():N}");
         _music = Path.Combine(_root, "music");
         _archive = Path.Combine(_root, "archive");

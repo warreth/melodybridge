@@ -16,12 +16,12 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class ShellUiTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _ctx.Services.AddPluginAuthMonitor();
         _ctx.Services.AddSingleton(new MelodyBridge.Server.Services.NotificationService());
         _ctx.Services.AddUpdateService(TestHelpers.CreateInMemFactory());

@@ -34,9 +34,10 @@ public class DatabaseBackupService(
             var snapshot = Path.Combine(tempDir, "snapshot.db");
             await using (var db = await dbFactory.CreateDbContextAsync(ct))
             {
-                // Online snapshot: safe while the app is writing.
+                // Online snapshot: safe while the app is writing. VACUUM INTO
+                // takes no parameters, so the single quote is the only escape.
                 await db.Database.ExecuteSqlRawAsync(
-                    $"VACUUM INTO '{snapshot.Replace("'", "''")}'", ct);
+                    "VACUUM INTO '" + snapshot.Replace("'", "''") + "'", ct);
             }
 
             var zipPath = Path.Combine(tempDir, ZipName());

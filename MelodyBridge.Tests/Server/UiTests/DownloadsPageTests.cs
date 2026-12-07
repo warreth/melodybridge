@@ -18,7 +18,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class DownloadsPageTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private StubCoordinator _coordinator = null!;
     private StubRepairRunner _repair = null!;
 
@@ -57,7 +57,7 @@ public class DownloadsPageTests
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _coordinator = new StubCoordinator();
         _ctx.Services.AddSingleton<IDownloadCoordinator>(_coordinator);
         _repair = new StubRepairRunner();

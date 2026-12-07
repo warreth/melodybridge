@@ -225,8 +225,9 @@ public class AppleMusicAccountProvider : IAccountSourceProvider
 
             // A library playlist that is also in the catalog keeps the
             // catalog id for dedup, but still refreshes through the library.
-            if (!isLibrary && playlist.Id.StartsWith("pl.", StringComparison.Ordinal))
-                playlist.SourceUrl = AppleMusicUrls.CanonicalUrl(storefront, playlist.Id);
+            if (!isLibrary && playlist.Id is { } catalogId
+                && catalogId.StartsWith("pl.", StringComparison.Ordinal))
+                playlist.SourceUrl = AppleMusicUrls.CanonicalUrl(storefront, catalogId);
             else if (isLibrary)
                 playlist.SourceUrl = AppleMusicUrls.LibrarySourceUrl(playlistId);
 

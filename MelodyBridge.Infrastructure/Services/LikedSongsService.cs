@@ -460,7 +460,10 @@ public sealed class LikedSongsService
                 // detach or mirror pass attribute the row to this source.
                 var mapped = PlaylistRules.MapTrack(
                     track, platform, SystemPlaylists.LikedId, 0);
-                byMelody.TryGetValue(mapped.MelodyId, out row);
+                if (mapped.MelodyId is { } melodyId)
+                    byMelody.TryGetValue(melodyId, out row);
+                else
+                    row = null;
             }
             if (row is null || linked.Contains(row.Id)) continue;
             db.PlaylistTrackSources.Add(new PlaylistTrackSourceEntity

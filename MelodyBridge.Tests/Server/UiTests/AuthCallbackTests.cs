@@ -24,14 +24,14 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class AuthCallbackTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private Mock<SpotifyAccountProvider> _spotify = null!;
     private Mock<YouTubeAccountProvider> _youtube = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         var factory = TestHelpers.CreateInMemFactory();
         var tokenStore = new AccountTokenStore(factory, NullLogger<AccountTokenStore>.Instance);
         _spotify = new Mock<SpotifyAccountProvider>(tokenStore, NullLogger<SpotifyAccountProvider>.Instance)

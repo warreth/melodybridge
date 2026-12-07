@@ -51,7 +51,7 @@ public class ReleaseNotesUiTests
         await updates.EnsureReleaseNotesAsync();
         Assert.That(updates.PendingReleaseNotes, Is.Not.Null);
 
-        using var ctx = new Bunit.TestContext();
+        using var ctx = new Bunit.BunitContext();
         ctx.JSInterop.Mode = JSRuntimeMode.Loose;
         ctx.Services.AddPluginAuthMonitor();
         ctx.Services.AddSingleton(notifications);

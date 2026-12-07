@@ -283,7 +283,7 @@ public class SpotifySourceProviderTests
 
         var playlist = await provider.GetPlaylistAsync("https://open.spotify.com/playlist/55V41RYWVdALRiiN1onkUr");
 
-        if (playlist.Tracks.Count == 100)
+        if (playlist.Tracks?.Count == 100)
         {
             // The API path is quota-limited per IP per day. When the quota is
             // spent, the provider honestly falls back to the embed scrape and

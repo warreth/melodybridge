@@ -21,7 +21,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class PluginsInteractionTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private TestSqliteFactory _factory = null!;
     private string _dbPath = null!;
     private DownloaderRegistry _registry = null!;
@@ -29,7 +29,7 @@ public class PluginsInteractionTests
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _ctx.JSInterop.Mode = JSRuntimeMode.Loose;
         _ctx.Services.AddPluginAuthMonitor();
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-plugins-{Guid.NewGuid():N}.db");

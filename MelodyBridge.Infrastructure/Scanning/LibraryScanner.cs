@@ -123,7 +123,7 @@ public class LibraryScanner : ILibraryScanner
             {
                 ct.ThrowIfCancellationRequested();
 
-                string id;
+                string? id;
                 try
                 {
                     id = TaglibHelper.ReadMelodyId(filePath);
@@ -175,7 +175,7 @@ public class LibraryScanner : ILibraryScanner
         // One read for the chunk instead of one query per file.
         var ids = chunk.Select(f => f.MelodyId).Distinct().ToList();
         var existing = (await _db.Tracks
-                .Where(t => ids.Contains(t.MelodyId))
+                .Where(t => ids.Contains(t.MelodyId!))
                 .ToListAsync(ct))
             .GroupBy(t => t.MelodyId!)
             .ToDictionary(g => g.Key, g => g.First());
@@ -243,7 +243,7 @@ public class LibraryScanner : ILibraryScanner
     {
         var ids = chunk.Select(f => f.MelodyId).Distinct().ToList();
         var existing = (await _db.Tracks
-                .Where(t => ids.Contains(t.MelodyId))
+                .Where(t => ids.Contains(t.MelodyId!))
                 .ToListAsync(ct))
             .GroupBy(t => t.MelodyId!)
             .ToDictionary(g => g.Key, g => g.First());

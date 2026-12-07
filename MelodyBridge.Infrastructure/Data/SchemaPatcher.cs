@@ -277,7 +277,8 @@ public static class SchemaPatcher
             var existing = await GetColumnsAsync(db, table, ct);
             if (existing.Contains(column, StringComparer.OrdinalIgnoreCase))
                 continue;
-            await db.Database.ExecuteSqlRawAsync($"ALTER TABLE {table} ADD COLUMN {column} {definition}", ct);
+            await db.Database.ExecuteSqlRawAsync(
+                "ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition, ct);
         }
 
         // The open-job key is added after the columns loop above, so the
@@ -338,7 +339,10 @@ public static class SchemaPatcher
         if (untagged.Count > 0)
         {
             foreach (var track in untagged)
-                track.MelodyId = MelodyIds.For(track.ExternalPlatform, track.ExternalId);
+            {
+                if (track.ExternalId is not { } externalId) continue;
+                track.MelodyId = MelodyIds.For(track.ExternalPlatform, externalId);
+            }
             await db.SaveChangesAsync(ct);
         }
 
@@ -424,7 +428,7 @@ public static class SchemaPatcher
         if (createSql is null || !createSql.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase))
             return;
 
-        await db.Database.ExecuteSqlRawAsync($"DROP INDEX {indexName}", ct);
+        await db.Database.ExecuteSqlRawAsync("DROP INDEX " + indexName, ct);
         await db.Database.ExecuteSqlRawAsync(
             "CREATE INDEX IX_Tracks_MelodyId ON Tracks (MelodyId)", ct);
     }

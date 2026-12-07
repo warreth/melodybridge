@@ -105,7 +105,7 @@ public class DownloadsMigrationTests
                          })
                 {
                     await db.Database.ExecuteSqlRawAsync(
-                        $"ALTER TABLE Playlists DROP COLUMN {column}");
+                        "ALTER TABLE Playlists DROP COLUMN " + column);
                 }
                 foreach (var column in new[]
                          {
@@ -114,7 +114,7 @@ public class DownloadsMigrationTests
                          })
                 {
                     await db.Database.ExecuteSqlRawAsync(
-                        $"ALTER TABLE Tracks DROP COLUMN {column}");
+                        "ALTER TABLE Tracks DROP COLUMN " + column);
                 }
                 await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS ApiJobs");
                 await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS SyncTombstones");

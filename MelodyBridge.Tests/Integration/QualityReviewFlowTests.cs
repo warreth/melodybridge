@@ -1,3 +1,4 @@
+#pragma warning disable CA1416 // POSIX file modes are intentional; Windows paths skip or fail these fixtures.
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;

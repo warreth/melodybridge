@@ -21,7 +21,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class AdvancedRetagUiTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
     private NotificationService _notifications = null!;
     private StubStore _store = null!;
@@ -54,7 +54,7 @@ public class AdvancedRetagUiTests
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-retag-ui-{Guid.NewGuid():N}.db");
         var factory = new TestSqliteFactory(_dbPath);
         using (var db = factory.CreateDbContext())

@@ -18,14 +18,14 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class MountWarningTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private TestSqliteFactory _factory = null!;
     private string _dbPath = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _ctx.Services.AddPluginAuthMonitor();
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-mount-{Guid.NewGuid():N}.db");
         _factory = new TestSqliteFactory(_dbPath);

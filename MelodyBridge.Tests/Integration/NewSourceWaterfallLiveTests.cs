@@ -86,8 +86,8 @@ public class NewSourceWaterfallLiveTests
             // the code's problem and must fail the test.
             if (!sawReady)
                 Assert.Ignore(lastNotReady ?? "Rhythmax was not available");
-            if (IsExternalPacing(lastFailure))
-                Assert.Ignore(lastFailure);
+            if (IsExternalPacing(lastFailure!))
+                Assert.Ignore(lastFailure!);
             Assert.Fail(lastFailure ?? "Rhythmax was ready but produced no file");
         }
 

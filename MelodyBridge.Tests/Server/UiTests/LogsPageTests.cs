@@ -5,7 +5,7 @@ using MelodyBridge.Server.Components.Pages;
 using MelodyBridge.Server.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
-using TestContext = Bunit.TestContext;
+using TestContext = Bunit.BunitContext;
 
 namespace MelodyBridge.Tests.Server.UiTests;
 

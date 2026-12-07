@@ -514,7 +514,7 @@ public class TrackLinkerArchiveOwnershipTests
             Assert.That(outcome, Is.EqualTo(ArchiveOutcome.Written));
             Assert.That(Path.GetExtension(managedCopy.Path), Is.EqualTo(".opus"));
             Assert.That(File.Exists(managedCopy.Path), Is.True);
-            Assert.That(new HardLinkService().SameFile(opusCopy.Path, managedCopy.Path),
+            Assert.That(new HardLinkService().SameFile(opusCopy.Path!, managedCopy.Path!),
                 Is.True, "the managed source is linked from the new Opus copy");
         });
     }
@@ -616,7 +616,7 @@ public class TrackLinkerArchiveOwnershipTests
             Assert.That(track.ArchivePath, Is.Not.Null);
             Assert.That(File.Exists(track.ArchivePath), Is.True);
             Assert.That(Path.GetExtension(managedCopy.Path), Is.EqualTo(".mp3"));
-            Assert.That(new HardLinkService().SameFile(track.ArchivePath, managedCopy.Path),
+            Assert.That(new HardLinkService().SameFile(track.ArchivePath!, managedCopy.Path!),
                 Is.True, "the managed file is linked from the new default archive");
         });
     }

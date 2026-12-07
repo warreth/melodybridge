@@ -238,7 +238,7 @@ public class DatabaseBackupServiceTests
                 Id = "p2", Name = "Foreign", SourceUrl = "https://y", TrackCount = 7,
             });
             db.SaveChanges();
-            db.Database.ExecuteSqlRaw($"VACUUM INTO '{snapshotPath.Replace("'", "''")}'");
+            db.Database.ExecuteSqlRaw("VACUUM INTO '" + snapshotPath.Replace("'", "''") + "'");
         }
 
         var zipPath = Path.Combine(_dir, $"upload-{Guid.NewGuid():N}.zip");

@@ -24,14 +24,14 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class AccountTutorialTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private Mock<SpotifyAccountProvider> _spotify = null!;
     private Mock<YouTubeAccountProvider> _youtube = null!;
 
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         var factory = TestHelpers.CreateInMemFactory();
         _ctx.Services.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(factory);
         _ctx.Services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
@@ -172,10 +172,10 @@ public class AccountTutorialTests
         cut.FindAll("button").First(b => b.TextContent.Trim() == "Copy").Click();
 
         var invocation = _ctx.JSInterop.VerifyInvoke("melody.copyText");
-        Assert.That((string)invocation.Arguments.Single(),
+        Assert.That((string)invocation.Arguments.Single()!,
             Does.StartWith("http://127.0.0.1"),
             "the copied URI is the substituted loopback one");
-        Assert.That((string)invocation.Arguments.Single(),
+        Assert.That((string)invocation.Arguments.Single()!,
             Does.Contain("?provider=spotify"),
             "the copied URI carries the Spotify marker so the callback knows the account");
     }

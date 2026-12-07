@@ -74,19 +74,20 @@ public class SpotifyAccountLiveTests
             Assert.That(playlists.All(p => !string.IsNullOrEmpty(p.Id)), Is.True);
 
             var liked = await provider.GetLikedPlaylistAsync();
+            var likedTracks = liked.Tracks ?? new List<Track>();
             Assert.That(liked.Id, Is.EqualTo("spotify-liked"));
-            Assert.That(liked.Tracks.Count, Is.GreaterThan(0), "a real account has liked songs");
-            Assert.That(liked.Tracks.All(t => t.IsLiked), Is.True,
+            Assert.That(likedTracks.Count, Is.GreaterThan(0), "a real account has liked songs");
+            Assert.That(likedTracks.All(t => t.IsLiked), Is.True,
                 "every liked track is flagged for Jellyfin favorites");
-            Assert.That(liked.Tracks.All(t => t.SourcePlatform == Platform.Spotify), Is.True);
+            Assert.That(likedTracks.All(t => t.SourcePlatform == Platform.Spotify), Is.True);
 
             // The ISRC has to come out of the saved-track payload itself:
             // the batch endpoint that used to fill it is gone for
             // development-mode apps (February 2026).
-            var withIsrc = liked.Tracks.Count(t => !string.IsNullOrWhiteSpace(t.Isrc));
-            Assert.That(withIsrc, Is.GreaterThan(liked.Tracks.Count / 2),
+            var withIsrc = likedTracks.Count(t => !string.IsNullOrWhiteSpace(t.Isrc));
+            Assert.That(withIsrc, Is.GreaterThan(likedTracks.Count / 2),
                 "most liked songs must carry an ISRC from the payload");
-            Assert.That(liked.Tracks
+            Assert.That(likedTracks
                     .Where(t => !string.IsNullOrWhiteSpace(t.Isrc))
                     .Select(t => t.Isrc!)
                     .All(IsrcShaped),

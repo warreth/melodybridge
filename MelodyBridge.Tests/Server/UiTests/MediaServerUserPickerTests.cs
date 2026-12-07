@@ -1,4 +1,4 @@
-using TestContext = Bunit.TestContext;
+using TestContext = Bunit.BunitContext;
 using AngleSharp.Dom;
 using Bunit;
 using MelodyBridge.Core;

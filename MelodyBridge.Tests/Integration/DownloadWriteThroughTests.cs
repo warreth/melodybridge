@@ -83,7 +83,7 @@ public class DownloadWriteThroughTests
             Directory.CreateDirectory(outputDirectory);
             var path = Path.Combine(outputDirectory, $"{melodyId}.flac");
             File.Copy(_sourceFlac, path, overwrite: true);
-            MelodyBridge.Infrastructure.Tagging.TaglibHelper.WriteMelodyId(path, melodyId);
+            MelodyBridge.Infrastructure.Tagging.TaglibHelper.WriteMelodyId(path, melodyId!);
             return Task.FromResult(new DownloaderDownloadResult(true, path, null));
         }
     }

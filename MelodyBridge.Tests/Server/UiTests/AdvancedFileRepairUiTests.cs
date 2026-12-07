@@ -21,7 +21,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class AdvancedFileRepairUiTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
     private string _dbPath = null!;
     private StubStore _store = null!;
 
@@ -69,7 +69,7 @@ public class AdvancedFileRepairUiTests
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-file-repair-ui-{Guid.NewGuid():N}.db");
         var factory = new TestSqliteFactory(_dbPath);
         using (var db = factory.CreateDbContext())

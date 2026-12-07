@@ -18,7 +18,7 @@ namespace MelodyBridge.Tests.Server.UiTests;
 [Category("UI")]
 public class SourcePickerCloseTests
 {
-    private Bunit.TestContext _ctx = null!;
+    private Bunit.BunitContext _ctx = null!;
 
     private sealed class PickerHost : ComponentBase
     {
@@ -56,7 +56,7 @@ public class SourcePickerCloseTests
     [SetUp]
     public void Setup()
     {
-        _ctx = new Bunit.TestContext();
+        _ctx = new Bunit.BunitContext();
         _ctx.JSInterop.Mode = JSRuntimeMode.Loose;
         _ctx.Services.AddPluginAuthMonitor();
         _ctx.Services.AddSingleton<IDownloaderRegistry>(new ListDownloaderRegistry());

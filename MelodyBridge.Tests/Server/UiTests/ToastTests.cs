@@ -175,7 +175,7 @@ public class ToastTests
     [Test]
     public void MainLayout_Bell_ShowsHistoryAndItsAction()
     {
-        using var ctx = new Bunit.TestContext();
+        using var ctx = new Bunit.BunitContext();
         ctx.JSInterop.Mode = JSRuntimeMode.Loose;
         var svc = new NotificationService(autoDismissAfter: TimeSpan.FromMinutes(1));
         ctx.Services.AddSingleton(svc);
@@ -204,7 +204,7 @@ public class ToastTests
     [Test]
     public async Task MainLayout_ToastStack_EmptyInDom_AfterAutoDismiss()
     {
-        using var ctx = new Bunit.TestContext();
+        using var ctx = new Bunit.BunitContext();
         ctx.JSInterop.Mode = JSRuntimeMode.Loose;
         var svc = new NotificationService(autoDismissAfter: TimeSpan.FromMilliseconds(150));
         ctx.Services.AddSingleton(svc);

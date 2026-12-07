@@ -172,7 +172,7 @@ public class SyncJobRunner : ISyncJobRunner
                     var built = BuildPlaylist(job, matchedTracks, target, archiveCopies);
                     var playlist = built.Playlist;
                     warnings.AddRange(built.Warnings);
-                    if (playlist.Tracks.Count == 0 && matchedTracks.Count > 0)
+                    if (playlist.Tracks is not { Count: > 0 } && matchedTracks.Count > 0)
                     {
                         errors.Add(
                             $"{TargetLabel(target)}: no tracks have a {SourceVariantLabel(target)} copy");

@@ -1,7 +1,7 @@
 using Bunit;
 using MelodyBridge.Core;
 using MelodyBridge.Server.Components.Shared;
-using TestContext = Bunit.TestContext;
+using TestContext = Bunit.BunitContext;
 
 namespace MelodyBridge.Tests.Server.UiTests;
 

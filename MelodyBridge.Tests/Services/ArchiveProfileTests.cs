@@ -549,7 +549,7 @@ public class ArchiveProfileTests
                     "the managed library takes the archive's extension");
                 Assert.That(File.Exists(copy.Path), Is.True);
                 Assert.That(copy.IsHardLink, Is.True);
-                Assert.That(new HardLinkService().SameFile(opusPath, copy.Path), Is.True,
+                Assert.That(new HardLinkService().SameFile(opusPath, copy.Path!), Is.True,
                     "the managed file is the same inode as the Opus archive copy");
                 Assert.That(File.Exists(opusPath), Is.True,
                     "the source archive is never removed");
@@ -664,7 +664,7 @@ public class ArchiveProfileTests
             Assert.Multiple(() =>
             {
                 Assert.That(Path.GetExtension(copy.Path), Is.EqualTo(".opus"));
-                Assert.That(new HardLinkService().SameFile(opusPath, copy.Path), Is.True);
+                Assert.That(new HardLinkService().SameFile(opusPath, copy.Path!), Is.True);
             });
         }
     }
@@ -714,7 +714,7 @@ public class ArchiveProfileTests
                 Assert.That(last.Done, Is.EqualTo(1));
                 Assert.That(last.Failed, Is.Zero);
                 Assert.That(Path.GetExtension(copy.Path), Is.EqualTo(".opus"));
-                Assert.That(new HardLinkService().SameFile(opusPath, copy.Path), Is.True);
+                Assert.That(new HardLinkService().SameFile(opusPath, copy.Path!), Is.True);
             });
         }
     }

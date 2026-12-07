@@ -236,7 +236,7 @@ public sealed class DownloadsCleanupService
         CancellationToken ct)
     {
         List<TrackArchiveCopyEntity> copies;
-        TrackEntity track;
+        TrackEntity? track;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             track = await db.Tracks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == trackId, ct);
