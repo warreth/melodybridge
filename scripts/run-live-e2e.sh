@@ -19,6 +19,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRAIN_ROOT="${MELODYBRAIN_ROOT:-}"
 CLEAN_CACHE=0
 
+# The Jellyfin 12 plugin targets .NET 10. Prefer the user-space SDK when it
+# is installed there, while leaving the MelodyBridge and Hub apps on net8.0.
+if [[ -x "$HOME/.dotnet/dotnet" ]] \
+  && "$HOME/.dotnet/dotnet" --list-sdks 2>/dev/null | grep -q '^10\.'; then
+  export PATH="$HOME/.dotnet:$PATH"
+fi
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --clean-cache) CLEAN_CACHE=1; shift ;;
@@ -64,6 +71,11 @@ BRAIN_URL="http://127.0.0.1:$BRAIN_PORT"
 FFMPEG="$(command -v ffmpeg || true)"
 FFPROBE="$(command -v ffprobe || true)"
 E2E_PROJECT="$ROOT/e2e/MelodyStack.LiveE2E/MelodyStack.LiveE2E.csproj"
+PLUGIN_PROJECT="$BRAIN_ROOT/plugins/jellyfin/src/MelodyBrain.JellyfinPlugin/MelodyBrain.JellyfinPlugin.csproj"
+PLUGIN_VERSION="0.2.0.0"
+PLUGIN_TAG="v1.0.0-beta3"
+PLUGIN_DIR=""
+PLUGIN_ZIP=""
 JELLYFIN_DOWNLOAD_DIR="https://repo.jellyfin.org/files/server/linux/latest-stable/amd64/"
 
 LOG_JF=""
@@ -177,6 +189,8 @@ echo "  Ports:        Jellyfin $JF_PORT, MelodyBridge $BRIDGE_PORT, MelodyBrain 
 
 for command in dotnet curl python3 tar ffmpeg ffprobe yt-dlp node; do require "$command"; done
 [[ -n "$FFMPEG" && -n "$FFPROBE" ]] || fail "ffmpeg and ffprobe must be on PATH."
+dotnet --list-sdks | grep -q '^10\.' \
+  || fail "The MelodyBrain Jellyfin 12 plugin needs the .NET 10 SDK (dotnet --list-sdks)."
 for port in "$JF_PORT" "$BRIDGE_PORT" "$BRAIN_PORT" "$BASELINE_PORT"; do
   check_port_free "$port" || fail "Port $port is already in use."
 done
@@ -302,6 +316,13 @@ dotnet build "$ROOT/MelodyBridge.Server/MelodyBridge.Server.csproj" -c Release -
 dotnet build "$BRAIN_ROOT/server/src/MelodyBrain.Api/MelodyBrain.Api.csproj" -c Release --nologo -v minimal
 dotnet build "$E2E_PROJECT" -c Release --nologo -v minimal
 
+say "Building the real MelodyBrain Jellyfin 12 plugin"
+[[ -f "$PLUGIN_PROJECT" ]] || fail "The MelodyBrain Jellyfin plugin project is missing at $PLUGIN_PROJECT."
+bash "$BRAIN_ROOT/plugins/jellyfin/build.sh" "$PLUGIN_VERSION" "$PLUGIN_TAG"
+PLUGIN_ZIP="$(ls -1t "$BRAIN_ROOT"/plugins/jellyfin/dist/melodybrain-jellyfin-*.zip 2>/dev/null | head -n 1)"
+[[ -n "$PLUGIN_ZIP" && -f "$PLUGIN_ZIP" ]] || fail "The Jellyfin plugin build produced no package."
+echo "  plugin package: $PLUGIN_ZIP"
+
 # ---- Jellyfin baseline ---------------------------------------------
 if [[ $CLEAN_CACHE -eq 1 || ! -f "$BASELINE/baseline-meta.json" ]]; then
   say "Building the Jellyfin baseline (first setup; later runs reuse it)"
@@ -337,6 +358,30 @@ python3 "$ROOT/scripts/live-e2e-restore.py" \
   --target "$RUN/jellyfin" \
   --managed-library "$MANAGED" \
   --port "$JF_PORT"
+
+# Install the freshly built plugin exactly as a user would: the package is a
+# zip with the plugin assembly and meta.json only, extracted into Jellyfin's
+# configured plugins folder before the server starts.
+PLUGIN_DIR="$RUN/jellyfin/data/plugins/MelodyBrain"
+mkdir -p "$PLUGIN_DIR"
+python3 - "$PLUGIN_ZIP" "$PLUGIN_DIR" <<'PY'
+import json, sys, zipfile
+from pathlib import Path
+
+archive, target = Path(sys.argv[1]), Path(sys.argv[2])
+with zipfile.ZipFile(archive) as package:
+    names = sorted(package.namelist())
+    if names != ["MelodyBrain.JellyfinPlugin.dll", "meta.json"]:
+        raise SystemExit(f"ERROR: unexpected Jellyfin plugin package contents: {names}")
+    package.extractall(target)
+
+meta = json.loads((target / "meta.json").read_text(encoding="utf-8"))
+if meta.get("targetAbi") != "12.0.0.0":
+    raise SystemExit(f"ERROR: plugin targetAbi is {meta.get('targetAbi')!r}, not 12.0.0.0")
+if meta.get("guid") != "e6f4a8d2-5b1c-4f2d-9e1a-7c3b8f2014d9":
+    raise SystemExit("ERROR: plugin guid does not match the real MelodyBrain plugin.")
+print(f"  plugin installed: {meta['name']} {meta['version']} (targetAbi {meta['targetAbi']})")
+PY
 
 LOG_JF="$RUN/logs/$RUN_ID-jellyfin.log"
 LOG_BRIDGE="$RUN/logs/$RUN_ID-melodybridge.log"
@@ -402,12 +447,14 @@ cat > "$RUN/logs/run-meta.json" <<EOF
   "melodybridge_url": "$BRIDGE_URL",
   "melodybrain_url": "$BRAIN_URL",
   "managed_library": "$MANAGED",
-  "music_root": "$RUN/music"
+  "music_root": "$RUN/music",
+  "plugin": "$PLUGIN_DIR",
+  "plugin_package": "$PLUGIN_ZIP"
 }
 EOF
 
-# ---- Run the five scenarios ----------------------------------------
-say "Running the five live scenarios"
+# ---- Run the real scenarios ----------------------------------------
+say "Running the live scenarios"
 START_SECONDS=$SECONDS
 set +e
 E2E_MODE=run \
@@ -423,6 +470,7 @@ E2E_BRIDGE_DB="$RUN/melodybridge/melodybridge.db" \
 E2E_BRAIN_DB="$RUN/melodybrain/app_config.sqlite" \
 E2E_MODEL_PATH="$MODEL" \
 E2E_LOGS="$RUN/logs" \
+E2E_PLUGIN_DIR="$PLUGIN_DIR" \
 E2E_FFPROBE="$FFPROBE" \
 E2E_EVIDENCE="$RUN/logs/evidence.log" \
   dotnet test "$E2E_PROJECT" -c Release --no-build \
