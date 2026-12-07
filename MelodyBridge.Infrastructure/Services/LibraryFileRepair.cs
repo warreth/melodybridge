@@ -112,8 +112,10 @@ public sealed class LibraryFileRepair
                     continue;
 
                 var matches = rows
-                    .Where(row => FuzzyMatcher.Confidence(
-                            row.Artist, row.Title, identityArtist, identityTitle)
+                    .Where(row => !string.IsNullOrWhiteSpace(row.Artist)
+                        && !string.IsNullOrWhiteSpace(row.Title)
+                        && FuzzyMatcher.Confidence(
+                            row.Artist!, row.Title!, identityArtist, identityTitle)
                         == MatchConfidence.High
                         && FuzzyMatcher.DurationPlausible(DurationOf(row), identity.Duration))
                     .ToList();

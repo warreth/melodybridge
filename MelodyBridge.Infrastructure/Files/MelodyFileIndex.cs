@@ -96,7 +96,7 @@ internal sealed class MelodyFileIndex
         Func<string?, bool> isIdOwnedByAnotherRow,
         Func<string, bool> isPathOwnedByAnotherRow)
     {
-        if (string.IsNullOrWhiteSpace(title)) return null;
+        if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(title)) return null;
 
         string? found = null;
         foreach (var file in _fallback)
