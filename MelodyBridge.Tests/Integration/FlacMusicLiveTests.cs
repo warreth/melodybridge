@@ -218,6 +218,11 @@ public class FlacMusicLiveTests
 
         if (!result.Success && IsUpstreamRefusal(result.ErrorMessage))
             Assert.Ignore("flac.music.hi.cn refused the download request: " + result.ErrorMessage);
+        if (!result.Success
+            && result.ErrorMessage?.Contains("served mp3", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            Assert.Ignore("the FLAC tier served a lossy file this run: " + result.ErrorMessage);
+        }
         Assert.That(result.Success, Is.True, result.ErrorMessage);
         Assert.That(AudioSignature.DetectContainer(result.FilePath!), Is.EqualTo(".flac"));
         var facts = await FfprobeAsync(result.FilePath!);
