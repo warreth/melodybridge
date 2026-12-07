@@ -40,12 +40,26 @@ public class ListenBrainzSourceProvider : ISourceProvider
 
         using var resp = await _http.GetAsync(url);
         resp.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStreamAsync());
-        var playlist = ParsePlaylist(doc.RootElement, $"https://listenbrainz.org/playlist/{mbid}");
+        var payload = await resp.Content.ReadAsStringAsync();
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(payload);
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogWarning(ex, "ListenBrainz returned a non-JSON response for {Url}", url);
+            throw new InvalidOperationException(
+                "ListenBrainz returned a non-JSON response; the public playlist API may be unavailable.", ex);
+        }
+        using (doc)
+        {
+            var playlist = ParsePlaylist(doc.RootElement, $"https://listenbrainz.org/playlist/{mbid}");
 
-        _logger.LogInformation("Fetched ListenBrainz playlist '{Title}' with {Count} tracks",
-            playlist.Name, playlist.TrackCount);
-        return playlist;
+            _logger.LogInformation("Fetched ListenBrainz playlist '{Title}' with {Count} tracks",
+                playlist.Name, playlist.TrackCount);
+            return playlist;
+        }
     }
 
     /// <summary>A raw 36-char playlist MBID is accepted as an identifier too.</summary>

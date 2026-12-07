@@ -123,6 +123,15 @@ public class ListenBrainzSourceProviderTests
     }
 
     [Test]
+    public void GetPlaylistAsync_HtmlResponse_ThrowsAClearUpstreamError()
+    {
+        var handler = new StubHandler { Body = "<html><body>maintenance</body></html>" };
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => Create(handler).GetPlaylistAsync(
+            "6c732bd8-c510-4ae6-bbcf-5230dc26e306"));
+        Assert.That(ex!.Message, Does.Contain("non-JSON"));
+    }
+
+    [Test]
     public void GetPlaylistAsync_UnknownPlaylist_Throws()
     {
         var handler = new StubHandler { Body = "{}" };
