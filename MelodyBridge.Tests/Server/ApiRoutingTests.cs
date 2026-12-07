@@ -105,4 +105,29 @@ public class ApiRoutingTests
         var response = await _client.GetAsync("/api/logs/export");
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
     }
+
+    [Test]
+    public async Task PlaylistsAndDownloadStatus_WorkWithoutApiKey()
+    {
+        var playlistsResp = await _client.GetAsync("/api/v1/playlists");
+        var playlistsBody = await playlistsResp.Content.ReadAsStringAsync();
+
+        var downloadsStatusResp = await _client.GetAsync("/api/v1/downloads/status");
+        var downloadsStatusBody = await downloadsStatusResp.Content.ReadAsStringAsync();
+
+        var requestsStatusResp = await _client.GetAsync("/api/v1/requests/status");
+        var requestsStatusBody = await requestsStatusResp.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(playlistsResp.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(playlistsBody, Does.Contain("\"is_system_downloads\":true"));
+            Assert.That(playlistsBody, Does.Contain("\"is_system_liked\":true"));
+            Assert.That(downloadsStatusResp.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(downloadsStatusBody, Does.Contain("\"summary\""));
+            Assert.That(downloadsStatusBody, Does.Contain("\"items\""));
+            Assert.That(requestsStatusResp.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(requestsStatusBody, Does.Contain("\"items\""));
+        });
+    }
 }

@@ -27,6 +27,7 @@ public sealed class ApiV1Controller : ControllerBase
     private readonly LikedPlaylistService? _liked;
     private readonly TwoWaySyncService? _twoWaySync;
     private readonly DownloadsCleanupService? _cleanup;
+    private readonly IDownloadManager? _downloadManager;
     private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
     private readonly ILogger<ApiV1Controller> _logger;
 
@@ -40,7 +41,8 @@ public sealed class ApiV1Controller : ControllerBase
         ILogger<ApiV1Controller> logger,
         LikedPlaylistService? liked = null,
         TwoWaySyncService? twoWaySync = null,
-        DownloadsCleanupService? cleanup = null)
+        DownloadsCleanupService? cleanup = null,
+        IDownloadManager? downloadManager = null)
     {
         _tracks = tracks;
         _store = store;
@@ -50,6 +52,7 @@ public sealed class ApiV1Controller : ControllerBase
         _liked = liked;
         _twoWaySync = twoWaySync;
         _cleanup = cleanup;
+        _downloadManager = downloadManager;
         _dbFactory = dbFactory;
         _logger = logger;
     }
@@ -145,6 +148,96 @@ public sealed class ApiV1Controller : ControllerBase
             .Take(limit)
             .ToListAsync(ct);
         return Ok(jobs.Select(ToStatusBody));
+    }
+
+    [HttpGet("downloads/status")]
+    [HttpGet("requests/status")]
+    public async Task<IActionResult> DownloadsStatus(
+        [FromQuery] string? ids = null,
+        [FromQuery] int limit = 50,
+        CancellationToken ct = default)
+    {
+        limit = Math.Clamp(limit, 1, 200);
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var idList = string.IsNullOrWhiteSpace(ids)
+            ? new List<string>()
+            : ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.Ordinal)
+                .Take(200)
+                .ToList();
+
+        List<ApiJobEntity> jobs;
+        if (idList.Count > 0)
+        {
+            jobs = await db.ApiJobs.AsNoTracking()
+                .Where(job => idList.Contains(job.Id))
+                .OrderByDescending(job => job.CreatedAt)
+                .ToListAsync(ct);
+        }
+        else
+        {
+            jobs = await db.ApiJobs.AsNoTracking()
+                .OrderByDescending(job => job.CreatedAt)
+                .Take(limit)
+                .ToListAsync(ct);
+        }
+
+        var live = (_downloadManager?.SnapshotProgress() ?? Array.Empty<DownloadProgress>())
+            .Where(p => p.MelodyId.StartsWith("api:", StringComparison.Ordinal))
+            .ToDictionary(p => p.MelodyId[4..], StringComparer.Ordinal);
+
+        var items = jobs.Select(job =>
+        {
+            live.TryGetValue(job.Id, out var progress);
+            var stage = job.Status switch
+            {
+                "completed" => "done",
+                "failed" => "failed",
+                "downloading" => progress?.Status is { Length: > 0 } st ? st : "downloading",
+                _ => "queued",
+            };
+            var percent = job.Status switch
+            {
+                "completed" => 100,
+                "failed" => 0,
+                "downloading" => stage == "searching" ? 30 : 60,
+                _ => 10,
+            };
+            return new
+            {
+                job_id = job.Id,
+                status = job.Status,
+                stage,
+                progress_percent = percent,
+                artist = job.Artist,
+                title = job.Title,
+                recording_mbid = job.RecordingMbid,
+                target_playlist_id = job.TargetPlaylistId,
+                already_exists = job.AlreadyExists,
+                path = job.Path,
+                melody_id = job.MelodyId,
+                format = job.Format,
+                bitrate = job.Bitrate,
+                plugin = progress?.Plugin,
+                error = job.Error ?? progress?.Warning,
+                created_at = job.CreatedAt,
+                updated_at = job.UpdatedAt,
+                completed_at = job.CompletedAt,
+            };
+        }).ToList();
+
+        return Ok(new
+        {
+            summary = new
+            {
+                queued = items.Count(i => i.status == "queued"),
+                downloading = items.Count(i => i.status == "downloading"),
+                completed = items.Count(i => i.status == "completed"),
+                failed = items.Count(i => i.status == "failed"),
+                total = items.Count,
+            },
+            items,
+        });
     }
 
     [HttpGet("downloads-playlist/settings")]

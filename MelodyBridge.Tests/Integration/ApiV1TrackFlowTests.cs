@@ -605,13 +605,81 @@ public class ApiV1TrackFlowTests
         var stored = await _rig.Downloads.GetAsync();
         Assert.That(stored!.TargetDirectory, Is.EqualTo(Path.GetFullPath(customFolder)));
 
+        var outsideFolder = Path.Combine(_rig.Root, "outside-music");
+        var outsideResult = await controller.UpdateDownloadsSettings(
+            new MelodyBridge.Server.Controllers.DownloadsSettingsRequest
+            {
+                TargetDirectory = outsideFolder,
+            },
+            CancellationToken.None);
+        Assert.That(outsideResult, Is.InstanceOf<OkObjectResult>());
+
         var badResult = await controller.UpdateDownloadsSettings(
             new MelodyBridge.Server.Controllers.DownloadsSettingsRequest
             {
-                TargetDirectory = Path.Combine(_rig.Root, "outside-music"),
+                TargetDirectory = Path.GetPathRoot(_rig.Root),
             },
             CancellationToken.None);
         Assert.That(badResult, Is.InstanceOf<BadRequestObjectResult>());
+    }
+
+    [Test]
+    public async Task DownloadsStatus_FiltersByIds_AndReportsErrorsAndProgress()
+    {
+        var source = _rig.AudioFile("api-status-source", "flac");
+        _rig.DownloadManager.Producer = (_, directory, melodyId) =>
+        {
+            var fileName = (melodyId ?? "track") + ".flac";
+            return DownloadsTestRig.Place(source, directory, fileName, melodyId!);
+        };
+
+        var okReq = await _rig.Api.RequestAsync(new ApiTrackRequest
+        {
+            Artist = "Artist A",
+            Title = "Found Song",
+            Format = "flac",
+            TargetPlaylist = "downloads",
+        });
+        await _rig.Api.ProcessJobAsync(okReq.JobId!);
+
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            db.ApiJobs.Add(new ApiJobEntity
+            {
+                Id = "job-failed-1",
+                Status = "failed",
+                TargetPlaylistId = SystemPlaylists.DownloadsId,
+                Artist = "Artist B",
+                Title = "Missing Song",
+                RecordingKey = "missing-1",
+                Error = "no matching plugin result",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var controller = NewController();
+        var res = await controller.DownloadsStatus(ids: $"{okReq.JobId},job-failed-1", limit: 50, ct: CancellationToken.None);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(((OkObjectResult)res).Value));
+
+        var summary = json.RootElement.GetProperty("summary");
+        Assert.Multiple(() =>
+        {
+            Assert.That(summary.GetProperty("total").GetInt32(), Is.EqualTo(2));
+            Assert.That(summary.GetProperty("completed").GetInt32(), Is.EqualTo(1));
+            Assert.That(summary.GetProperty("failed").GetInt32(), Is.EqualTo(1));
+        });
+
+        var items = json.RootElement.GetProperty("items").EnumerateArray().ToList();
+        var completedItem = items.Single(i => i.GetProperty("job_id").GetString() == okReq.JobId);
+        var failedItem = items.Single(i => i.GetProperty("job_id").GetString() == "job-failed-1");
+        Assert.Multiple(() =>
+        {
+            Assert.That(completedItem.GetProperty("progress_percent").GetInt32(), Is.EqualTo(100));
+            Assert.That(failedItem.GetProperty("progress_percent").GetInt32(), Is.EqualTo(0));
+            Assert.That(failedItem.GetProperty("error").GetString(), Is.EqualTo("no matching plugin result"));
+        });
     }
 
     private ApiV1Controller NewController()
@@ -620,7 +688,8 @@ public class ApiV1TrackFlowTests
             _rig.Api, _rig.Store, _rig.Downloads, _rig.Profiles,
             _rig.Settings, _rig.DbFactory,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ApiV1Controller>.Instance,
-            _rig.Liked)
+            _rig.Liked,
+            downloadManager: _rig.DownloadManager)
         {
             ControllerContext = new ControllerContext
             {
