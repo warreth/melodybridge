@@ -1026,9 +1026,19 @@ public sealed class TwoWaySyncService
             && JellyfinLibraryReader.IsScanCooldownActive(mediaConnection);
         await reader.TriggerScanAsync(mediaConnection, ct);
         var serverPath = pathMap.ToServer(newCopyPath!) ?? newCopyPath!;
-        var waitTimeout = cooldownDeferred && ScanWaitTimeout > TimeSpan.FromSeconds(2)
-            ? TimeSpan.FromSeconds(2)
+        // A deferred scan runs after the remaining cooldown. Wait through
+        // that window before republishing: if the old item is still the only
+        // one indexed, the favorite writer can put the heart on the file
+        // that is about to disappear.
+        var waitTimeout = cooldownDeferred
+            ? JellyfinLibraryReader.ScanCooldown + ScanWaitTimeout
             : ScanWaitTimeout;
+        if (cooldownDeferred)
+        {
+            _logger.LogInformation(
+                "Jellyfin scan cooldown active for upgraded track {TrackId}; waiting for the deferred scan before republishing",
+                promotedTrackId);
+        }
         var ready = await reader.WaitForPathAsync(
             mediaConnection, serverPath, waitTimeout, ct);
         if (!ready)
