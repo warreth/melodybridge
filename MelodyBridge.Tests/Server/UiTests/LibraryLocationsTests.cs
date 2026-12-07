@@ -420,7 +420,8 @@ public class LibraryLocationsTests
             Assert.That(cut.Markup, Does.Contain("Default archive"),
                 "wait for the async library load before clicking, or the button handler is stale");
         }, TimeSpan.FromSeconds(3));
-        cut.FindAll("button").First(b => b.TextContent.Contains("Add destination")).Click();
+        await cut.InvokeAsync(() => cut.FindAll("button")
+            .First(b => b.TextContent.Contains("Add destination")).Click());
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Add an archive destination")), TimeSpan.FromSeconds(3));
@@ -432,7 +433,8 @@ public class LibraryLocationsTests
             .Single(l => l.TextContent.Contains("Folder"))
             .QuerySelector("input")!;
         root.Change(folder);
-        cut.FindAll("button").First(b => b.TextContent.Contains("Save destination")).Click();
+        await cut.InvokeAsync(() => cut.FindAll("button")
+            .First(b => b.TextContent.Contains("Save destination")).Click());
 
         cut.WaitForAssertion(() =>
         {
@@ -454,10 +456,12 @@ public class LibraryLocationsTests
         cut.WaitForAssertion(() =>
             Assert.That(cut.FindAll("button").Any(b => b.GetAttribute("aria-label") == "Delete Opus copy"),
                 Is.True, "the saved destination offers a delete action"), TimeSpan.FromSeconds(5));
-        cut.FindAll("button").Single(b => b.GetAttribute("aria-label") == "Delete Opus copy").Click();
+        await cut.InvokeAsync(() => cut.FindAll("button")
+            .Single(b => b.GetAttribute("aria-label") == "Delete Opus copy").Click());
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Delete Opus copy?")), TimeSpan.FromSeconds(3));
-        cut.FindAll("button").First(b => b.TextContent.Trim() == "Delete destination").Click();
+        await cut.InvokeAsync(() => cut.FindAll("button")
+            .First(b => b.TextContent.Trim() == "Delete destination").Click());
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Not.Contain("Opus copy")), TimeSpan.FromSeconds(5));
