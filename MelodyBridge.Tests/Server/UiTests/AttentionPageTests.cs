@@ -161,6 +161,10 @@ public class AttentionPageTests
             TimeSpan.FromSeconds(5));
 
         cut.Find(".attention-repair-actions button").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.FindAll(".confirm-modal button.primary"), Has.Count.EqualTo(1)),
+            TimeSpan.FromSeconds(3));
+        cut.Find(".confirm-modal button.primary").Click();
 
         Assert.That(actions.Started.Task.Wait(TimeSpan.FromSeconds(2)), Is.True,
             "the fake action must be the one the page invoked");
@@ -248,7 +252,7 @@ public class AttentionPageTests
         }
 
         var cut = _ctx.Render<Attention>();
-        ShowMetric(cut, "archives");
+        ShowMetric(cut, "files");
         cut.WaitForAssertion(() => Assert.That(cut.Markup, Does.Contain("Unclear")),
             TimeSpan.FromSeconds(5));
         cut.Find("input[aria-label='Select Unclear']").Change(true);
@@ -311,7 +315,7 @@ public class AttentionPageTests
         }
 
         var cut = _ctx.Render<Attention>();
-        ShowMetric(cut, "archives");
+        ShowMetric(cut, "files");
         cut.WaitForAssertion(() => Assert.That(cut.Markup, Does.Contain("Gone")),
             TimeSpan.FromSeconds(5));
 
@@ -319,14 +323,26 @@ public class AttentionPageTests
         {
             var missing = cut.Find("section[aria-labelledby='group-file-missing'] .attention-group-actions");
             var unverified = cut.Find("section[aria-labelledby='group-unverified'] .attention-group-actions");
-            var archive = cut.Find("section[aria-labelledby='group-archive'] .attention-group-actions");
             Assert.Multiple(() =>
             {
                 Assert.That(missing.TextContent, Does.Contain("Retry all"));
                 Assert.That(missing.TextContent, Does.Not.Contain("Recreate all"));
                 Assert.That(unverified.TextContent, Does.Contain("Recheck all"));
                 Assert.That(unverified.TextContent, Does.Not.Contain("Recreate all"));
+                Assert.That(cut.FindAll("section[aria-labelledby='group-archive']"), Is.Empty,
+                    "archive repairs stay in the archives bucket, separate from missing/unverified files");
+            });
+        }, TimeSpan.FromSeconds(3));
+
+        ShowMetric(cut, "archives");
+        cut.WaitForAssertion(() =>
+        {
+            var archive = cut.Find("section[aria-labelledby='group-archive'] .attention-group-actions");
+            Assert.Multiple(() =>
+            {
                 Assert.That(archive.TextContent, Does.Contain("Recreate all"));
+                Assert.That(cut.FindAll("section[aria-labelledby='group-file-missing']"), Is.Empty);
+                Assert.That(cut.FindAll("section[aria-labelledby='group-unverified']"), Is.Empty);
             });
         }, TimeSpan.FromSeconds(3));
     }
@@ -360,6 +376,62 @@ public class AttentionPageTests
             Assert.That(cut.FindAll(".attention-group"), Is.Empty,
                 "simple mode does not render the queue");
         }, TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
+    public void SimpleMode_FixAll_ExcludesLengthReviewsAndDedupConflicts_AndConfirms()
+    {
+        var factory = _factory;
+        using (var db = factory.CreateDbContext())
+        {
+            db.DownloaderSettings.Add(new DownloaderSettingEntity
+            {
+                Key = UiModeService.SettingKey,
+                Value = UiModeService.Simple,
+            });
+            db.Tracks.AddRange(
+                new TrackEntity
+                {
+                    Id = 10,
+                    Title = "ShortRemix",
+                    Artist = "Artist",
+                    MelodyId = "mel-10",
+                    PlaylistEntityId = "p1",
+                    DownloadStatus = "downloaded",
+                    CurrentPath = "/tmp/short.mp3",
+                    ReviewKind = TrackReview.Length,
+                    ReviewText = "length differs by 45s",
+                },
+                new TrackEntity
+                {
+                    Id = 11,
+                    Title = "QualityClash",
+                    Artist = "Artist",
+                    MelodyId = "mel-11",
+                    PlaylistEntityId = "p1",
+                    DownloadStatus = "needs-review",
+                    Warning = "Existing copy is MP3 192",
+                });
+            db.SaveChanges();
+        }
+        var settings = new SettingsStore(factory);
+        _ctx.Services.AddSingleton(new InstallState(DatabaseExistedAtStartup: true));
+        _ctx.Services.AddSingleton(new UiModeService(
+            settings, new InstallState(DatabaseExistedAtStartup: true)));
+
+        var cut = _ctx.Render<Attention>();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Fix all 2"),
+                "only the safe retry + playlist resync are included; the 2 review/dedup items are skipped");
+            Assert.That(cut.Markup, Does.Contain("2 items skipped here"));
+        }, TimeSpan.FromSeconds(5));
+
+        cut.Find(".attention-simple-fix").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Find(".confirm-modal").TextContent, Does.Contain("Fix 2 items?")),
+            TimeSpan.FromSeconds(3));
     }
 
     [Test]
@@ -440,6 +512,10 @@ public class AttentionPageTests
             TimeSpan.FromSeconds(5));
 
         cut.Find(".attention-repair-actions button").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.FindAll(".confirm-modal button.primary"), Has.Count.EqualTo(1)),
+            TimeSpan.FromSeconds(3));
+        cut.Find(".confirm-modal button.primary").Click();
         Assert.That(actions.Started.Task.Wait(TimeSpan.FromSeconds(5)), Is.True,
             "the fake action must be the one the repair invoked");
 

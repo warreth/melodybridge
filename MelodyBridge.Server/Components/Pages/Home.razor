@@ -1,6 +1,8 @@
 @page "/"
 @using MelodyBridge.Application.Services
 @using MelodyBridge.Infrastructure.Accounts
+@using MelodyBridge.Infrastructure.Services
+@using MelodyBridge.Server.Services
 @inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
 @inject IDownloaderRegistry DownloaderRegistry
 @inject MelodyBridge.Infrastructure.Services.PluginAuthMonitor AuthMonitor
@@ -305,6 +307,17 @@ else
                         <Icon Name="chevron-right" Size="15" Class="attention-arrow" />
                     </a>
                 }
+                @if (filesCount > 0)
+                {
+                    <a class="attention-item danger" href="/attention?kind=files">
+                        <span class="attention-count">@filesCount</span>
+                        <span class="attention-copy">
+                            <strong>Missing or unverified file@(filesCount == 1 ? "" : "s")</strong>
+                            <small>Deleted on disk or awaiting audio check</small>
+                        </span>
+                        <Icon Name="chevron-right" Size="15" Class="attention-arrow" />
+                    </a>
+                }
                 @if (!IsSimple && dedupCount > 0)
                 {
                     <a class="attention-item warning" href="/attention?kind=dedup">
@@ -435,7 +448,7 @@ else
                   Caption="Ready to play" Href="/downloads" />
         <StatCard IconName="hard-drive" Label="Library size" Value="@librarySizeText"
                   Caption="@($"{libraryFileCount} file{(libraryFileCount == 1 ? "" : "s")}")"
-                  Href="@(IsSimple ? null : "/library")" />
+                  Href="/library" />
         @* The icon follows the state: an alert triangle over zero issues
            reads as a warning that is not there. *@
         <StatCard IconName="@(attentionTotal > 0 ? "alert" : "check-circle")"
@@ -476,6 +489,20 @@ else
                             <span class="active-run-count">@run.Done/@run.Total</span>
                         </div>
                     }
+                </div>
+            }
+            else if (repairRun is { State: AttentionRepairState.Running })
+            {
+                <div class="activity-live">
+                    <div class="activity-live-head">
+                        <span class="status-dot online"></span>
+                        <strong>@repairRun.Current</strong>
+                        <span class="text-muted">@repairRun.Processed/@repairRun.Total done</span>
+                        <a class="btn-modern ghost small" href="/attention">Open</a>
+                    </div>
+                    <div class="progress-track" aria-hidden="true">
+                        <span style="width:@repairRun.Percent%"></span>
+                    </div>
                 </div>
             }
             else
@@ -586,7 +613,7 @@ else
         <div class="panel-header">
             <div>
                 <span class="eyebrow">Your music</span>
-                <h2>Playlists (@playlists.Count)</h2>
+                <h2>Playlists (@playlistsCount)</h2>
             </div>
             <a class="btn-modern ghost small" href="/playlists">All playlists</a>
         </div>
@@ -620,7 +647,10 @@ else
                                 <span class="playlist-cover-placeholder cover-initials"
                                       role="img" aria-label="@playlist.Name">@PlaylistCoverDisplay.Initials(playlist.Name)</span>
                             }
-                            @if (stats.total > 0 && stats.downloaded == stats.total)
+                            @if (stats.total > 0 && stats.downloaded == stats.total
+                                 && string.IsNullOrWhiteSpace(playlist.SyncWarning)
+                                 && playlist.LastSyncStatus != SyncStatus.CompletedWithWarning
+                                 && playlist.LastSyncStatus != SyncStatus.Failed)
                             {
                                 <span class="cover-badge complete" title="All tracks downloaded"><Icon Name="check-circle" Size="12" /> complete</span>
                             }
@@ -666,11 +696,13 @@ else
     private string librarySizeText = "0 MB";
     private int jobsCount;
     private int failedCount;
+    private int filesCount;
     private int dedupCount;
     private int reviewCount;
     private int partialCount;
     private int failedJobs;
     private int archiveIssueCount;
+    private AttentionRepairRun? repairRun;
     private int errorCount;
     private List<LogEntry> recentErrors = new();
     private bool spotifyConnected;
@@ -720,9 +752,10 @@ else
     private bool flareSolverrOn => !string.IsNullOrWhiteSpace(flareSolverrUrl)
         && !flareSolverrUrl.Equals("off", StringComparison.OrdinalIgnoreCase);
 
-    private int attentionTotal =>
-        failedCount + dedupCount + reviewCount + archiveIssueCount
-        + authIssues.Count + failedJobs + partialCount;
+    private int attentionTotal => IsSimple
+        ? failedCount + filesCount + authIssues.Count + partialCount
+        : failedCount + filesCount + dedupCount + reviewCount + archiveIssueCount
+            + authIssues.Count + failedJobs + partialCount;
 
     private string SpotifyDetail => spotifyConnected
         ? "official account connected"
@@ -934,8 +967,8 @@ else
         new("3. Sync jobs",
             "When you want a player or media server playlist, create a publish profile here. A job can tick several profiles, one per destination.",
             "a[href='/sync-jobs']"),
-        new("4. Sources",
-            "Most people never need to change this. The shipped sources work out of the box; open it only when a source needs a login.",
+        new("4. Plugins",
+            "Most people never need to change this. The shipped plugins work out of the box; open this only when a source needs a login.",
             "a[href='/plugins']"),
         new("5. Settings",
             "Set the music folder and choose a quality. Theme and account connections live here too.",
@@ -968,6 +1001,7 @@ else
         var coordinator = Services.GetService<IDownloadCoordinator>();
         var runs = coordinator?.Snapshot() ?? Array.Empty<DownloadRun>();
         downloadSummary = DownloadActivitySummary.From(runs);
+        repairRun = Services.GetService<IAttentionRepairRunner>()?.Current;
         activeRuns = runs
             .Where(run => run.State is DownloadRunState.Running
                 or DownloadRunState.Paused or DownloadRunState.Cancelling)
@@ -1001,9 +1035,6 @@ else
         playlistsCount = await db.Playlists.CountAsync();
         downloadedCount = await db.Tracks.CountAsync(t => t.DownloadStatus == "downloaded");
         jobsCount = await db.SyncJobs.CountAsync();
-        partialCount = await db.Playlists.CountAsync(p => p.SyncWarning != null && p.SyncWarning != "");
-        failedJobs = await db.SyncJobs.CountAsync(j =>
-            j.LastRunStatus != null && j.LastRunStatus != "Completed");
 
         // One row per distinct file, not per playlist row: a track shared
         // by three playlists is still one file on disk.
@@ -1038,13 +1069,15 @@ else
             .Where(row => row.Id is not null)
             .ToDictionary(row => row.Id!,
                 row => (row.Downloaded, row.Failed, row.Total, row.SizeBytes, row.Attention));
-        failedCount = playlistStats.Values.Sum(stats => stats.failed);
-        var attentionTracks = playlistStats.Values.Sum(stats => stats.attention);
-        dedupCount = await db.Tracks.CountAsync(t => t.DownloadStatus == "needs-review");
-        reviewCount = Math.Max(0, attentionTracks - failedCount - dedupCount);
-        var globalArchivePath = await Settings.GetAsync("archive_path", "");
-        archiveIssueCount = await ArchiveWarningPolicy.CountActiveArchiveIssuesAsync(
-            db, globalArchivePath);
+        var attention = await (Services.GetService<AttentionService>() ?? new AttentionService(DbFactory))
+            .GetSummaryAsync();
+        failedCount = attention.FailedCount;
+        reviewCount = attention.ReviewCount;
+        dedupCount = attention.DedupCount;
+        archiveIssueCount = attention.ArchiveCount;
+        filesCount = attention.FilesCount;
+        partialCount = attention.PlaylistCount;
+        failedJobs = attention.FailedJobsCount;
 
         // The intro hands over to the dashboard the moment setup is
         // complete; a checklist reopened from Settings keeps showing until

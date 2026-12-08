@@ -1207,6 +1207,7 @@
     {
         openSettings.Clear();
         openSettings.Add(pluginId);
+        await EnsureConfigLoadedAsync(pluginId);
         StateHasChanged();
 
         try

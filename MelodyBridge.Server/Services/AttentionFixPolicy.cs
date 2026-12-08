@@ -30,6 +30,19 @@ public static class AttentionFixPolicy
         _ => AttentionFixAction.Retry,
     };
 
+    /// <summary>
+    /// Simple Mode one-click Fix all only runs non-destructive repairs
+    /// (retries, missing files, unverified checks and archive rebuilds). It
+    /// never silently keeps wrong-length tracks or overrides dedup quality
+    /// conflicts.
+    /// </summary>
+    public static bool IsSafeAutoFix(string kind) => kind switch
+    {
+        "dedup" => false,
+        "review-length" or "review-spectrum" or "review-both" => false,
+        _ => true,
+    };
+
     public static string Summary(AttentionFixAction action, int count) => action switch
     {
         AttentionFixAction.Retry =>

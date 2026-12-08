@@ -99,7 +99,8 @@ public class NavMenuActiveStateTests
 
         nav.WaitForAssertion(() =>
         {
-            Assert.That(nav.FindAll("a[href='/library']"), Is.Empty);
+            Assert.That(nav.FindAll("a[href='/library']"), Has.Count.EqualTo(1),
+                "simple mode keeps Library accessible in the sidebar");
             Assert.That(nav.FindAll("a[href='/sync-jobs']"), Has.Count.EqualTo(1),
                 "simple mode keeps the basic sync jobs page");
             Assert.That(nav.FindAll("a[href='/advanced']"), Is.Empty);

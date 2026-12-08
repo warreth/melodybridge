@@ -46,6 +46,11 @@
                 </label>
                 <HelpTip Path="guide.html#modes" Text="How many tracks download at once, between 1 and 8. Higher finishes playlists faster but hits every source harder." />
             </div>
+            <div class="hint-box">
+                Higher values finish large playlists faster but hit every source
+                harder. The limit covers playlist and manual downloads together;
+                the next run uses the new value.
+            </div>
             <div class="field-with-help">
                 <label>
                     Plugin time budget (seconds)
@@ -71,9 +76,14 @@
         <div class="hint-box">
             New downloads use this pattern. Available tokens:
             <code>{artist}</code>, <code>{title}</code>, <code>{album}</code>,
-            <code>{track}</code> and <code>{source}</code>. Existing tracks keep
-            their names until you run the rename action under Maintenance.
+            <code>{track}</code> and <code>{source}</code>.
+            Example: <code>@PatternPreview</code>.
+            Existing tracks keep their names until you run the rename action under Maintenance.
         </div>
+        @if (PatternWarning is { Length: > 0 } patternWarning)
+        {
+            <div class="result-box warn">@patternWarning</div>
+        }
         <div class="toggle-with-help">
             <label class="toggle-switch wide">
                 <input type="checkbox" @bind="dedupEnabled" @bind:after="MarkDirty" />
@@ -96,13 +106,18 @@
             </label>
             <HelpTip Path="guide.html#quality" Text="Official Qobuz, Tidal and Deezer targets run first. Lucida, Jumo and Monochrome follow; YouTube, SoundCloud and the other self-search sources stay last." />
         </div>
+        <div class="hint-box">
+            Official catalogue targets run before rippers and community mirrors.
+            The per-source order still decides inside a tier; a FLAC request
+            keeps its quality filters either way.
+        </div>
         <div class="toggle-with-help">
             <label class="toggle-switch wide">
                 <input type="checkbox" @bind="twoWaySyncEnabled" @bind:after="MarkDirty" />
                 <span class="toggle-slider"></span>
                 <span>Read favorites and playlist additions back from media servers</span>
             </label>
-            <HelpTip Path="guide.html#two-way-sync" Text="Polls Jellyfin and Subsonic/Navidrome every five minutes. New server items become local rows; one automatic quality upgrade is allowed." />
+            <HelpTip Path="guide.html#two-way-sync" Text="Polls Jellyfin and Subsonic/Navidrome on the interval set below. New server items become local rows; one automatic quality upgrade is allowed." />
         </div>
         <div class="hint-box">
             Turns the whole 2-way poller on or off. A single playlist can still
@@ -117,35 +132,12 @@
             </label>
             <HelpTip Path="guide.html#two-way-sync" Text="How often favorites and published playlists are checked. Five minutes keeps the two sides close without hammering the server." />
         </div>
-        <div class="hint-box">
-            Official catalogue targets run before rippers and community mirrors.
-            The per-source order still decides inside a tier; a FLAC request
-            keeps its quality filters either way.
-        </div>
-        <div class="hint-box">
-            Higher values finish large playlists faster but hit every source
-            harder. The limit covers playlist and manual downloads together;
-            the next run uses the new value.
-        </div>
+        @if (pollIntervalError is { Length: > 0 })
+        {
+            <div class="result-box error">@pollIntervalError</div>
+        }
     </div>
     <div class="advanced-side">
-        <div class="settings-card">
-            <div class="settings-head">
-                <div>
-                    <span class="eyebrow">Developer</span>
-                    <h2>Advanced mode</h2>
-                </div>
-            </div>
-            <label class="toggle-switch wide">
-                <input type="checkbox" @bind="advancedMode" @bind:after="MarkDirty" />
-                <span class="toggle-slider"></span>
-                <span>Show advanced options and technical details</span>
-            </label>
-            <div class="hint-box">
-                Adds the longer notes and extra fields on the settings and import
-                screens. Leave it off for everyday use.
-            </div>
-        </div>
         <div class="settings-card">
             <div class="settings-head">
                 <div>
@@ -325,7 +317,13 @@
                                 ? "Nothing will change"
                                 : $"{summary.ToRename} downloaded {(summary.ToRename == 1 ? "track" : "tracks")} will be renamed")
                         </h3>
-                        <p class="rename-pattern">New names follow <code>@fileNamePattern</code>.</p>
+                        <p class="rename-pattern">
+                            New names follow <code>@savedFileNamePattern</code>.
+                            @if (!string.Equals(savedFileNamePattern, fileNamePattern.Trim(), StringComparison.Ordinal))
+                            {
+                                <span>Save first if you want to preview the edited pattern above.</span>
+                            }
+                        </p>
                     </div>
                     <button class="icon-button" type="button" title="Close preview" @onclick="CancelRename">
                         <Icon Name="x" Size="16" />
@@ -402,11 +400,12 @@
     private bool twoWaySyncEnabled = true;
     private int twoWaySyncIntervalMinutes = 5;
     private bool logDatabaseActivity;
-    private bool advancedMode;
     private bool recomputing;
     private bool retagging;
     private string? retagResult;
     private string fileNamePattern = FileNamePattern.Default;
+    private string savedFileNamePattern = FileNamePattern.Default;
+    private string? pollIntervalError;
     private bool renaming;
     private bool renameCounting;
     private bool renameConfirm;
@@ -437,8 +436,8 @@
         if (int.TryParse(await Settings.GetAsync("two_way_sync_interval_minutes", "5"), out var pollMinutes))
             twoWaySyncIntervalMinutes = Math.Clamp(pollMinutes, 1, 120);
         logDatabaseActivity = await Settings.GetBoolAsync(DatabaseLogSwitch.SettingKey, false);
-        advancedMode = await Settings.GetBoolAsync(AdvancedMode.SettingKey, false);
         fileNamePattern = await Settings.GetAsync(FileNamePattern.SettingKey, FileNamePattern.Default);
+        savedFileNamePattern = fileNamePattern.Trim();
     }
 
     private async Task RepairFileLinks()
@@ -519,6 +518,12 @@
 
     private async Task SaveAll()
     {
+        pollIntervalError = null;
+        if (twoWaySyncIntervalMinutes is < 1 or > 120)
+        {
+            pollIntervalError = "Poll interval must be between 1 and 120 minutes.";
+            return;
+        }
         saving = true;
         try
         {
@@ -539,11 +544,10 @@
             await Settings.SetAsync(PlaylistStore.DedupSettingKey, dedupEnabled ? "true" : "false");
             await Settings.SetAsync(DownloadManager.OfficialFirstSettingKey, officialFirst ? "true" : "false");
             await Settings.SetAsync("two_way_sync_enabled", twoWaySyncEnabled ? "true" : "false");
-            await Settings.SetAsync("two_way_sync_interval_minutes",
-                Math.Clamp(twoWaySyncIntervalMinutes, 1, 120).ToString());
+            await Settings.SetAsync("two_way_sync_interval_minutes", twoWaySyncIntervalMinutes.ToString());
             await Settings.SetAsync(DatabaseLogSwitch.SettingKey, logDatabaseActivity ? "true" : "false");
-            await Settings.SetAsync(AdvancedMode.SettingKey, advancedMode ? "true" : "false");
-            await Settings.SetAsync(FileNamePattern.SettingKey, fileNamePattern.Trim());
+            savedFileNamePattern = fileNamePattern.Trim();
+            await Settings.SetAsync(FileNamePattern.SettingKey, savedFileNamePattern);
             // Applies immediately, no restart: the log pipeline reads the
             // switch on every entry.
             DatabaseLogSwitch.Set(logDatabaseActivity);
@@ -599,6 +603,45 @@
     /// Preview the rename pass with the saved pattern. The field above may
     /// hold an unsaved edit; the files follow what new downloads follow.
     /// </summary>
+    private string PatternPreview
+    {
+        get
+        {
+            var trimmed = fileNamePattern.Trim();
+            if (string.IsNullOrWhiteSpace(trimmed)
+                || trimmed.Equals(FileNamePattern.SourceToken, StringComparison.OrdinalIgnoreCase))
+            {
+                return "keeps the source plugin filename";
+            }
+            return (FileNamePattern.Expand(trimmed, "Artist", "Song Title", "Album", 3) ?? "Song Title") + ".flac";
+        }
+    }
+
+    private string? PatternWarning
+    {
+        get
+        {
+            var trimmed = fileNamePattern.Trim();
+            if (string.IsNullOrEmpty(trimmed)
+                || trimmed.Equals(FileNamePattern.SourceToken, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            var tokens = System.Text.RegularExpressions.Regex.Matches(trimmed, @"\{[^}]*\}");
+            foreach (System.Text.RegularExpressions.Match match in tokens)
+            {
+                var token = match.Value.ToLowerInvariant();
+                if (token is not ("{artist}" or "{title}" or "{album}" or "{track}" or "{source}"))
+                    return $"Unknown pattern token {match.Value}. Supported tokens: {{artist}}, {{title}}, {{album}}, {{track}}, {{source}}.";
+            }
+            var opens = trimmed.Count(c => c == '{');
+            var closes = trimmed.Count(c => c == '}');
+            if (opens != closes)
+                return "Unbalanced braces in filename pattern.";
+            return null;
+        }
+    }
+
     private async Task AskRenameFiles()
     {
         renameResult = null;
@@ -606,7 +649,7 @@
         if (Coordinator.Snapshot().Any(run => run.State is
                 DownloadRunState.Running or DownloadRunState.Paused or DownloadRunState.Cancelling))
         {
-            renameResult = "A download run is still active. Pause or wait for it before renaming files.";
+            renameResult = "A download run is active or paused. Cancel or wait for it to finish before renaming files.";
             return;
         }
 

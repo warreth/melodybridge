@@ -79,7 +79,7 @@
                             Sync now
                         </button>
                         <button class="btn-modern ghost small" disabled="@busy"
-                                @onclick="() => DetachSource(source.Id)">
+                                @onclick="() => pendingDetach = source">
                             Disconnect
                         </button>
                     </div>
@@ -111,15 +111,13 @@
     </div>
 </section>
 
-@if (ShowAdvanced)
-{
-    <section class="settings-card liked-servers" aria-label="Media server favorites">
-        <div class="settings-head">
-            <div>
-                <span class="eyebrow">Media servers</span>
-                <h2>Server hearts</h2>
-            </div>
+<section class="settings-card liked-servers" aria-label="Media server favorites">
+    <div class="settings-head">
+        <div>
+            <span class="eyebrow">Media servers</span>
+            <h2>Server hearts</h2>
         </div>
+    </div>
         <p class="text-muted">
             Push sends a heart to the server. Two-way also reads new hearts and
             unlikes back. Neither creates a visible playlist called Liked Songs.
@@ -167,14 +165,22 @@
                     Push hearts now
                 </button>
             </div>
-        }
-    </section>
-}
+    }
+</section>
+
+<ConfirmDialog Show="pendingDetach is not null"
+               Eyebrow="Disconnect source"
+               Title="@($"Disconnect {pendingDetach?.DisplayName}?")"
+               Message="Tracks that only belong to this source will be removed from Liked Songs. Tracks claimed by another source stay."
+               ConfirmLabel="Disconnect"
+               OnConfirm="ConfirmDetachSource"
+               OnCancel="() => pendingDetach = null" />
 
 @code {
     [Parameter] public bool ShowAdvanced { get; set; }
 
     private List<PlaylistSourceEntity> sources = new();
+    private PlaylistSourceEntity? pendingDetach;
     private List<LikedPlaylistConnectionEntity> connections = new();
     private List<MediaServerProfile> mediaProfiles = new();
     private List<IAccountSourceProvider> connectedAccounts = new();
@@ -401,6 +407,14 @@
         {
             busy = false;
         }
+    }
+
+    private async Task ConfirmDetachSource()
+    {
+        var target = pendingDetach;
+        pendingDetach = null;
+        if (target is null) return;
+        await DetachSource(target.Id);
     }
 
     private async Task DetachSource(string sourceId)

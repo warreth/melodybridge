@@ -172,22 +172,30 @@ else if (playlistsView == "rows")
         {
             var (downloaded, failed, total, sizeBytes, attention) = downloadStats.GetValueOrDefault(playlist.Id, (0, 0, 0, 0, 0));
             var run = Coordinator.RunFor(playlist.Id);
-            var selected = selectedPlaylistIds.Contains(playlist.Id);
-            <div class="entity-row @(selectionMode ? "selecting" : null) @(selected ? "selected" : null)" @key="playlist.Id">
+            var selectable = !playlist.IsSystem;
+            var selected = selectable && selectedPlaylistIds.Contains(playlist.Id);
+            <div class="entity-row @(selectionMode && selectable ? "selecting" : null) @(selected ? "selected" : null)" @key="playlist.Id">
                 @if (selectionMode)
                 {
-                    <input class="row-select" type="checkbox" checked="@selected"
-                           @onchange="e => ToggleSelection(playlist.Id, e)"
-                           disabled="@busy"
-                           aria-label="Select @playlist.Name" />
+                    @if (selectable)
+                    {
+                        <input class="row-select" type="checkbox" checked="@selected"
+                               @onchange="e => ToggleSelection(playlist.Id, e)"
+                               disabled="@busy"
+                               aria-label="Select @playlist.Name" />
+                    }
+                    else
+                    {
+                        <span class="row-select" aria-hidden="true"></span>
+                    }
                 }
-                <a class="entity-row-link" href="@(selectionMode ? null : $"/playlists/{playlist.Id}")"
-                   title="@(selectionMode ? (selected ? $"Deselect {playlist.Name}" : $"Select {playlist.Name}") : $"Open {playlist.Name}")"
+                <a class="entity-row-link" href="@(selectionMode && selectable ? null : $"/playlists/{playlist.Id}")"
+                   title="@(selectionMode && selectable ? (selected ? $"Deselect {playlist.Name}" : $"Select {playlist.Name}") : $"Open {playlist.Name}")"
                    @onclick="() => ToggleSelectionIfSelecting(playlist.Id)"
-                   role="@(selectionMode ? "button" : null)"
-                   tabindex="@(selectionMode && !busy ? "0" : null)"
-                   aria-pressed="@(selectionMode ? (selected ? "true" : "false") : null)"
-                   aria-disabled="@(selectionMode && busy ? "true" : null)"
+                   role="@(selectionMode && selectable ? "button" : null)"
+                   tabindex="@(selectionMode && selectable && !busy ? "0" : null)"
+                   aria-pressed="@(selectionMode && selectable ? (selected ? "true" : "false") : null)"
+                   aria-disabled="@(selectionMode && selectable && busy ? "true" : null)"
                    @onkeydown="e => OnSelectionKeyDown(e, playlist.Id)">
                     <span class="entity-row-cover">
                         @if (PlaylistCoverDisplay.CoverUrl(playlist) is { } compactCover)
@@ -232,7 +240,10 @@ else if (playlistsView == "rows")
                         {
                             <StatusPill Variant="warn">paused</StatusPill>
                         }
-                        else if (downloaded == total && total > 0)
+                        else if (downloaded == total && total > 0
+                                 && string.IsNullOrWhiteSpace(playlist.SyncWarning)
+                                 && playlist.LastSyncStatus != SyncStatus.CompletedWithWarning
+                                 && playlist.LastSyncStatus != SyncStatus.Failed)
                         {
                             <StatusPill Variant="ok">complete</StatusPill>
                         }
@@ -287,15 +298,16 @@ else
         {
             var (downloaded, failed, total, sizeBytes, attention) = downloadStats.GetValueOrDefault(playlist.Id, (0, 0, 0, 0, 0));
             var run = Coordinator.RunFor(playlist.Id);
-            var selected = selectedPlaylistIds.Contains(playlist.Id);
-            <div class="panel-card playlist-card @(selectionMode ? "selecting" : null) @(selected ? "selected" : null)" @key="playlist.Id">
-                <a class="playlist-cover" href="@(selectionMode ? null : $"/playlists/{playlist.Id}")"
-                   title="@(selectionMode ? (selected ? $"Deselect {playlist.Name}" : $"Select {playlist.Name}") : $"Open {playlist.Name}")"
+            var selectable = !playlist.IsSystem;
+            var selected = selectable && selectedPlaylistIds.Contains(playlist.Id);
+            <div class="panel-card playlist-card @(selectionMode && selectable ? "selecting" : null) @(selected ? "selected" : null)" @key="playlist.Id">
+                <a class="playlist-cover" href="@(selectionMode && selectable ? null : $"/playlists/{playlist.Id}")"
+                   title="@(selectionMode && selectable ? (selected ? $"Deselect {playlist.Name}" : $"Select {playlist.Name}") : $"Open {playlist.Name}")"
                    @onclick="() => ToggleSelectionIfSelecting(playlist.Id)"
-                   role="@(selectionMode ? "button" : null)"
-                   tabindex="@(selectionMode && !busy ? "0" : null)"
-                   aria-pressed="@(selectionMode ? (selected ? "true" : "false") : null)"
-                   aria-disabled="@(selectionMode && busy ? "true" : null)"
+                   role="@(selectionMode && selectable ? "button" : null)"
+                   tabindex="@(selectionMode && selectable && !busy ? "0" : null)"
+                   aria-pressed="@(selectionMode && selectable ? (selected ? "true" : "false") : null)"
+                   aria-disabled="@(selectionMode && selectable && busy ? "true" : null)"
                    @onkeydown="e => OnSelectionKeyDown(e, playlist.Id)">
                     @if (PlaylistCoverDisplay.CoverUrl(playlist) is { } cardCover)
                     {
@@ -306,7 +318,7 @@ else
                         <span class="playlist-cover-placeholder cover-initials"
                               role="img" aria-label="@playlist.Name">@PlaylistCoverDisplay.Initials(playlist.Name)</span>
                     }
-                    @if (selectionMode)
+                    @if (selectionMode && selectable)
                     {
                         <span class="select-check @(selected ? "on" : null)" aria-hidden="true"><Icon Name="check" Size="15" /></span>
                     }
@@ -318,7 +330,10 @@ else
                     {
                         <span class="cover-badge paused" title="Download paused">paused</span>
                     }
-                    else if (downloaded == total && total > 0)
+                    else if (downloaded == total && total > 0
+                             && string.IsNullOrWhiteSpace(playlist.SyncWarning)
+                             && playlist.LastSyncStatus != SyncStatus.CompletedWithWarning
+                             && playlist.LastSyncStatus != SyncStatus.Failed)
                     {
                         <span class="cover-badge complete" title="All tracks downloaded"><Icon Name="check-circle" Size="12" /> complete</span>
                     }
@@ -448,15 +463,19 @@ else
                     </label>
                     <div class="wide">
                         <PlaylistStorageEditor @bind-Value="newTargetDirectory"
+                                               UsePlaylistSubfolder="@newUsePlaylistSubfolder"
+                                               UsePlaylistSubfolderChanged="v => newUsePlaylistSubfolder = v"
+                                               AllowSubfolderToggle="true"
                                                PlaylistName="New Playlist"
                                                MusicPath="@resolvedDefaultMusicPath"
                                                ArchiveRoot="@StorageArchiveRoot"
                                                PlaylistFolders="@playlistFolders"
+                                               Quality="@newQuality"
                                                QualityWarning="@NewStorageQualityWarning"
                                                ArchiveRoots="@archiveRootOptions" />
                     </div>
                     <div class="quality-field wide">
-                        <QualityPicker @bind-Value="newQuality" />
+                        <QualityPicker @bind-Value="newQuality" @bind-Value:after="OnNewQualityChanged" />
                     </div>
                     @if (newQuality != "auto")
                     {
@@ -464,7 +483,7 @@ else
                             <label class="toggle-switch wide">
                                 <input type="checkbox" @bind="newStrictQuality" />
                                 <span class="toggle-slider"></span>
-                                <span>Strict quality</span>
+                                <span>Fail instead of stepping down if exact quality is unavailable</span>
                             </label>
                             <HelpTip Path="guide.html#quality" Text="On: only the exact quality above is accepted. Off: the download steps down to the best lower quality an enabled plugin can deliver." />
                         </div>
@@ -481,12 +500,32 @@ else
                         }
                     }
                     <SchedulePicker Label="Auto-sync schedule" @bind-Value="newSchedule"
+                                    @bind-Value:after="OnNewScheduleChanged"
                                     LiveValidation="true"
                                     ValidityChanged="valid => addScheduleValid = valid" />
                     @if (!addScheduleValid)
                     {
                         <p class="wide sync-warn" role="alert">Enter a valid five-field cron expression before saving.</p>
                     }
+                    @if (newSchedule.Mode != ScanScheduleMode.Manual)
+                    {
+                        <div class="toggle-with-help wide">
+                            <label class="toggle-switch wide">
+                                <input type="checkbox" @bind="newAutoDownload" />
+                                <span class="toggle-slider"></span>
+                                <span>Download new tracks after auto-sync</span>
+                            </label>
+                            <HelpTip Path="guide.html#downloads" Text="When a scheduled refresh finds new tracks, start downloading them automatically." />
+                        </div>
+                    }
+                    <div class="toggle-with-help wide">
+                        <label class="toggle-switch wide">
+                            <input type="checkbox" @bind="newPublishToMediaServer" />
+                            <span class="toggle-slider"></span>
+                            <span>Publish this playlist to connected media servers</span>
+                        </label>
+                        <HelpTip Path="guide.html#sync" Text="Includes this playlist in the managed Jellyfin library and sync jobs regardless of whether it lives in the main library, an archive folder, or a custom folder." />
+                    </div>
                     <label>
                         Sync mode
                         <select @bind="newSyncMode">
@@ -561,30 +600,44 @@ else
                 <TabStrip Tabs="ImportTabs" ActiveId="@importTab"
                            OnSelect="id => importTab = id" AriaLabel="Where the music comes from" />
 
+                @if (!(importTab == "accounts" && importingService is null && accountPlaylists is null && likedImportMerge))
+                {
                 <div class="hint-box import-storage-notice">
                     <strong>These choices apply to new playlists only.</strong>
                     Re-importing a saved playlist keeps its current folder and archive destinations.
                 </div>
                 <PlaylistStorageEditor @bind-Value="newTargetDirectory"
+                                       UsePlaylistSubfolder="@newUsePlaylistSubfolder"
+                                       UsePlaylistSubfolderChanged="v => newUsePlaylistSubfolder = v"
+                                       AllowSubfolderToggle="true"
                                        PlaylistName="Imported Playlist Name"
                                        MusicPath="@resolvedDefaultMusicPath"
                                        ArchiveRoot="@StorageArchiveRoot"
                                        PlaylistFolders="@playlistFolders"
+                                       Quality="@newQuality"
                                        QualityWarning="@NewStorageQualityWarning"
                                        ArchiveRoots="@archiveRootOptions" />
+                <div class="toggle-with-help">
+                    <label class="toggle-switch wide">
+                        <input type="checkbox" @bind="newPublishToMediaServer" />
+                        <span class="toggle-slider"></span>
+                        <span>Publish new playlists to connected media servers</span>
+                    </label>
+                    <HelpTip Path="guide.html#sync" Text="Includes imported playlists in the managed Jellyfin library and sync jobs regardless of folder location." />
+                </div>
 
                 <div class="import-archive">
                     <div class="import-archive-head">
                         <span class="eyebrow">Archive copies</span>
-                        <a href="/settings#paths">Manage profiles</a>
+                        <a href="/library#archives">Manage profiles</a>
                     </div>
                     <p class="settings-hint">
-                        Every destination starts unchecked. Choose only the libraries that should receive a copy.
+                        Every destination starts unchecked. Choose extra libraries that should receive a copy.
                     </p>
                     @if (importProfiles.Count == 0)
                     {
                         <div class="archive-empty">
-                            No archive destinations yet. <a href="/settings#paths">Create one in Settings</a>.
+                            No archive destinations yet. <a href="/library#archives">Create one in Library</a>.
                         </div>
                     }
                     else
@@ -592,13 +645,15 @@ else
                         <div class="archive-choice-list">
                             @foreach (var profile in importProfiles)
                             {
-                                <label class="archive-choice">
+                                var isPrimaryProfile = IsNewPrimaryRoot(profile.RootPath);
+                                <label class="archive-choice @(isPrimaryProfile ? "disabled" : null)">
                                     <input type="checkbox"
-                                           checked="@importArchiveIds.Contains(profile.Id)"
+                                           disabled="@isPrimaryProfile"
+                                           checked="@(!isPrimaryProfile && importArchiveIds.Contains(profile.Id))"
                                            @onchange="e => ToggleImportArchive(profile.Id, (bool)e.Value!)" />
                                     <span class="archive-choice-copy">
                                         <strong>@profile.Name</strong>
-                                        <small>@profile.RootPath</small>
+                                        <small>@(isPrimaryProfile ? "Primary destination above; skipped as duplicate." : profile.RootPath)</small>
                                     </span>
                                     @if (profile.HardLink)
                                     {
@@ -609,32 +664,35 @@ else
                             }
                         </div>
                     }
-                    @if (importArchiveIds.Count == 0)
+                    @if (ImportLowerQualityArchiveWarning is { } importArchiveWarning)
+                    {
+                        <div class="hint-box warning">@importArchiveWarning</div>
+                    }
+                    @if (!importArchiveIds.Any(id => !IsNewPrimaryArchiveId(id)))
                     {
                         <div class="hint-box">
-                            <strong>None selected.</strong> No archive copies will be written for these new
+                            <strong>None selected.</strong> No secondary archive copies will be written for these new
                             playlists. You can change this on each playlist later.
                         </div>
                     }
                     else
                     {
+                        var selectedCount = importArchiveIds.Count(id => !IsNewPrimaryArchiveId(id));
                         <div class="hint-box">
-                            <strong>@importArchiveIds.Count @(importArchiveIds.Count == 1 ? "destination" : "destinations") selected.</strong>
+                            <strong>@selectedCount @(selectedCount == 1 ? "destination" : "destinations") selected.</strong>
                             Each new playlist gets these copies. You can change this on each playlist later.
                         </div>
                     }
                     @if (archiveRootOptions.Any(root => root.Managed))
                     {
                         <div class="hint-box">
-                            The managed Jellyfin library is maintained automatically and is not
-                            part of this selection.
+                            @(newPublishToMediaServer
+                                ? "The managed Jellyfin library is controlled by the Publishing toggle, separate from archive copies."
+                                : "Publishing is off, so the managed Jellyfin library will skip these playlists.")
                         </div>
                     }
-                    <p class="settings-hint">
-                        If the download folder is the archive folder, MelodyBridge copies the files
-                        as they arrive and does not write a second archive copy.
-                    </p>
                 </div>
+                }
 
                 @if (importTab == "accounts")
                 {
@@ -1099,8 +1157,11 @@ else
     private ScanSchedule newSchedule = ScanSchedule.Manual;
     private bool addScheduleValid = true;
     private PlaylistSyncMode newSyncMode = PlaylistSyncMode.Additive;
-    private bool newStrictQuality = true;
+    private bool newAutoDownload;
+    private bool newStrictQuality;
     private bool newAllowContainerChange = true;
+    private bool newUsePlaylistSubfolder = true;
+    private bool newPublishToMediaServer = true;
 
     private string message = string.Empty;
     private bool messageIsError;
@@ -1210,7 +1271,7 @@ else
     private bool publishScheduleValid = true;
 
     private List<PlaylistEntity> publishablePlaylists
-        => playlists.Where(p => !jobPlaylistIds.Contains(p.Id)).ToList();
+        => playlists.Where(p => !p.IsSystemDownloads && !jobPlaylistIds.Contains(p.Id)).ToList();
 
     private int alreadyPublishedCount => playlists.Count - publishablePlaylists.Count;
 
@@ -1223,7 +1284,8 @@ else
         && accountPlaylists.All(p => accountSelection.Contains(p.Id));
 
     private bool AllSelected =>
-        visiblePlaylists.Count > 0 && visiblePlaylists.All(p => selectedPlaylistIds.Contains(p.Id));
+        visiblePlaylists.Any(p => !p.IsSystem)
+        && visiblePlaylists.Where(p => !p.IsSystem).All(p => selectedPlaylistIds.Contains(p.Id));
 
     private bool CanPublish => publishPlaylistIds.Count > 0
         && publishProfileIds.Count > 0
@@ -1420,7 +1482,7 @@ else
         message = result.FailedPaths.Count > 0
             ? $"Removed '{result.Name}'. {result.FailedPaths.Count} " +
               $"{(result.FailedPaths.Count == 1 ? "file could" : "files could")} not be deleted: " +
-              $"{failedPaths}. {(result.FailedPaths.Count == 1 ? "It stays" : "They stay")} on disk under Leftover files."
+              $"{failedPaths}. {(result.FailedPaths.Count == 1 ? "It stays" : "They stay")} on disk."
             : result.DeletedFiles > 0
                 ? $"Removed '{result.Name}' and deleted {result.DeletedFiles} " +
                   $"{(result.DeletedFiles == 1 ? "file" : "files")}."
@@ -1516,28 +1578,31 @@ else
 
     private void ToggleSelectionIfSelecting(string playlistId)
     {
-        if (selectionMode && !busy) ToggleSelection(playlistId);
+        if (selectionMode && !busy && !IsSystemPlaylist(playlistId)) ToggleSelection(playlistId);
     }
 
     /// <summary>A card cover or title acts as a selection button in
     /// selection mode, so keyboard users can toggle it too.</summary>
     private void OnSelectionKeyDown(KeyboardEventArgs e, string playlistId)
     {
-        if (!selectionMode || busy) return;
+        if (!selectionMode || busy || IsSystemPlaylist(playlistId)) return;
         if (e.Key is "Enter" or " " or "Spacebar")
             ToggleSelection(playlistId);
     }
 
+    private bool IsSystemPlaylist(string playlistId)
+        => playlists.Any(p => p.Id == playlistId && p.IsSystem);
+
     private void ToggleSelection(string playlistId)
     {
-        if (busy) return;
+        if (busy || IsSystemPlaylist(playlistId)) return;
         if (!selectedPlaylistIds.Remove(playlistId))
             selectedPlaylistIds.Add(playlistId);
     }
 
     private void ToggleSelection(string playlistId, ChangeEventArgs e)
     {
-        if (busy) return;
+        if (busy || IsSystemPlaylist(playlistId)) return;
         if (e.Value is true) selectedPlaylistIds.Add(playlistId);
         else selectedPlaylistIds.Remove(playlistId);
     }
@@ -1598,8 +1663,8 @@ else
         }
         else
         {
-            <button disabled="disabled" title="The built-in Downloads playlist cannot be removed">
-                <Icon Name="download" Size="14" /> Built in
+            <button disabled="disabled" title="@($"The built-in {playlist.Name} playlist cannot be removed")">
+                <Icon Name="@(playlist.IsSystemLiked ? "heart" : "download")" Size="14" /> Built in
             </button>
         }
     </text>;
@@ -1894,24 +1959,61 @@ else
         ? $"Leave empty to use the default music path; this playlist gets its own folder there ({resolvedDefaultMusicPath}/playlist name)."
         : $"Leave empty to drop the files directly in the default music path ({resolvedDefaultMusicPath}).";
 
-    /// <summary>The folder the Archive folder mode starts from.</summary>
+    /// <summary>The first non-managed archive root configured in Library/Settings.</summary>
     private string StorageArchiveRoot => archiveRootOptions
         .FirstOrDefault(root => !root.Managed)?.Root
-        ?? archiveRootOptions.FirstOrDefault()?.Root
         ?? string.Empty;
 
     /// <summary>The archive-format warning from the effective destination and quality.</summary>
     private string? NewStorageQualityWarning => PlaylistStorageEditor.FormatQualityWarning(
         newTargetDirectory, resolvedDefaultMusicPath,
         showAccountPanel ? "Imported Playlist Name" : "New Playlist",
-        playlistFolders, newQuality, archiveRootOptions);
+        newUsePlaylistSubfolder, newQuality, archiveRootOptions);
 
     private string? ValidateNewStorage(string playlistName)
         => string.IsNullOrWhiteSpace(newTargetDirectory)
             ? null
-            : PlaylistStore.ValidatePlaylistFolder(
-                newTargetDirectory, resolvedDefaultMusicPath, playlistName, playlistFolders,
+            : PlaylistStore.ValidatePlaylistFolderWithSubfolder(
+                newTargetDirectory, resolvedDefaultMusicPath, playlistName, newUsePlaylistSubfolder,
                 requireWritable: false);
+
+    private bool IsNewPrimaryRoot(string? rootPath)
+        => !string.IsNullOrWhiteSpace(rootPath)
+           && !string.IsNullOrWhiteSpace(newTargetDirectory)
+           && PlaylistStore.PathsEqual(
+               PlaylistStore.TrimTrailingSeparators(
+                   PlaylistStore.StripPlaylistToken(newTargetDirectory)),
+               rootPath);
+
+    private bool IsNewPrimaryArchiveId(string profileId)
+    {
+        var profile = importProfiles.FirstOrDefault(p => p.Id == profileId);
+        return profile is not null && IsNewPrimaryRoot(profile.RootPath);
+    }
+
+    private string? ImportLowerQualityArchiveWarning
+    {
+        get
+        {
+            var higher = importProfiles
+                .Where(profile => importArchiveIds.Contains(profile.Id)
+                    && !IsNewPrimaryRoot(profile.RootPath)
+                    && ArchiveCopier.IsPlaylistLowerThanArchive(newQuality, profile.Format, out _, out _))
+                .ToList();
+            if (higher.Count == 0) return null;
+            var names = string.Join(", ", higher.Select(p => $"{p.Name} ({ArchiveFormatLabel(p.Format)})"));
+            return $"Default quality is {QualityLabel(newQuality)}, which is lower than {names}. Copying into a higher-format archive keeps the downloaded file without upscaling, using extra disk space without improving quality.";
+        }
+    }
+
+    private void OnNewQualityChanged()
+        => newStrictQuality = newQuality != "auto" && !QualityPresets.IsPreset(newQuality);
+
+    private void OnNewScheduleChanged()
+    {
+        if (newSchedule.Mode != ScanScheduleMode.Manual)
+            newAutoDownload = true;
+    }
 
     private async Task OnPlaylistsCardSizeChanged(ChangeEventArgs e)
     {
@@ -1964,7 +2066,8 @@ else
         archiveRootOptions = new List<PlaylistArchiveRoot>();
         if (!string.IsNullOrWhiteSpace(resolvedDefaultArchivePath))
             archiveRootOptions.Add(new PlaylistArchiveRoot(
-                resolvedDefaultArchivePath, resolvedDefaultArchiveFormat, Managed: false));
+                resolvedDefaultArchivePath, resolvedDefaultArchiveFormat, Managed: false,
+                Id: PlaylistArchiveSelection.DefaultId, Name: "Default archive"));
         var allArchiveProfiles = await ArchiveProfiles.GetAllIncludingManagedAsync();
         importProfiles = allArchiveProfiles
             .Where(profile => profile.Enabled && profile.ManagedBy is null)
@@ -1976,7 +2079,8 @@ else
                     PlaylistStore.PathsEqual(root.Root, profile.RootPath)))
                 continue;
             archiveRootOptions.Add(new PlaylistArchiveRoot(
-                profile.RootPath, profile.Format, profile.ManagedBy is not null));
+                profile.RootPath, profile.Format, profile.ManagedBy is not null,
+                Id: profile.Id, Name: profile.Name));
         }
         playlistsView = settings.GetValueOrDefault("playlists_view", "cards");
         if (playlistsView is not ("cards" or "rows")) playlistsView = "cards";
@@ -2018,12 +2122,15 @@ else
     private void ShowAddForm()
     {
         newUrl = string.Empty;
+        newUsePlaylistSubfolder = playlistFolders;
+        newPublishToMediaServer = true;
         newTargetDirectory = DefaultNewTargetFolder;
         importArchiveIds.Clear();
         newSchedule = ScanSchedule.Manual;
         addScheduleValid = true;
         newSyncMode = PlaylistSyncMode.Additive;
-        newStrictQuality = true;
+        newAutoDownload = false;
+        newStrictQuality = newQuality != "auto" && !QualityPresets.IsPreset(newQuality);
         newAllowContainerChange = true;
         addError = string.Empty;
         showAddForm = true;
@@ -2049,6 +2156,8 @@ else
     private void ShowAccountPanel()
     {
         showAccountPanel = true;
+        newUsePlaylistSubfolder = playlistFolders;
+        newPublishToMediaServer = true;
         newTargetDirectory = DefaultNewTargetFolder;
         importArchiveIds.Clear();
         accountError = null;
@@ -2486,15 +2595,9 @@ else
     private string? TargetOrNull()
         => string.IsNullOrWhiteSpace(newTargetDirectory) ? null : newTargetDirectory;
 
-    /// <summary>The explicit playlist token a new playlist starts with.</summary>
+    /// <summary>Default clean root a new playlist starts with.</summary>
     private string DefaultNewTargetFolder
-    {
-        get
-        {
-            var music = resolvedDefaultMusicPath.TrimEnd('/', '\\');
-            return playlistFolders ? music + "/{playlist}" : music + "/";
-        }
-    }
+        => resolvedDefaultMusicPath.TrimEnd('/', '\\');
 
     private void ToggleImportArchive(string id, bool selected)
     {
@@ -2503,7 +2606,15 @@ else
     }
 
     private PlaylistStorageOptions NewPlaylistStorage()
-        => new(TargetOrNull(), importArchiveIds.ToList(), importArchiveIds.Count > 0);
+    {
+        var secondary = importArchiveIds.Where(id => !IsNewPrimaryArchiveId(id)).ToList();
+        return new(
+            TargetOrNull(),
+            secondary,
+            secondary.Count > 0,
+            UsePlaylistSubfolder: newUsePlaylistSubfolder,
+            PublishToMediaServer: newPublishToMediaServer);
+    }
 
     private static string ArchiveFormatLabel(string? format)
     {
@@ -2583,8 +2694,8 @@ else
         {
             var target = TargetOrNull();
             if (target is not null
-                && PlaylistStore.ValidatePlaylistFolder(
-                    target, resolvedDefaultMusicPath, "New Playlist", playlistFolders,
+                && PlaylistStore.ValidatePlaylistFolderWithSubfolder(
+                    target, resolvedDefaultMusicPath, "New Playlist", newUsePlaylistSubfolder,
                     requireWritable: false) is { } error)
             {
                 addError = error;
@@ -2595,7 +2706,9 @@ else
             if (newlySaved)
             {
                 await Store.UpdateScheduleAsync(playlist.Id, null, newSchedule, target, newSyncMode, newQuality,
+                    autoDownload: newAutoDownload,
                     strictQuality: newStrictQuality, allowContainerChange: newAllowContainerChange);
+                await Store.UpdateStoragePolicyAsync(playlist.Id, newUsePlaylistSubfolder, newPublishToMediaServer, null);
             }
             showAddForm = false;
             message = newlySaved
@@ -2637,8 +2750,8 @@ else
                 .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name))
                 ?? "Imported Playlist Name";
             if (target is not null
-                && PlaylistStore.ValidatePlaylistFolder(
-                    target, resolvedDefaultMusicPath, sampleName, playlistFolders,
+                && PlaylistStore.ValidatePlaylistFolderWithSubfolder(
+                    target, resolvedDefaultMusicPath, sampleName, newUsePlaylistSubfolder,
                     requireWritable: false) is { } error)
             {
                 fileImportError = error;

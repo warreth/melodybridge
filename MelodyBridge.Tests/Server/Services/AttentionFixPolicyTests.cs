@@ -34,4 +34,15 @@ public class AttentionFixPolicyTests
                 Is.EqualTo("recheck 2 unverified files"));
         });
     }
+
+    [TestCase("failed-no-source", true)]
+    [TestCase("file-missing", true)]
+    [TestCase("archive", true)]
+    [TestCase("unverified", true)]
+    [TestCase("dedup", false)]
+    [TestCase("review-length", false)]
+    [TestCase("review-spectrum", false)]
+    [TestCase("review-both", false)]
+    public void SimpleMode_OnlyAutoFixesSafeCategories(string kind, bool expectedSafe)
+        => Assert.That(AttentionFixPolicy.IsSafeAutoFix(kind), Is.EqualTo(expectedSafe));
 }

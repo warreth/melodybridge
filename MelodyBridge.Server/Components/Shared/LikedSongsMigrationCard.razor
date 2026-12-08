@@ -54,7 +54,8 @@
                 @if (ShowAdvanced)
                 {
                     <label class="toggle-switch wide">
-                        <input type="checkbox" @bind="keepCopy" />
+                        <input type="checkbox" checked="@KeepCopyFor(candidate.Id)"
+                               @onchange="e => keepCopies[candidate.Id] = e.Value is true" />
                         <span class="toggle-slider"></span>
                         <span>Keep the old playlist as a normal copy</span>
                     </label>
@@ -73,7 +74,8 @@
     [Parameter] public bool ShowAdvanced { get; set; }
 
     private List<PlaylistEntity> candidates = new();
-    private bool keepCopy = true;
+    private readonly Dictionary<string, bool> keepCopies = new(StringComparer.Ordinal);
+    private string? _loadedPlaylistId;
     private bool busy;
     private string? error;
     private string? mergingCandidateName;
@@ -86,8 +88,17 @@
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.Equals(_loadedPlaylistId, PlaylistId, StringComparison.Ordinal))
+            await LoadAsync();
+    }
+
+    private bool KeepCopyFor(string id) => !keepCopies.TryGetValue(id, out var keep) || keep;
+
     private async Task LoadAsync()
     {
+        _loadedPlaylistId = PlaylistId;
         var all = await Migration.GetCandidatesAsync();
         candidates = string.Equals(PlaylistId, SystemPlaylists.LikedId, StringComparison.Ordinal)
             ? all
@@ -106,6 +117,7 @@
         summaryStartedAtUtc = DateTime.UtcNow;
         try
         {
+            var keepCopy = KeepCopyFor(candidate.Id);
             var result = await Migration.MigrateAsync(candidate.Id, keepCopy);
             summaryTitle = "Merged into Liked Songs";
             summarySubtitle = candidate.Name;

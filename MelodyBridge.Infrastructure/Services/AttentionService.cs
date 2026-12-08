@@ -55,9 +55,30 @@ public sealed record AttentionSnapshot(
         .Where(group => group.Kind == AttentionKinds.Dedup)
         .Sum(group => group.Tracks.Count);
     public int ArchiveCount => Groups
-        .Where(group => group.Kind is AttentionKinds.Archive
-            or AttentionKinds.FileMissing or AttentionKinds.Unverified)
+        .Where(group => group.Kind == AttentionKinds.Archive)
         .Sum(group => group.Tracks.Count);
+    public int FilesCount => Groups
+        .Where(group => group.Kind is AttentionKinds.FileMissing or AttentionKinds.Unverified)
+        .Sum(group => group.Tracks.Count);
+}
+
+public sealed record AttentionSummary(
+    int FailedCount,
+    int ReviewCount,
+    int DedupCount,
+    int ArchiveCount,
+    int FilesCount,
+    int PlaylistCount,
+    int FailedJobsCount)
+{
+    public int TrackCount => FailedCount + ReviewCount + DedupCount + ArchiveCount + FilesCount;
+
+    public int SimpleTotal(int authIssuesCount) =>
+        FailedCount + FilesCount + PlaylistCount + authIssuesCount;
+
+    public int AdvancedTotal(int authIssuesCount) =>
+        FailedCount + ReviewCount + DedupCount + ArchiveCount + FilesCount
+        + PlaylistCount + FailedJobsCount + authIssuesCount;
 }
 
 public static class AttentionKinds
@@ -367,5 +388,23 @@ public sealed class AttentionService
             .ToListAsync(ct);
 
         return new AttentionSnapshot(groups, playlists);
+    }
+
+    public async Task<AttentionSummary> GetSummaryAsync(CancellationToken ct = default)
+    {
+        var snapshot = await GetAsync(ct);
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var failedJobsCount = await db.SyncJobs.AsNoTracking()
+            .CountAsync(j => j.LastRunStatus != null
+                && j.LastRunStatus != "Completed"
+                && j.LastRunStatus != "Pending", ct);
+        return new AttentionSummary(
+            snapshot.FailedCount,
+            snapshot.ReviewCount,
+            snapshot.DedupCount,
+            snapshot.ArchiveCount,
+            snapshot.FilesCount,
+            snapshot.Playlists.Count,
+            failedJobsCount);
     }
 }

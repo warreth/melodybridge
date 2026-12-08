@@ -264,7 +264,7 @@
                         Prefer no cookie at all? The <em>Files</em> tab imports an
                         Exportify CSV.
                     </p>
-                    @if (advancedMode)
+                    @if (IsAdvanced)
                     {
                         <p class="account-note">
                             The <code>sp_dc</code> value is a live credential of your
@@ -288,7 +288,7 @@
                             </label>
                         }
                         <details class="oauth-steps">
-                            <summary>@(advancedMode
+                            <summary>@(IsAdvanced
                                 ? "Where to find the cookie, and when to change the secrets URL"
                                 : "Where to find the cookie")</summary>
                             <ol>
@@ -302,7 +302,7 @@
                                     Cookies for <code>open.spotify.com</code>.
                                 </li>
                                 <li>Copy the value of the cookie named <code>sp_dc</code> and paste it above.</li>
-                                @if (advancedMode)
+                                @if (IsAdvanced)
                                 {
                                     <li>
                                         The cookie stops working when the browser session ends, or
@@ -311,7 +311,7 @@
                                     </li>
                                 }
                             </ol>
-                            @if (advancedMode)
+                            @if (IsAdvanced)
                             {
                                 <label>
                                     TOTP secrets URL
@@ -370,7 +370,7 @@
                         Connect a web session only for playlists you have not
                         shared, and to import your saved songs.
                     </p>
-                    @if (advancedMode)
+                    @if (IsAdvanced)
                     {
                         <p class="account-note">
                             The <code>media-user-token</code> value is a live credential
@@ -1269,12 +1269,17 @@ else if (activeTab == "about")
         new("Spotify account", "accounts", "Connect, disconnect and private playlists", "spotify login oauth client id"),
         new("Spotify web session", "accounts", "Cookie for free-account imports and the public fallback", "spotify cookie unofficial web session fallback"),
         new("YouTube account", "accounts", "Connect or disconnect the Google login", "youtube google oauth client secret"),
+        new("Apple Music", "accounts", "Share links and optional web cookie", "apple music token cookie library songs"),
         new("Jellyfin server", "media-servers", "URL, API key and user", "jellyfin media server connection"),
         new("Plex server", "media-servers", "URL and token", "plex media server token"),
         new("Subsonic or Navidrome", "media-servers", "URL, user and password", "subsonic navidrome server"),
         new("Music folder", "paths", "Where downloads and the library live", "music path download folder"),
+        new("Playlist output folder", "paths", "Default folder when adding playlists", "playlist output download path"),
         new("Playlist folders", "paths", "One folder per playlist or a flat folder", "playlist folder layout"),
+        new("Archive copies", "paths", "Second format copies and archive storage rules", "archive copy library format transcode"),
         new("Default quality", "quality", "Space Saver, High Quality, Lossless or no filter", "quality mp3 flac lossless bitrate"),
+        new("Real quality check", "quality", "Spectrum analysis mode and strictness", "spectrum check fake lossless quality analysis"),
+        new("Length tolerance", "quality", "Maximum duration difference for audio matches", "length tolerance duration seconds percent"),
         new("FlareSolverr", "network", "Cloudflare solver for Lucida", "flaresolverr cloudflare lucida solver"),
         new("Notifications", "notifications", "Toast rules for downloads and failures", "toast notification download failure"),
         new("ntfy push", "notifications", "Topic, server and token for phone alerts", "ntfy push phone alert topic token"),
@@ -1534,7 +1539,10 @@ else if (activeTab == "about")
         var appleToken = await AppleMusic.GetSettingAsync(AppleMusicAccountProvider.TokenKey);
         _appleHasCookie = _appleConnected || !string.IsNullOrWhiteSpace(appleToken);
         appleAcknowledged = _appleConnected;
-        advancedMode = await TourReset.GetBoolAsync(AdvancedMode.SettingKey, false);
+        _fallbackAdvanced = string.Equals(
+            FindSetting(settings, UiModeService.SettingKey, ""),
+            UiModeService.Advanced,
+            StringComparison.OrdinalIgnoreCase);
         updateCheckEnabled = await TourReset.GetBoolAsync(UpdateService.EnabledKey, true);
         spotifyWebSecretsUrl = await SpotifyWeb.GetSettingAsync("secrets_url") ?? string.Empty;
         spotifyClientId = await SpotifyAccount.GetSettingAsync("client_id") ?? string.Empty;
@@ -1544,8 +1552,8 @@ else if (activeTab == "about")
 
     private bool _spotifyConnected;
     private bool _youtubeConnected;
-    /// <summary>Advanced mode reveals the longer cookie notes and the secrets URL.</summary>
-    private bool advancedMode;
+    private bool _fallbackAdvanced;
+    private bool IsAdvanced => _mode?.IsAdvanced ?? _fallbackAdvanced;
     private string spotifyClientId = string.Empty;
     /// <summary>One folder per playlist under the music path (default on).</summary>
     private bool playlistFolders = true;
@@ -2397,7 +2405,7 @@ else if (activeTab == "about")
             }
             if (!jellyfinLibraryCheck.SameFileSystem && !editingProfile.JellyfinLibraryAllowCopies)
             {
-                profileError = "This folder is on a different disk than the selected source. Open Different disk? and allow copies, or choose another folder.";
+                profileError = "This folder is on a different disk than the selected source. Open \"Is the folder on another disk than the source?\" and allow copies, or choose another folder.";
                 return;
             }
             // Store the same normalized paths the managed profile and the

@@ -12,6 +12,8 @@
 @inject PlaylistCoverStore CoverStore
 @inject MediaServerProfileStore ServerProfiles
 @inject DownloadsPlaylistService Downloads
+@inject PlaylistFileMover FileMover
+@inject LocalScanService LocalScan
 @inject MelodyBridge.Server.Services.NotificationService Notifications
 @inject MelodyBridge.Server.Services.UiModeService Mode
 @inject IJSRuntime JS
@@ -41,15 +43,27 @@ else
                             CoverUrl="@PlaylistCoverDisplay.CoverUrl(playlist)"
                             Initials="@PlaylistCoverDisplay.Initials(playlist.Name)"
                             ShowRefresh="@(!playlist.IsManualImport && !playlist.IsSystem)"
+                            ShowDelete="@(!playlist.IsSystem)"
                             ShowDownloadGroup="@DownloadGroupVisible"
                             DownloadState="@CurrentRunState"
                             Busy="@busy"
+                            HasCover="@HasCover"
+                            IsCustomCover="@playlist.CoverIsCustom"
+                            HasSourceCover="@(!string.IsNullOrWhiteSpace(playlist.CoverImageUrl))"
+                            CanGenerateCollage="@(!PlaylistCoverStore.ShouldNeverGenerateCollage(playlist))"
+                            CoverBusy="@coverBusy"
+                            CoverError="@coverError"
                             OnRefresh="Refresh"
+                            OnScanLocal="ScanLocalFilesAsync"
                             OnStart="StartDownload"
                             OnPause="PauseDownload"
                             OnResume="ResumeDownload"
                             OnCancel="CancelDownload"
                             OnExport="ExportCsv"
+                            OnDelete="AskDelete"
+                            OnRefreshCover="RefreshCoverFromSourceAsync"
+                            OnUploadCover="UploadCustomCoverAsync"
+                            OnRemoveCover="RemovePlaylistCoverAsync"
                             FailedCount="@FailedCount"
                             Retrying="@retryingFailed"
                             OnRetryFailed="() => RetryAllFailedAsync(avoidLastProvider: false)"
@@ -142,6 +156,11 @@ else
             <div class="playlist-status-strip">
                 <span class="status-chip"><strong>@(playlist?.Tracks.Count ?? 0)</strong> tracks</span>
                 <span class="status-chip"><strong>@downloadedCount / @(playlist?.Tracks.Count ?? 0)</strong> downloaded</span>
+                @if (upgradeableCount > 0)
+                {
+                    <span class="status-chip warn"><strong>@upgradeableCount</strong> lower quality</span>
+                    <span class="status-chip"><strong>@missingCount</strong> missing</span>
+                }
                 @if (FailedCount > 0)
                 {
                     <span class="status-chip bad"><strong>@FailedCount</strong> failed</span>
@@ -180,12 +199,15 @@ else
         <div class="settings-section">
             <PlaylistStorageEditor Value="@editTargetDirectory"
                                    ValueChanged="OnFolderValueChanged"
+                                   UsePlaylistSubfolder="@editUsePlaylistSubfolder"
+                                   UsePlaylistSubfolderChanged="OnUsePlaylistSubfolderChanged"
+                                   AllowSubfolderToggle="@(playlist?.IsSystemDownloads != true)"
                                    PlaylistName="@editName"
                                    MusicPath="@resolvedDefaultMusicPath"
                                    ArchiveRoot="@StorageArchiveRoot"
                                    PlaylistFolders="@playlistFolders"
                                    ArchiveRoots="@archiveRootOptions"
-                                   AllowToken="@(playlist?.IsSystemDownloads != true)"
+                                   Quality="@editQuality"
                                    Disabled="@(playlist?.IsSystem == true && playlist?.IsSystemDownloads != true)"
                                    Error="@folderError"
                                    QualityWarning="@StorageQualityWarning" />
@@ -199,7 +221,7 @@ else
             <span class="eyebrow">Quality</span>
             <div class="form-grid single">
                 <div class="quality-field">
-                    <QualityPicker @bind-Value="editQuality" @bind-Value:after="SaveNow" />
+                    <QualityPicker @bind-Value="editQuality" @bind-Value:after="OnQualityChangedAsync" />
                 </div>
                 @if (editQuality != "auto")
                 {
@@ -208,7 +230,7 @@ else
                             <label class="toggle-switch wide">
                                 <input type="checkbox" @bind="editStrictQuality" @bind:after="SaveNow" />
                                 <span class="toggle-slider"></span>
-                                <span>Strict quality</span>
+                                <span>Fail instead of stepping down if exact quality is unavailable</span>
                             </label>
                             <HelpTip Path="guide.html#quality" Text="On: only the exact quality above is accepted. Off: the download steps down to the best lower quality an enabled plugin can deliver." />
                         </div>
@@ -227,6 +249,41 @@ else
                 }
             </div>
         </div>
+
+        @if (playlist?.IsSystemDownloads != true)
+        {
+            <div class="settings-section">
+                <span class="eyebrow">Media server publishing</span>
+                <div class="toggle-stack">
+                    <div class="toggle-with-help">
+                        <label class="toggle-switch wide">
+                            <input type="checkbox" @bind="editPublishToMediaServer" @bind:after="SaveNow" />
+                            <span class="toggle-slider"></span>
+                            <span>Publish this playlist to connected media servers</span>
+                        </label>
+                        <HelpTip Path="guide.html#sync" Text="Includes this playlist in the managed Jellyfin library and configured sync jobs regardless of whether it lives in the main library, an archive folder, or a custom folder." />
+                    </div>
+                    @if (editPublishToMediaServer && hasManagedJellyfin)
+                    {
+                        <div class="toggle-with-help">
+                            <label class="toggle-switch wide">
+                                <input type="checkbox" @bind="editAllowCrossDiskPublishCopy" @bind:after="SaveNow" />
+                                <span class="toggle-slider"></span>
+                                <span>Allow copies when the managed Jellyfin folder is on another disk</span>
+                            </label>
+                            <HelpTip Path="guide.html#sync" Text="Off: MelodyBridge only hardlinks on the same disk and warns if folders live on different disks. On: copies files when hardlinking is not possible." />
+                        </div>
+                    }
+                </div>
+                <p class="settings-hint">
+                    @(editPublishToMediaServer
+                        ? (hasManagedJellyfin
+                            ? "Published playlists are synced into the managed Jellyfin library and enabled sync jobs even when stored in an archive or custom folder."
+                            : "Enabled sync jobs include this playlist even when stored in an archive or custom folder.")
+                        : "Publishing is off. Tracks stay on disk for MelodyBridge only and are excluded from the managed Jellyfin library and sync jobs.")
+                </p>
+            </div>
+        }
 
         @if (playlist?.IsSystemDownloads == true)
         {
@@ -267,18 +324,6 @@ else
 
         </div>
         <div class="playlist-settings-column">
-        <PlaylistCoverEditor PlaylistId="@PlaylistId"
-                             Name="@(playlist?.Name ?? "")"
-                             SourceLabel="@CoverSourceLabel"
-                             HasSourceUrl="@(!string.IsNullOrWhiteSpace(playlist?.CoverImageUrl))"
-                             HasSourceCache="@coverSourceCached"
-                             HasCover="@HasCover"
-                             WasRemoved="@(playlist is { CoverImagePath: null, CoverUpdatedAt: not null })"
-                             IsCustom="@(playlist?.CoverIsCustom == true)"
-                             CoverSizeBytes="@coverSizeBytes"
-                             CoverUrl="@(playlist is null ? null : PlaylistCoverDisplay.CoverUrl(playlist))"
-                             Targets="@coverTargets"
-                             OnChanged="OnCoverChangedAsync" />
         @if (playlist?.IsSystemDownloads == true)
         {
             <div class="settings-section archive-section">
@@ -302,11 +347,11 @@ else
         <div class="settings-section archive-section">
             <div class="section-line">
                 <span class="eyebrow">Archive copies</span>
-                <a href="/settings#paths">Manage profiles</a>
+                <a href="/library#archives">Manage profiles</a>
             </div>
             <p class="settings-hint">
-                Choose the destinations that get a copy after each download.
-                Nothing selected means no archive copies.
+                Choose extra archive destinations that receive a copy after each download.
+                Nothing selected means no secondary archive copies.
             </p>
             @if (archiveSelectionIsLegacy)
             {
@@ -333,37 +378,45 @@ else
                      && (!LegacyArchiveAvailable
                          || !selectedArchiveProfileIds.Contains(PlaylistArchiveSelection.LegacyId)))
                 {
-                    <label class="archive-choice">
+                    var isPrimaryDefault = IsPrimaryDestinationRoot(resolvedDefaultArchivePath);
+                    <label class="archive-choice @(isPrimaryDefault ? "disabled" : null)">
                         <input type="checkbox"
-                               checked="@selectedArchiveProfileIds.Contains(PlaylistArchiveSelection.DefaultId)"
+                               disabled="@isPrimaryDefault"
+                               checked="@(!isPrimaryDefault && selectedArchiveProfileIds.Contains(PlaylistArchiveSelection.DefaultId))"
                                @onchange="e => ToggleArchiveDestination(PlaylistArchiveSelection.DefaultId, (bool)e.Value!)" />
                         <span class="archive-choice-copy">
                             <strong>Default archive</strong>
-                            <small>@resolvedDefaultArchivePath</small>
+                            <small>@(isPrimaryDefault ? "Primary destination above; skipped as a duplicate copy." : resolvedDefaultArchivePath)</small>
                         </span>
                         <span class="archive-choice-format">@ArchiveFormatLabel(resolvedDefaultArchiveFormat)</span>
                     </label>
                 }
                 @foreach (var profile in archiveProfiles)
                 {
-                    <label class="archive-choice">
+                    var isPrimaryProfile = IsPrimaryDestinationRoot(profile.RootPath);
+                    <label class="archive-choice @(isPrimaryProfile ? "disabled" : null)">
                         <input type="checkbox"
-                               checked="@selectedArchiveProfileIds.Contains(profile.Id)"
+                               disabled="@isPrimaryProfile"
+                               checked="@(!isPrimaryProfile && selectedArchiveProfileIds.Contains(profile.Id))"
                                @onchange="e => ToggleArchiveDestination(profile.Id, (bool)e.Value!)" />
                         <span class="archive-choice-copy">
                             <strong>@profile.Name</strong>
-                            <small>@profile.RootPath</small>
+                            <small>@(isPrimaryProfile ? "Primary destination above; other distinct archives stay available." : profile.RootPath)</small>
                         </span>
                         <span class="archive-choice-format">@ArchiveFormatLabel(profile.Format)</span>
                     </label>
                 }
             </div>
+            @if (SelectedLowerQualityArchiveWarning is { } archiveQualityWarning)
+            {
+                <div class="hint-box warning">@archiveQualityWarning</div>
+            }
             @if (archiveProfiles.Count == 0
                  && string.IsNullOrWhiteSpace(resolvedDefaultArchivePath)
                  && !LegacyArchiveAvailable)
             {
                 <div class="archive-empty">
-                    No archive profiles yet. <a href="/settings#paths">Create one in Settings</a>.
+                    No archive profiles yet. <a href="/library#archives">Create one in Library</a>.
                 </div>
             }
             else if (!HasArchiveTarget)
@@ -373,8 +426,9 @@ else
             @if (hasManagedJellyfin)
             {
                 <div class="hint-box">
-                    The managed Jellyfin library is maintained automatically and is not
-                    part of this selection.
+                    @(editPublishToMediaServer
+                        ? "The managed Jellyfin library is controlled by the Publishing toggle, separate from these archive copies."
+                        : "Publishing to connected media servers is off for this playlist, so the managed Jellyfin library skips it.")
                 </div>
             }
         </div>
@@ -549,6 +603,43 @@ else
         </div>
     }
 
+    @if (pendingFolderMove is { } moveReq)
+    {
+        <div class="wizard-overlay" @onclick="CancelFolderMove">
+            <div class="wizard-modal" role="dialog" aria-modal="true" aria-labelledby="move-files-title"
+                 @onclick:stopPropagation="true">
+                <div class="wizard-header">
+                    <div>
+                        <span class="eyebrow">Folder change</span>
+                        <h3 id="move-files-title">Move existing files?</h3>
+                    </div>
+                    <button class="icon-button" aria-label="Close" title="Close" @onclick="CancelFolderMove">
+                        <Icon Name="x" Size="18" />
+                    </button>
+                </div>
+                <div class="wizard-body">
+                    <p>
+                        <strong>@moveReq.FileCount @(moveReq.FileCount == 1 ? "file is" : "files are")</strong> currently in
+                        <code>@moveReq.OldFolder</code>.
+                    </p>
+                    <p class="settings-hint">
+                        Moving relocates this playlist's files to <code>@moveReq.NewFolder</code>, preserves shared tracks
+                        used by other playlists, and keeps media server links up to date.
+                    </p>
+                </div>
+                <div class="wizard-footer">
+                    <button class="btn-modern ghost" @onclick="CancelFolderMove" disabled="@saveInFlight">Cancel</button>
+                    <button class="btn-modern secondary" @onclick="() => ConfirmFolderMoveAsync(false)" disabled="@saveInFlight">
+                        Leave files behind
+                    </button>
+                    <button class="btn-modern primary" @onclick="() => ConfirmFolderMoveAsync(true)" disabled="@saveInFlight">
+                        Move files
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+
     @if (hardlinkTrack is { } link)
     {
         <ConfirmDialog Show="true"
@@ -625,6 +716,9 @@ else
 
     private string editName = string.Empty;
     private string editTargetDirectory = string.Empty;
+    private bool editUsePlaylistSubfolder = true;
+    private bool editPublishToMediaServer = true;
+    private bool editAllowCrossDiskPublishCopy;
     private string? folderError;
     private IReadOnlyList<string> downloadsFolderHints = Array.Empty<string>();
     private string editQuality = "auto";
@@ -641,7 +735,7 @@ else
     /// <summary>Opt-in: download new tracks right after an auto-sync refresh.</summary>
     private bool editAutoDownload;
     /// <summary>Strict: only the requested quality may be delivered.</summary>
-    private bool editStrictQuality = true;
+    private bool editStrictQuality;
     /// <summary>Non-strict only: may a fallback step change the container.</summary>
     private bool editAllowContainerChange = true;
     /// <summary>Media connection profiles a Downloads playlist may target.</summary>
@@ -658,7 +752,7 @@ else
     /// <summary>True once the first Load finished: before it, nothing saves.</summary>
     private bool formReady;
     /// <summary>Snapshot of the last values known to be persisted; rollback source.</summary>
-    private (string name, string dir, string quality, string archiveSelection, ScanSchedule schedule, PlaylistSyncMode mode, bool autoDownload, bool strict, bool allowContainerChange) persisted;
+    private (string name, string dir, bool useSubfolder, bool publishToMediaServer, bool allowCrossDiskCopy, string quality, string archiveSelection, ScanSchedule schedule, PlaylistSyncMode mode, bool autoDownload, bool strict, bool allowContainerChange, bool twoWaySync, int retentionDays, double maxGigabytes, string managedConnectionId) persisted;
     /// <summary>Debounce timer for text inputs; a fresh keystroke cancels it.</summary>
     private CancellationTokenSource? debounceCts;
     private CancellationTokenSource? savedPillCts;
@@ -674,6 +768,8 @@ else
     private bool handlingRetryTrack;
     private int reviewCount;
     private int failedCount;
+    private int upgradeableCount;
+    private int missingCount;
     private int attentionCountValue;
     private bool confirmDelete;
     /// <summary>The track waiting in the remove/replace dialog.</summary>
@@ -692,9 +788,8 @@ else
     private List<ArchiveProfileEntity> allArchiveProfilesCache = new();
     /// <summary>The archive roots the storage editor can resolve against.</summary>
     private List<PlaylistArchiveRoot> archiveRootOptions = new();
-    private IReadOnlyList<PlaylistCoverTargetState> coverTargets = Array.Empty<PlaylistCoverTargetState>();
-    private long coverSizeBytes;
-    private bool coverSourceCached;
+    private bool coverBusy;
+    private string? coverError;
     private Timer? refreshTimer;
     private Application.Services.DownloadRun? observedRun;
     /// <summary>The store's write stamp the last reload observed.</summary>
@@ -783,6 +878,12 @@ else
     /// </summary>
     protected override async Task OnParametersSetAsync()
     {
+        if (!string.Equals(loadedPlaylistId, PlaylistId, StringComparison.Ordinal))
+        {
+            observedRun = Coordinator.RunFor(PlaylistId);
+            UpdateQueuePositions();
+            await Load();
+        }
         if (RetryTrackId is not { } retryId || handlingRetryTrack) return;
         handlingRetryTrack = true;
         Navigation.NavigateTo($"/playlists/{PlaylistId}", replace: true);
@@ -824,11 +925,9 @@ else
         if (playlist is not null)
         {
             editName = playlist.Name;
-            // An empty row or one that still points at the music root is the
-            // historical "playlist folder" default. Show the explicit token
-            // so a later save keeps the folder through a rename; an explicit
-            // path is never rewritten on load. Downloads keeps its folder
-            // verbatim: it is a holding area, not a playlist library.
+            editUsePlaylistSubfolder = playlist.IsSystemDownloads ? false : playlist.UsePlaylistSubfolder;
+            editPublishToMediaServer = playlist.PublishToMediaServer;
+            editAllowCrossDiskPublishCopy = playlist.AllowCrossDiskPublishCopy;
             editTargetDirectory = playlist.IsSystemDownloads
                 ? string.IsNullOrWhiteSpace(playlist.TargetDirectory)
                     ? resolvedDefaultMusicPath
@@ -899,11 +998,11 @@ else
             {
                 downloadsFolderHints = Array.Empty<string>();
             }
-            await LoadCoverEditorAsync();
+            await EnsureCoverReadyAsync();
             ApplyCounts();
             filteredCache = null;
         }
-        persisted = (editName, editTargetDirectory, editQuality, ArchiveSelectionKey(), editSchedule, editSyncMode, editAutoDownload, editStrictQuality, editAllowContainerChange);
+        persisted = (editName, editTargetDirectory, editUsePlaylistSubfolder, editPublishToMediaServer, editAllowCrossDiskPublishCopy, editQuality, ArchiveSelectionKey(), editSchedule, editSyncMode, editAutoDownload, editStrictQuality, editAllowContainerChange, editTwoWaySync, editRetentionDays, editMaxGigabytes, editManagedConnectionId);
         formReady = true;
         observedRun = Coordinator.RunFor(PlaylistId);
         observedVersion = Store.DataVersion;
@@ -913,31 +1012,26 @@ else
         loading = false;
     }
 
-    /// <summary>Reads the cache file and the persisted per-target cover
-    /// states. A source that was never cached is fetched in the background
-    /// so the page does not wait on a remote host.</summary>
-    private async Task LoadCoverEditorAsync()
+    /// <summary>Auto-caches missing or updated covers in the background so
+    /// the header cover and media-server publish stay up to date.</summary>
+    private Task EnsureCoverReadyAsync()
     {
-        if (playlist is null) return;
-        coverTargets = await Store.GetCoverTargetsAsync(playlist.Id);
-        coverSourceCached = File.Exists(CoverStore.SourcePath(playlist.Id));
-        coverSizeBytes = 0;
-        if (!string.IsNullOrWhiteSpace(playlist.CoverImagePath))
-        {
-            try
-            {
-                var info = new FileInfo(playlist.CoverImagePath);
-                if (info.Exists) coverSizeBytes = info.Length;
-            }
-            catch (Exception) { coverSizeBytes = 0; }
-        }
-        if (!playlist.CoverIsCustom
-            && playlist.CoverImagePath is null
+        if (playlist is null || playlist.CoverIsCustom)
+            return Task.CompletedTask;
+
+        var missingOnDisk = !string.IsNullOrWhiteSpace(playlist.CoverImagePath)
+            && !File.Exists(playlist.CoverImagePath);
+        var uncachedEligible = playlist.CoverImagePath is null
             && playlist.CoverUpdatedAt is null
-            && !string.IsNullOrWhiteSpace(playlist.CoverImageUrl))
-        {
+            && (!string.IsNullOrWhiteSpace(playlist.CoverImageUrl)
+                || !PlaylistCoverStore.ShouldNeverGenerateCollage(playlist));
+        var sourceChanged = !string.IsNullOrWhiteSpace(playlist.CoverImageUrl)
+            && !string.Equals(playlist.CachedSourceCoverUrl, playlist.CoverImageUrl, StringComparison.Ordinal)
+            && playlist.CoverUpdatedAt is null;
+
+        if (missingOnDisk || uncachedEligible || sourceChanged)
             _ = CacheCoverInBackgroundAsync();
-        }
+        return Task.CompletedTask;
     }
 
     private async Task CacheCoverInBackgroundAsync()
@@ -949,7 +1043,6 @@ else
             var refreshed = await Store.GetForDisplayAsync(PlaylistId);
             if (refreshed is null || disposed) return;
             playlist = refreshed;
-            await LoadCoverEditorAsync();
             await InvokeAsync(StateHasChanged);
         }
         catch (Exception)
@@ -963,13 +1056,76 @@ else
         var refreshed = await Store.GetForDisplayAsync(PlaylistId);
         if (refreshed is null) return;
         playlist = refreshed;
-        await LoadCoverEditorAsync();
         StateHasChanged();
     }
 
-    private string CoverSourceLabel => playlist?.IsManualImport == true
-        ? "Imported"
-        : playlist is null ? "Unknown" : PlatformNames.Display(playlist.SourcePlatform);
+    private async Task RefreshCoverFromSourceAsync()
+    {
+        if (playlist is null) return;
+        coverError = null;
+        coverBusy = true;
+        try
+        {
+            var result = playlist.CoverIsCustom
+                ? await Store.UseSourceCoverAsync(PlaylistId)
+                : await Store.CacheSourceCoverAsync(PlaylistId, force: true);
+            if (!result.Ok)
+            {
+                coverError = result.Error ?? "Source cover unavailable.";
+                return;
+            }
+            await OnCoverChangedAsync();
+            Notifications.Success("Playlist cover updated.");
+        }
+        finally
+        {
+            coverBusy = false;
+        }
+    }
+
+    private async Task UploadCustomCoverAsync(InputFileChangeEventArgs args)
+    {
+        if (playlist is null) return;
+        coverError = null;
+        coverBusy = true;
+        try
+        {
+            using var stream = args.File.OpenReadStream(maxAllowedSize: 8_000_001);
+            var result = await Store.SaveCustomCoverAsync(PlaylistId, stream);
+            if (!result.Ok)
+            {
+                coverError = result.Error ?? "Choose a JPG, PNG or WebP image of at least 300 x 300.";
+                return;
+            }
+            await OnCoverChangedAsync();
+            Notifications.Success("Custom cover saved.");
+        }
+        catch (Exception)
+        {
+            coverError = "Choose an image of 8 MB or less.";
+        }
+        finally
+        {
+            coverBusy = false;
+        }
+    }
+
+    private async Task RemovePlaylistCoverAsync()
+    {
+        if (playlist is null) return;
+        coverError = null;
+        coverBusy = true;
+        try
+        {
+            await Store.RemoveCoverAsync(PlaylistId);
+            await OnCoverChangedAsync();
+            Notifications.Info("Playlist cover removed.");
+        }
+        finally
+        {
+            coverBusy = false;
+        }
+    }
 
     private bool HasCover => playlist is not null
         && !string.IsNullOrWhiteSpace(playlist.CoverImagePath)
@@ -1008,11 +1164,15 @@ else
         downloadedSizeBytes = 0;
         reviewCount = 0;
         failedCount = 0;
+        upgradeableCount = 0;
+        missingCount = 0;
         attentionCountValue = 0;
         foreach (var track in playlist?.Tracks ?? Enumerable.Empty<TrackEntity>())
         {
             if (NeedsAttention(track)) attentionCountValue++;
             if (track.DownloadStatus == "failed") failedCount++;
+            else if (track.DownloadStatus == "upgradeable") upgradeableCount++;
+            else if (track.DownloadStatus is null or "pending") missingCount++;
             if (track.DownloadStatus != "downloaded") continue;
             downloadedCount++;
             downloadedSizeBytes += track.FileSizeBytes ?? 0;
@@ -1112,6 +1272,28 @@ else
         finally { busy = false; }
     }
 
+    private async Task ScanLocalFilesAsync()
+    {
+        if (Coordinator.IsActive(PlaylistId))
+        {
+            Notifications.Warn("Wait for the running download to finish before scanning local files.");
+            return;
+        }
+        busy = true;
+        try
+        {
+            var result = await LocalScan.ScanPlaylistAsync(PlaylistId);
+            await Load();
+            Notifications.Success(
+                $"Scanned {result.ScannedFiles} file(s): {result.LinkedReady} ready, {result.LinkedUpgradeable} lower quality, {result.MissingReset} missing.");
+        }
+        catch (Exception ex)
+        {
+            Notifications.Warn($"Local scan failed: {ex.Message}");
+        }
+        finally { busy = false; }
+    }
+
     /// <summary>Text edits: update state and schedule a debounced save.</summary>
     private void OnNameInput(ChangeEventArgs e)
     {
@@ -1128,24 +1310,33 @@ else
         MarkDirty();
     }
 
+    private Task OnUsePlaylistSubfolderChanged(bool next)
+    {
+        editUsePlaylistSubfolder = next;
+        folderError = null;
+        return SaveNow();
+    }
+
+    private Task OnQualityChangedAsync()
+    {
+        editStrictQuality = editQuality != "auto" && !QualityPresets.IsPreset(editQuality);
+        return SaveNow();
+    }
+
     /// <summary>
-    /// The editor works with the stored target. A legacy row that still
-    /// points at the music root had no token; it is shown as the explicit
-    /// playlist token so the next save does not need a second decision.
-    /// An explicit path is returned unchanged.
+    /// Normalizes a stored destination template to its clean base root when
+    /// showing it in the unified Destination picker.
     /// </summary>
     private string NormalizeStoredFolder(string? stored)
     {
-        var music = resolvedDefaultMusicPath.TrimEnd('/', '\\');
         if (string.IsNullOrWhiteSpace(stored))
-            return playlistFolders ? music + "/{playlist}" : music;
-        if (PlaylistStore.HasPlaylistToken(stored)) return stored;
-        // The double separator is the explicit-root marker written by the
-        // editor: it must survive a reload, unlike a bare music path.
-        if (PlaylistStore.HasExplicitFolderMarker(stored)) return stored;
-        if (PlaylistStore.PathsEqual(stored, music))
-            return playlistFolders ? music + "/{playlist}" : music;
-        return stored;
+            return resolvedDefaultMusicPath;
+        if (PlaylistStore.HasPlaylistToken(stored))
+        {
+            var stripped = PlaylistStore.TrimTrailingSeparators(PlaylistStore.StripPlaylistToken(stored));
+            return string.IsNullOrWhiteSpace(stripped) ? resolvedDefaultMusicPath : stripped;
+        }
+        return PlaylistStore.TrimTrailingSeparators(stored);
     }
 
     private List<PlaylistArchiveRoot> BuildArchiveRoots(IEnumerable<ArchiveProfileEntity> profiles)
@@ -1153,32 +1344,65 @@ else
         var roots = new List<PlaylistArchiveRoot>();
         if (!string.IsNullOrWhiteSpace(resolvedDefaultArchivePath))
             roots.Add(new PlaylistArchiveRoot(
-                resolvedDefaultArchivePath, resolvedDefaultArchiveFormat, Managed: false));
+                resolvedDefaultArchivePath, resolvedDefaultArchiveFormat, Managed: false,
+                Id: PlaylistArchiveSelection.DefaultId, Name: "Default archive"));
         foreach (var profile in profiles)
         {
             if (string.IsNullOrWhiteSpace(profile.RootPath)) continue;
             if (roots.Any(root => PlaylistStore.PathsEqual(root.Root, profile.RootPath)))
                 continue;
             roots.Add(new PlaylistArchiveRoot(
-                profile.RootPath, profile.Format, profile.ManagedBy is not null));
+                profile.RootPath, profile.Format, profile.ManagedBy is not null,
+                Id: profile.Id, Name: profile.Name));
         }
         return roots;
     }
 
-    /// <summary>The folder the Archive folder mode starts from.</summary>
+    /// <summary>The first non-managed archive root configured in Settings/Library.</summary>
     private string StorageArchiveRoot => archiveRootOptions
         .FirstOrDefault(root => !root.Managed)?.Root
-        ?? archiveRootOptions.FirstOrDefault()?.Root
         ?? string.Empty;
 
+    private bool IsPrimaryDestinationRoot(string? rootPath)
+        => !string.IsNullOrWhiteSpace(rootPath)
+           && !string.IsNullOrWhiteSpace(editTargetDirectory)
+           && PlaylistStore.PathsEqual(
+               PlaylistStore.TrimTrailingSeparators(
+                   PlaylistStore.StripPlaylistToken(editTargetDirectory)),
+               rootPath);
+
+    private string? SelectedLowerQualityArchiveWarning
+    {
+        get
+        {
+            var selected = new List<(string Name, string Format)>();
+            if (selectedArchiveProfileIds.Contains(PlaylistArchiveSelection.DefaultId)
+                && !string.IsNullOrWhiteSpace(resolvedDefaultArchivePath)
+                && !IsPrimaryDestinationRoot(resolvedDefaultArchivePath))
+            {
+                selected.Add(("Default archive", resolvedDefaultArchiveFormat));
+            }
+            foreach (var profile in archiveProfiles)
+            {
+                if (!selectedArchiveProfileIds.Contains(profile.Id)) continue;
+                if (IsPrimaryDestinationRoot(profile.RootPath)) continue;
+                selected.Add((profile.Name, profile.Format));
+            }
+            var higher = selected.Where(entry => ArchiveCopier.IsPlaylistLowerThanArchive(editQuality, entry.Format, out _, out _)).ToList();
+            if (higher.Count == 0) return null;
+            var names = string.Join(", ", higher.Select(entry => $"{entry.Name} ({ArchiveFormatLabel(entry.Format)})"));
+            return $"This playlist requests {QualityLabel(editQuality)}, which is lower than {names}. Copying into a higher-format archive stores the downloaded file without upscaling, taking extra disk space for the same audio quality.";
+        }
+    }
+
     /// <summary>
-    /// The honest warning when the download container differs from the
-    /// archive format. Nothing is transcoded to satisfy the archive profile.
+    /// The honest warning when a primary archive destination expects a higher
+    /// format than the playlist downloads.
     /// </summary>
     private string? StorageQualityWarning => playlist?.IsSystemDownloads == true
         ? null
         : PlaylistStorageEditor.FormatQualityWarning(
-            editTargetDirectory, resolvedDefaultMusicPath, editName, playlistFolders,
+            editTargetDirectory, resolvedDefaultMusicPath, editName, editUsePlaylistSubfolder,
             editQuality, archiveRootOptions);
 
     /// <summary>Adds or removes one archive destination and saves at once.</summary>
@@ -1265,18 +1489,39 @@ else
             // about to matter, not every keystroke. A rename of a tokenized
             // template also changes the resolved destination, so compare
             // both the stored template and the resolved folders.
+            var isDownloads = playlist?.IsSystemDownloads == true;
+            var effectiveSubfolder = isDownloads ? false : editUsePlaylistSubfolder;
+            string ResolveUiFolder(string? dir, string? name, bool sub) => isDownloads
+                ? PlaylistStore.TrimTrailingSeparators(string.IsNullOrWhiteSpace(dir) ? resolvedDefaultMusicPath : dir!)
+                : PlaylistStore.EffectivePlaylistFolderWithSubfolder(dir, resolvedDefaultMusicPath, name, sub);
             var targetChanged = !string.Equals(target, persisted.dir, StringComparison.Ordinal)
+                || effectiveSubfolder != persisted.useSubfolder
                 || !PlaylistStore.PathsEqual(
-                    PlaylistStore.EffectivePlaylistFolder(
-                        target, resolvedDefaultMusicPath, editName, playlistFolders),
-                    PlaylistStore.EffectivePlaylistFolder(
-                        persisted.dir, resolvedDefaultMusicPath, persisted.name, playlistFolders));
+                    ResolveUiFolder(target, editName, effectiveSubfolder),
+                    ResolveUiFolder(persisted.dir, persisted.name, persisted.useSubfolder));
+            var oldResolved = ResolveUiFolder(persisted.dir, persisted.name, persisted.useSubfolder);
+            var newResolved = ResolveUiFolder(target, editName, effectiveSubfolder);
+            var folderResolvedChanged = !PlaylistStore.PathsEqual(oldResolved, newResolved);
             if (targetChanged && !string.IsNullOrWhiteSpace(target))
             {
-                var validation = PlaylistStore.ValidatePlaylistFolder(
-                    target, resolvedDefaultMusicPath, editName, playlistFolders);
+                var validation = isDownloads
+                    ? PlaylistStore.ValidatePlaylistFolder(target, resolvedDefaultMusicPath, editName, false)
+                    : PlaylistStore.ValidatePlaylistFolderWithSubfolder(target, resolvedDefaultMusicPath, editName, effectiveSubfolder);
                 if (validation is not null)
                     throw new ArgumentException(validation);
+            }
+            if (folderResolvedChanged && !bypassMoveConfirm
+                && PlaylistFileMover.CanMove(oldResolved, newResolved))
+            {
+                var movableCount = await FileMover.CountMovableTracksAsync(PlaylistId, oldResolved);
+                if (movableCount > 0)
+                {
+                    pendingFolderMove = new PendingFolderMoveRequest(
+                        oldResolved, newResolved, persisted.name, editName, movableCount);
+                    saveState = SaveState.Idle;
+                    await InvokeAsync(StateHasChanged);
+                    return;
+                }
             }
             // Only an actual archive-selection change writes the new model
             // and clears the old per-playlist folder/format overrides. A
@@ -1288,6 +1533,14 @@ else
                 strictQuality: editStrictQuality,
                 allowContainerChange: editAllowContainerChange,
                 archiveProfileIds: archiveChanged ? selectedArchiveProfileIds.ToList() : null);
+            if (playlist?.IsSystemDownloads != true)
+            {
+                await Store.UpdateStoragePolicyAsync(
+                    PlaylistId,
+                    effectiveSubfolder,
+                    editPublishToMediaServer,
+                    editAllowCrossDiskPublishCopy);
+            }
             if (playlist?.IsSystemDownloads == true)
             {
                 downloadsFolderHints = await Downloads.GetTargetDirectoryHintsAsync(target);
@@ -1310,7 +1563,14 @@ else
             }
             // The header, the meta line and the page title read playlist.Name;
             // a rename must show up without a reload.
-            if (playlist is not null) playlist.Name = editName;
+            if (playlist is not null)
+            {
+                playlist.Name = editName;
+                playlist.TargetDirectory = target;
+                playlist.UsePlaylistSubfolder = effectiveSubfolder;
+                playlist.PublishToMediaServer = editPublishToMediaServer;
+                playlist.AllowCrossDiskPublishCopy = editAllowCrossDiskPublishCopy;
+            }
             if (playlist is not null && archiveChanged)
             {
                 var updatedIds = selectedArchiveProfileIds.ToList();
@@ -1327,7 +1587,27 @@ else
                     row.Warning = EffectiveTrackWarning(row);
                 filteredCache = null;
             }
-            persisted = (editName, editTargetDirectory, editQuality, ArchiveSelectionKey(), editSchedule, editSyncMode, editAutoDownload, editStrictQuality, editAllowContainerChange);
+            var oldNameBeforeSave = persisted.name;
+            persisted = (editName, editTargetDirectory, editUsePlaylistSubfolder, editPublishToMediaServer, editAllowCrossDiskPublishCopy, editQuality, ArchiveSelectionKey(), editSchedule, editSyncMode, editAutoDownload, editStrictQuality, editAllowContainerChange, editTwoWaySync, editRetentionDays, editMaxGigabytes, editManagedConnectionId);
+            if (performMoveOnSave is { } doMove)
+            {
+                performMoveOnSave = null;
+                var moveResult = await FileMover.MovePlaylistFilesAsync(
+                    PlaylistId, oldResolved, newResolved, oldNameBeforeSave, editName, doMove);
+                if (doMove)
+                {
+                    await Load();
+                    if (moveResult.Failed > 0)
+                        Notifications.Warn($"Moved {moveResult.Moved + moveResult.CopiedShared} file(s); {moveResult.Failed} failed.");
+                    else if (moveResult.Moved > 0 || moveResult.CopiedShared > 0)
+                        Notifications.Success($"Moved {moveResult.Moved + moveResult.CopiedShared} file(s) to the new folder.");
+                }
+            }
+            else if (!string.Equals(oldNameBeforeSave, editName, StringComparison.Ordinal))
+            {
+                await FileMover.MovePlaylistFilesAsync(
+                    PlaylistId, oldResolved, newResolved, oldNameBeforeSave, editName, moveFiles: false);
+            }
             saveState = SaveState.Saved;
             ScheduleSavedPillReset();
         }
@@ -1336,6 +1616,9 @@ else
             folderError = ex.Message;
             editName = persisted.name;
             editTargetDirectory = persisted.dir;
+            editUsePlaylistSubfolder = persisted.useSubfolder;
+            editPublishToMediaServer = persisted.publishToMediaServer;
+            editAllowCrossDiskPublishCopy = persisted.allowCrossDiskCopy;
             editQuality = persisted.quality;
             RestoreArchiveSelection(persisted.archiveSelection);
             editSchedule = persisted.schedule;
@@ -1343,6 +1626,10 @@ else
             editAutoDownload = persisted.autoDownload;
             editStrictQuality = persisted.strict;
             editAllowContainerChange = persisted.allowContainerChange;
+            editTwoWaySync = persisted.twoWaySync;
+            editRetentionDays = persisted.retentionDays;
+            editMaxGigabytes = persisted.maxGigabytes;
+            editManagedConnectionId = persisted.managedConnectionId;
             saveState = SaveState.Failed;
         }
         catch (Exception)
@@ -1350,6 +1637,9 @@ else
             // Roll back to the last persisted values; the next edit retries.
             editName = persisted.name;
             editTargetDirectory = persisted.dir;
+            editUsePlaylistSubfolder = persisted.useSubfolder;
+            editPublishToMediaServer = persisted.publishToMediaServer;
+            editAllowCrossDiskPublishCopy = persisted.allowCrossDiskCopy;
             editQuality = persisted.quality;
             RestoreArchiveSelection(persisted.archiveSelection);
             editSchedule = persisted.schedule;
@@ -1357,6 +1647,10 @@ else
             editAutoDownload = persisted.autoDownload;
             editStrictQuality = persisted.strict;
             editAllowContainerChange = persisted.allowContainerChange;
+            editTwoWaySync = persisted.twoWaySync;
+            editRetentionDays = persisted.retentionDays;
+            editMaxGigabytes = persisted.maxGigabytes;
+            editManagedConnectionId = persisted.managedConnectionId;
             saveState = SaveState.Failed;
         }
         finally
@@ -1374,6 +1668,38 @@ else
         }
         else dirtyAfterSave = false;
     }
+
+    private async Task ConfirmFolderMoveAsync(bool moveFiles)
+    {
+        pendingFolderMove = null;
+        bypassMoveConfirm = true;
+        performMoveOnSave = moveFiles;
+        try
+        {
+            await RunSaveAsync();
+        }
+        finally
+        {
+            bypassMoveConfirm = false;
+            performMoveOnSave = null;
+        }
+    }
+
+    private void CancelFolderMove()
+    {
+        pendingFolderMove = null;
+        editName = persisted.name;
+        editTargetDirectory = persisted.dir;
+        editUsePlaylistSubfolder = persisted.useSubfolder;
+        folderError = null;
+    }
+
+    private sealed record PendingFolderMoveRequest(
+        string OldFolder, string NewFolder, string OldName, string NewName, int FileCount);
+
+    private PendingFolderMoveRequest? pendingFolderMove;
+    private bool bypassMoveConfirm;
+    private bool? performMoveOnSave;
 
     /// <summary>The Saved pill fades back to idle after a moment.</summary>
     private void ScheduleSavedPillReset()
@@ -1943,9 +2269,13 @@ else
                 // then, on purpose). Say which one it is.
                 await Load();
                 var current = playlist?.Tracks.FirstOrDefault(t => t.Id == choice.Track.Id);
-                Notifications.Warn(current is { DownloadStatus: "downloaded", ReviewKind: not null }
-                    ? $"Could not replace '{choice.Track.Title}': its flagged file could not be deleted. Keep the file, or fix the file permissions and try again."
-                    : $"Could not settle '{choice.Track.Title}': the track changed. Reload the page.");
+                var sharedBlocked = current?.Warning?.Contains(
+                    "shared with another track", StringComparison.OrdinalIgnoreCase) == true;
+                Notifications.Warn(sharedBlocked
+                    ? $"Could not replace '{choice.Track.Title}': this file is shared with another track, so replacing it was skipped."
+                    : current is { DownloadStatus: "downloaded", ReviewKind: not null }
+                        ? $"Could not replace '{choice.Track.Title}': its flagged file could not be deleted. Keep the file, or fix the file permissions and try again."
+                        : $"Could not settle '{choice.Track.Title}': the track changed. Reload the page.");
                 return;
             }
 
@@ -2014,7 +2344,7 @@ else
             Notifications.Important(
                 $"Removed '{result.Name}'. {result.FailedPaths.Count} " +
                 $"{(result.FailedPaths.Count == 1 ? "file could" : "files could")} not be deleted: {paths}. " +
-                $"{(result.FailedPaths.Count == 1 ? "It stays" : "They stay")} on disk under Leftover files.",
+                $"{(result.FailedPaths.Count == 1 ? "It stays" : "They stay")} on disk.",
                 "warn",
                 key: $"playlist-delete-failed:{result.PlaylistId}");
         }

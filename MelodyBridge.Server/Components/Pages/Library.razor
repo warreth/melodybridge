@@ -9,6 +9,7 @@
 @inject MediaServerProfileStore ServerProfiles
 @inject HardLinkService HardLinks
 @inject NotificationService Notifications
+@inject IServiceProvider Services
 @implements IDisposable
 
 <PageTitle>Library - MelodyBridge</PageTitle>
@@ -27,7 +28,7 @@
     <div class="topbar-actions">
         <button class="btn-modern primary" @onclick="RunScan" disabled="@scanning">
             <Icon Name="refresh" Size="16" />
-            @(scanning ? "Scanning..." : "Run scan")
+            @(scanning ? "Scanning..." : "Scan local files")
         </button>
         <button class="btn-modern secondary" @onclick="ShowAddLocation">
             <Icon Name="plus" Size="16" /> Add music folder
@@ -44,14 +45,17 @@
         <strong>@view.SizeText</strong>
         <span>in the library</span>
     </div>
-    <div class="lib-figure" data-figure="archive">
-        <strong>@view.ArchiveFiles</strong>
-        <span>@(view.ArchiveFiles == 1 ? "archive copy" : "archive copies"), @view.ArchiveSizeText</span>
-    </div>
+    @if (!IsSimple)
+    {
+        <div class="lib-figure" data-figure="archive">
+            <strong>@view.ArchiveFiles</strong>
+            <span>@(view.ArchiveFiles == 1 ? "archive copy" : "archive copies"), @view.ArchiveSizeText</span>
+        </div>
+    }
     <div class="lib-figure" data-figure="folders">
         <strong>@view.MusicFolderCount</strong>
         <span>
-            @(view.MusicFolderCount == 1 ? "music folder" : "music folders")@(view.ArchiveLocationCount > 0
+            @(view.MusicFolderCount == 1 ? "music folder" : "music folders")@(!IsSimple && view.ArchiveLocationCount > 0
                 ? $", {view.ArchiveLocationCount} archive folder{(view.ArchiveLocationCount == 1 ? "" : "s")}"
                 : "")
         </span>
@@ -245,7 +249,7 @@
     }
 </section>
 
-@if (view.ManagedLibraries.Count > 0 || view.NeedsJellyfinLibrary)
+@if (!IsSimple && (view.ManagedLibraries.Count > 0 || view.NeedsJellyfinLibrary))
 {
     <section class="panel-card lib-section" data-section="jellyfin">
         <div class="lib-section-head">
@@ -377,7 +381,9 @@
     </section>
 }
 
-<section class="panel-card lib-section" data-section="archive">
+@if (!IsSimple)
+{
+<section id="archives" class="panel-card lib-section" data-section="archive">
     <div class="lib-section-head">
         <div>
             <h2>Archive copies <span class="lib-count">@view.Destinations.Count</span></h2>
@@ -507,6 +513,7 @@
         }
     }
 </section>
+}
 
 @if (showForm)
 {
@@ -599,6 +606,15 @@
                                 Leave empty for no default copy. Changing it moves the copies
                                 already written here.
                             </small>
+                        }
+                        else if (editingDestination is not null
+                                 && PlaylistFileMover.CanMove(editingDestination.RootPath, destinationFolder.Trim()))
+                        {
+                            <label class="toggle-switch wide">
+                                <input type="checkbox" @bind="moveArchiveFilesOnSave" />
+                                <span class="toggle-slider"></span>
+                                <span>Move existing archive files to the new folder</span>
+                            </label>
                         }
                     </label>
                     <label>
@@ -717,6 +733,9 @@
 @code {
     [Inject] private ArchiveProfileStore ArchiveProfiles { get; set; } = default!;
     [Inject] private ArchiveBackfillService Backfill { get; set; } = default!;
+    [Inject] private ArchiveCopyService ArchiveCopies { get; set; } = default!;
+    [Inject] private LocalScanService LocalScan { get; set; } = default!;
+    private bool moveArchiveFilesOnSave = true;
 
     private List<ScanLocationEntity> locations = new();
     private List<ManagedSystemFolder> managedSystemFolders = new();
@@ -761,7 +780,18 @@
     {
         Backfill.Changed += OnBackfillChanged;
         await LoadDataAsync();
+        _mode = Services.GetService<MelodyBridge.Server.Services.UiModeService>();
+        if (_mode is not null)
+        {
+            await _mode.EnsureLoadedAsync();
+            _mode.Changed += OnModeChanged;
+        }
     }
+
+    private MelodyBridge.Server.Services.UiModeService? _mode;
+    private bool IsSimple => _mode is { IsAdvanced: false };
+
+    private void OnModeChanged() => _ = InvokeAsync(StateHasChanged);
 
     private async Task LoadDataAsync()
     {
@@ -1065,6 +1095,7 @@
             existence.TryGetValue(loc.Id, out var ok) && !ok)).ToList();
 
         var archiveFiles = files.Where(file => IsArchiveFile(file.Key)).ToList();
+        var libraryFiles = files.Where(file => !IsArchiveFile(file.Key)).ToList();
         return new LibraryViewData
         {
             Folders = folders,
@@ -1073,8 +1104,8 @@
             ManagedLibraries = managedLibraries,
             LooseArchives = loose,
             NeedsJellyfinLibrary = needsJellyfinLibrary,
-            FileCount = files.Count,
-            Bytes = files.Sum(file => file.Bytes),
+            FileCount = libraryFiles.Count,
+            Bytes = libraryFiles.Sum(file => file.Bytes),
             ArchiveFiles = archiveFiles.Count,
             ArchiveBytes = archiveFiles.Sum(file => file.Bytes),
             MusicFolderCount = folders.Count,
@@ -1236,10 +1267,17 @@
             : "no copies yet";
 
     private static bool LocationContains(string locationPath, string filePath)
-        => filePath.StartsWith(locationPath, StringComparison.OrdinalIgnoreCase)
-           && (filePath.Length == locationPath.Length
-               || filePath[locationPath.Length] == Path.DirectorySeparatorChar
-               || filePath[locationPath.Length] == Path.AltDirectorySeparatorChar);
+    {
+        if (string.IsNullOrWhiteSpace(locationPath) || string.IsNullOrWhiteSpace(filePath))
+            return false;
+        var root = locationPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (root.Length == 0)
+            return filePath.StartsWith(locationPath, StringComparison.OrdinalIgnoreCase);
+        return filePath.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+            && (filePath.Length == root.Length
+                || filePath[root.Length] == Path.DirectorySeparatorChar
+                || filePath[root.Length] == Path.AltDirectorySeparatorChar);
+    }
 
     private int FileCount(ScanLocationEntity loc)
         => footprints.TryGetValue(loc.Id, out var fp) ? fp.Files : 0;
@@ -1352,6 +1390,7 @@
         };
         destinationName = destination.Name;
         destinationFolder = destination.Path;
+        moveArchiveFilesOnSave = true;
         destinationLayout = profile?.Layout ?? ArchiveProfileLayouts.Playlist;
         destinationHardLink = profile?.HardLink ?? false;
         SetDestinationFormat(profile?.Format ?? "opus:128");
@@ -1426,6 +1465,7 @@
             }
             else
             {
+                var previousRoot = editingDestination?.RootPath;
                 var entity = editingDestination ?? new ArchiveProfileEntity
                 {
                     Id = "",
@@ -1437,6 +1477,10 @@
                 entity.Layout = destinationLayout;
                 entity.HardLink = destinationHardLink;
                 await ArchiveProfiles.SaveAsync(entity);
+                if (moveArchiveFilesOnSave && PlaylistFileMover.CanMove(previousRoot, entity.RootPath))
+                {
+                    await ArchiveCopies.MoveRootAsync(previousRoot!, entity.RootPath);
+                }
                 await LoadDataAsync();
                 CloseDestinationEditor();
             }
@@ -1565,17 +1609,19 @@
             }
 
             var report = await Scanner.ScanAsync(scanLocations);
+            var localReport = await LocalScan.ScanAllAsync();
             await using var db = await DbFactory.CreateDbContextAsync();
             var scannedIds = locations.Select(l => l.Id).ToList();
             foreach (var loc in db.ScanLocations.Where(l => scannedIds.Contains(l.Id)).ToList())
                 loc.LastScannedAt = DateTime.UtcNow;
             await db.SaveChangesAsync();
 
+            var localSummary = $" Linked {localReport.LinkedReady} ready, {localReport.LinkedUpgradeable} lower quality.";
             scanResult = report.MissingPaths.Count > 0
                 ? $"Scanned {report.Locations} location(s): {report.TaggedFiles} files with MELODY_ID, "
-                  + $"{report.UntaggedFiles} without. Path not found: {string.Join(", ", report.MissingPaths)}. "
+                  + $"{report.UntaggedFiles} without.{localSummary} Path not found: {string.Join(", ", report.MissingPaths)}. "
                   + "Edit or remove that folder in the list."
-                : $"Scanned {report.Locations} location(s): {report.TaggedFiles} files with MELODY_ID, {report.UntaggedFiles} without.";
+                : $"Scanned {report.Locations} location(s): {report.TaggedFiles} files with MELODY_ID, {report.UntaggedFiles} without.{localSummary}";
             scanResultOk = report.MissingPaths.Count == 0;
             await LoadDataAsync();
         }
@@ -1726,5 +1772,6 @@
     {
         disposed = true;
         Backfill.Changed -= OnBackfillChanged;
+        if (_mode is not null) _mode.Changed -= OnModeChanged;
     }
 }

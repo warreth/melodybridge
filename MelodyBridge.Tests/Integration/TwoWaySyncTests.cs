@@ -770,6 +770,35 @@ public class TwoWaySyncTests
         });
     }
 
+    [Test]
+    public async Task MultiArtistSeparatorVariant_MatchesExistingRowWithoutDuplicating()
+    {
+        var liked = await _rig.AddPlaylistAsync(
+            "Liked Songs", sourceUrl: "spotify:liked", quality: "auto");
+        var flac = _rig.AudioFile("multi-artist", "flac");
+        var row = await _rig.AddTrackAsync(
+            liked.Id, "Daft Punk feat. Pharrell Williams", "Get Lucky", "mel-multi", flac,
+            origin: TrackOrigins.Source);
+        await using (var setupDb = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var stored = await setupDb.Tracks.FirstAsync(t => t.Id == row.Id);
+            stored.DurationMs = 3000;
+            await setupDb.SaveChangesAsync();
+        }
+        _rig.Reader.Favorites.Add(new MediaServerLibraryTrack(
+            "item-multi", "Get Lucky", "Daft Punk; Pharrell Williams", null,
+            TimeSpan.FromSeconds(3), "/server/other-path.flac", null, null, true));
+
+        await _rig.TwoWay.PollAsync();
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        var rows = await db.Tracks.AsNoTracking()
+            .Where(t => t.PlaylistEntityId == liked.Id)
+            .ToListAsync();
+        Assert.That(rows, Has.Count.EqualTo(1));
+        Assert.That(rows[0].Id, Is.EqualTo(row.Id));
+    }
+
     private sealed class MutableSourceProvider : ISourceProvider
     {
         private readonly List<Track> _tracks;

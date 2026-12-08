@@ -55,9 +55,9 @@ else
         <StatCard IconName="download" Label="Downloading now" Value="@activeTracks.Count.ToString()"
                   Caption="@(activeTracks.Count == 1 ? "track being fetched" : "tracks being fetched")" />
         <StatCard IconName="check-circle" Label="Finished" Value="@recentDoneCount.ToString()"
-                  Caption="In the last 30 minutes" />
+                  Caption="Recent completed" />
         <StatCard IconName="alert" Label="Failed" Value="@recentFailedCount.ToString()"
-                  Caption="In the last 30 minutes" />
+                  Caption="Recent failed" />
     </section>
 
     @if (runs.Count > 0 || repairRun is { State: AttentionRepairState.Running })
@@ -207,13 +207,17 @@ else
             }
             else
             {
-                <span class="text-muted downloads-window">Last 30 minutes</span>
+                <span class="text-muted downloads-window">
+                    @(recentTotalCount > recentTracks.Count
+                        ? $"Showing latest {recentTracks.Count} of {recentTotalCount}"
+                        : "Recent track history")
+                </span>
             }
         </div>
         @if (activeTracks.Count == 0 && recentTracks.Count == 0)
         {
             <div class="hint-box">
-                No track downloads in the last 30 minutes. Playlist runs
+                No recent track activity yet. Playlist runs
                 still show above while they work through their queue.
             </div>
         }
@@ -301,13 +305,18 @@ else
         activeTracks = progress
             .Where(entry => entry.Status is "searching" or "downloading")
             .ToList();
-        recentTracks = progress
+        var recent = progress
             .Where(entry => entry.Status is "done" or "failed")
+            .ToList();
+        recentTotalCount = recent.Count;
+        recentTracks = recent
             .Take(20)
             .ToList();
-        recentDoneCount = progress.Count(entry => entry.Status == "done");
-        recentFailedCount = progress.Count(entry => entry.Status == "failed");
+        recentDoneCount = recent.Count(entry => entry.Status == "done");
+        recentFailedCount = recent.Count(entry => entry.Status == "failed");
     }
+
+    private int recentTotalCount;
 
     private void StopRepair()
     {

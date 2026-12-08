@@ -1013,11 +1013,13 @@ else
                             // story: keep green for runs that did the job.
                             var runPill = entry.Status == "Completed"
                                 ? entry.TotalTracks > 0 && entry.ResolvedTracks == 0 ? "warn" : "ok"
-                                : "err";
+                                : entry.Status == "CompletedWithWarning"
+                                    ? "warn"
+                                    : "err";
                         }
                         <StatusPill Variant="@runPill">@entry.Status</StatusPill>
                         <div>
-                            <strong>@entry.Timestamp.ToString("g")</strong>
+                            <strong>@entry.Timestamp.ToLocalTime().ToString("g")</strong>
                             <p>@entry.Message</p>
                             <small>@entry.ResolvedTracks / @entry.TotalTracks tracks resolved</small>
                             @if (ParseWarnings(entry.WarningDetails) is { Count: > 0 } warnings)
@@ -1261,6 +1263,7 @@ else
             var barren = job.LastRunTotalTracks > 0 && job.LastRunResolvedTracks == 0;
             return barren ? "warn" : "ok";
         }
+        if (job.LastRunStatus == "CompletedWithWarning") return "warn";
         return job.LastRunStatus == "Failed" ? "err" : "neutral";
     }
 
@@ -2025,9 +2028,9 @@ else
                 continue;
             if (profile.Kind == OutputTargetType.M3uFile)
             {
-                targets.RemoveAll(t => t.Kind == OutputTargetType.M3uFile);
-                targets.Insert(0, BuildTarget(profile, entity.Name));
-                entity.RuleProfileId = profile.Id;
+                targets.Add(BuildTarget(profile, entity.Name));
+                if (string.IsNullOrWhiteSpace(entity.RuleProfileId))
+                    entity.RuleProfileId = profile.Id;
             }
             else
             {
@@ -2050,6 +2053,7 @@ else
         var selected = selectedJobIds.ToList();
         var rows = await db.SyncJobs.Where(j => selected.Contains(j.Id)).ToListAsync();
         var changed = 0;
+        var blocked = 0;
         foreach (var entity in rows)
         {
             var targets = SyncJobMapping.TargetsOf(entity).ToList();
@@ -2057,14 +2061,25 @@ else
                 .Where(t => !string.Equals(t.RuleProfileId, profile.Id, StringComparison.Ordinal))
                 .ToList();
             if (remaining.Count == targets.Count) continue;
+            if (remaining.Count == 0)
+            {
+                blocked++;
+                continue;
+            }
             if (string.Equals(entity.RuleProfileId, profile.Id, StringComparison.Ordinal))
-                entity.RuleProfileId = null;
+                entity.RuleProfileId = remaining.FirstOrDefault(t => t.Kind == OutputTargetType.M3uFile)?.RuleProfileId;
             SyncJobMapping.ApplyTargets(entity, remaining);
             changed++;
         }
-        await db.SaveChangesAsync();
+        if (changed > 0)
+            await db.SaveChangesAsync();
         await LoadDataAsync(preserveOrder: true);
-        Notifications.Success($"Removed '{profile.Name}' from {changed} sync job{(changed == 1 ? "" : "s")}.");
+        if (changed > 0 && blocked == 0)
+            Notifications.Success($"Removed '{profile.Name}' from {changed} sync job{(changed == 1 ? "" : "s")}.");
+        else if (blocked > 0 && changed == 0)
+            Notifications.Warn($"Could not remove '{profile.Name}': every sync job needs at least one publish target.");
+        else if (blocked > 0)
+            Notifications.Warn($"Removed '{profile.Name}' from {changed} job{(changed == 1 ? "" : "s")}; skipped {blocked} that would have no publish target left.");
     }
 
     private static SyncTarget BuildTarget(SyncRuleProfile profile, string jobName)

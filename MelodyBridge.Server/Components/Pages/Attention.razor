@@ -133,10 +133,16 @@ else if (ArchiveBackfill.Progress is { Total: > 0, Failed: > 0 } lastPass)
                 <span class="attention-simple-number">@snapshot.Total</span>
             </div>
             <p>@FixSummary</p>
+            @if (SkippedInSimpleCount > 0)
+            {
+                <p class="attention-simple-note">
+                    @($"{SkippedInSimpleCount} item{(SkippedInSimpleCount == 1 ? "" : "s")} skipped here because they need a manual choice in Advanced mode.")
+                </p>
+            }
             <div class="attention-simple-actions">
                 <button class="btn-modern primary attention-simple-fix"
                         disabled="@(Repair.IsRunning || AutoFixTotal == 0)"
-                        @onclick="RunFixAllAsync">
+                        @onclick="AskFixAll">
                     <Icon Name="check" Size="18" /> Fix all @AutoFixTotal
                 </button>
                 <button class="btn-modern ghost" @onclick="SwitchToAdvancedAsync">
@@ -174,6 +180,11 @@ else
             <strong>@snapshot.DedupCount</strong>
             <span>hardlinks</span>
         </button>
+        <button class="attention-metric @(snapshot.FilesCount > 0 ? "bad" : null) @(selectedFilter == "files" ? "active" : null)"
+                @onclick='() => SetFilter("files")'>
+            <strong>@snapshot.FilesCount</strong>
+            <span>files</span>
+        </button>
         <button class="attention-metric @(selectedFilter == "archive" ? "active" : null)" @onclick='() => SetFilter("archive")'>
             <strong>@snapshot.ArchiveCount</strong>
             <span>archives</span>
@@ -197,7 +208,7 @@ else
             <div class="attention-repair-actions">
                 @if (AutoFixTotal > 0)
                 {
-                    <button class="btn-modern primary" disabled="@(Busy)" @onclick="RunFixAllAsync">
+                    <button class="btn-modern primary" disabled="@(Busy)" @onclick="AskFixAll">
                         <Icon Name="check" Size="15" /> Fix all @AutoFixTotal
                     </button>
                 }
@@ -504,6 +515,15 @@ else
     }
 }
 
+<ConfirmDialog Show="_showFixAllConfirm"
+               Eyebrow="Confirm repair"
+               Title="@($"Fix {AutoFixTotal} item{(AutoFixTotal == 1 ? "" : "s")}?")"
+               Message="@FixConfirmMessage"
+               ConfirmLabel="Run fix"
+               ConfirmVariant="primary"
+               OnConfirm="ConfirmFixAll"
+               OnCancel="CancelFixAll" />
+
 @code {
     /// <summary>Reports on the caller's thread; the page marshals its own render.</summary>
     private sealed class InlineProgress(Action<int> report) : IProgress<int>
@@ -546,6 +566,7 @@ else
     private Timer? _timer;
     private bool _disposed;
     private bool _archiveWasRunning;
+    private bool _showFixAllConfirm;
     private CancellationTokenSource? _loadCts;
 
     private bool Busy => _busy || Repair.IsRunning;
@@ -559,8 +580,9 @@ else
         "dedup" => snapshot.Groups
             .Where(group => group.Kind == AttentionKinds.Dedup).ToList(),
         "archive" => snapshot.Groups
-            .Where(group => group.Kind is AttentionKinds.Archive
-                or AttentionKinds.FileMissing or AttentionKinds.Unverified).ToList(),
+            .Where(group => group.Kind == AttentionKinds.Archive).ToList(),
+        "files" => snapshot.Groups
+            .Where(group => group.Kind is AttentionKinds.FileMissing or AttentionKinds.Unverified).ToList(),
         _ => Array.Empty<AttentionGroup>(),
     };
 
@@ -570,12 +592,17 @@ else
         .ToList();
 
     private IReadOnlyList<AttentionRepairStep> FixSteps => snapshot.Groups
+        .Where(group => !IsSimple || AttentionFixPolicy.IsSafeAutoFix(group.Kind))
         .Select(group => new AttentionRepairStep(
             AttentionFixPolicy.ForKind(group.Kind),
             group.Tracks.Select(track => track.TrackId).ToList()))
         .ToList();
 
-    private int AutoFixTotal => snapshot.TrackCount + ResyncablePlaylists.Count;
+    private int SkippedInSimpleCount => IsSimple
+        ? Math.Max(0, snapshot.TrackCount - FixSteps.Sum(step => step.TrackIds.Count))
+        : 0;
+
+    private int AutoFixTotal => FixSteps.Sum(step => step.TrackIds.Count) + ResyncablePlaylists.Count;
 
     private string FixSummary
     {
@@ -590,10 +617,12 @@ else
             if (ResyncablePlaylists.Count > 0)
                 parts.Add($"re-sync {ResyncablePlaylists.Count} playlist{(ResyncablePlaylists.Count == 1 ? "" : "s")}");
             return parts.Count == 0
-                ? "Nothing needs a fix."
+                ? "Nothing can be fixed automatically."
                 : string.Join(", ", parts) + ".";
         }
     }
+
+    private string FixConfirmMessage => $"This will {char.ToLowerInvariant(FixSummary[0])}{FixSummary[1..]}";
 
     private static string BusyLabel(SelectedAction action) => action switch
     {
@@ -686,7 +715,7 @@ else
     }
 
     private static string NormalizeFilter(string? kind)
-        => kind is "failed" or "review" or "dedup" or "archive" or "playlists"
+        => kind is "failed" or "review" or "dedup" or "files" or "archive" or "playlists"
             ? kind
             : "all";
 
@@ -871,6 +900,20 @@ else
             SelectedAction.DedupDownload => Actions.DedupAsync(ids, false, progress, token),
             _ => Task.FromResult(new AttentionBulkResult(0, 0, new List<string>())),
         };
+
+    private void AskFixAll()
+    {
+        if (Busy || AutoFixTotal == 0) return;
+        _showFixAllConfirm = true;
+    }
+
+    private void CancelFixAll() => _showFixAllConfirm = false;
+
+    private void ConfirmFixAll()
+    {
+        _showFixAllConfirm = false;
+        RunFixAllAsync();
+    }
 
     private void RunFixAllAsync() => StartFix(BuildPlan(FixSteps, ResyncablePlaylists));
 

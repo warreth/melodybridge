@@ -17,7 +17,7 @@
             <div class="wizard-footer">
                 <button class="btn-modern secondary" @onclick="() => OnCancel.InvokeAsync()" @ref="_cancelButton">Cancel</button>
                 <span></span>
-                <button class="btn-modern danger" @onclick="() => OnConfirm.InvokeAsync()" disabled="@Busy">
+                <button class="btn-modern @ConfirmVariant" @onclick="() => OnConfirm.InvokeAsync()" disabled="@Busy">
                     @(Busy ? "Working…" : ConfirmLabel)
                 </button>
             </div>
@@ -38,6 +38,7 @@
     [Parameter] public string Title { get; set; } = "Are you sure?";
     [Parameter] public string Message { get; set; } = "";
     [Parameter] public string ConfirmLabel { get; set; } = "Confirm";
+    [Parameter] public string ConfirmVariant { get; set; } = "danger";
     [Parameter] public bool Busy { get; set; }
     [Parameter] public EventCallback OnConfirm { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }

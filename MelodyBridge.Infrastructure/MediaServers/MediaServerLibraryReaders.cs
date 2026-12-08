@@ -47,8 +47,11 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         var cooldown = ScanCooldown;
         if (cooldown <= TimeSpan.Zero) return false;
         var serverKey = NormalizePath(connection.BaseUrl);
-        return LastScanTriggered.TryGetValue(serverKey, out var last)
-               && DateTime.UtcNow - last < cooldown;
+        lock (CooldownLock)
+        {
+            return LastScanTriggered.TryGetValue(serverKey, out var last)
+                   && DateTime.UtcNow - last < cooldown;
+        }
     }
 
     /// <summary>Clears recorded scan cooldown timestamps and cancels pending deferred scans.</summary>
@@ -191,30 +194,59 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
     {
         var serverKey = NormalizePath(connection.BaseUrl);
         var cooldown = ScanCooldown;
-        if (cooldown > TimeSpan.Zero
-            && LastScanTriggered.TryGetValue(serverKey, out var last))
+        DateTime? previousStamp = null;
+        var reservedSlot = false;
+        if (cooldown > TimeSpan.Zero)
         {
-            var elapsed = DateTime.UtcNow - last;
-            if (elapsed < cooldown)
+            lock (CooldownLock)
             {
-                var remaining = cooldown - elapsed;
-                ScheduleDeferredScan(serverKey, connection, remaining);
-                _logger.LogDebug(
-                    "Skipping immediate Jellyfin library scan for {BaseUrl}: cooldown active (deferred in {Seconds:0.0}s)",
-                    connection.BaseUrl, remaining.TotalSeconds);
-                return true;
+                if (LastScanTriggered.TryGetValue(serverKey, out var last))
+                {
+                    previousStamp = last;
+                    var elapsed = DateTime.UtcNow - last;
+                    if (elapsed < cooldown)
+                    {
+                        var remaining = cooldown - elapsed;
+                        ScheduleDeferredScan(serverKey, connection, remaining);
+                        _logger.LogDebug(
+                            "Skipping immediate Jellyfin library scan for {BaseUrl}: cooldown active (deferred in {Seconds:0.0}s)",
+                            connection.BaseUrl, remaining.TotalSeconds);
+                        return true;
+                    }
+                }
+                // Claim the scan slot inside CooldownLock so concurrent
+                // callers do not both race past cooldown into Library/Refresh.
+                LastScanTriggered[serverKey] = DateTime.UtcNow;
+                reservedSlot = true;
             }
         }
 
         if (await IsLibraryScanRunningAsync(connection, ct))
         {
+            if (reservedSlot)
+            {
+                lock (CooldownLock)
+                {
+                    if (previousStamp.HasValue) LastScanTriggered[serverKey] = previousStamp.Value;
+                    else LastScanTriggered.TryRemove(serverKey, out _);
+                }
+            }
             _logger.LogDebug(
                 "Skipping Jellyfin library scan for {BaseUrl}: a scan task is already running",
                 connection.BaseUrl);
             return true;
         }
 
-        return await PostLibraryRefreshAsync(serverKey, connection, ct);
+        var refreshed = await PostLibraryRefreshAsync(serverKey, connection, ct);
+        if (!refreshed && reservedSlot)
+        {
+            lock (CooldownLock)
+            {
+                if (previousStamp.HasValue) LastScanTriggered[serverKey] = previousStamp.Value;
+                else LastScanTriggered.TryRemove(serverKey, out _);
+            }
+        }
+        return refreshed;
     }
 
     private void ScheduleDeferredScan(
@@ -274,7 +306,8 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
                     "Jellyfin library scan was refused with HTTP {Status}", (int)response.StatusCode);
                 return false;
             }
-            LastScanTriggered[serverKey] = DateTime.UtcNow;
+            lock (CooldownLock)
+                LastScanTriggered[serverKey] = DateTime.UtcNow;
             return true;
         }
         catch (Exception ex)

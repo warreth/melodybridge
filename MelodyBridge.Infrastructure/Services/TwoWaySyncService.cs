@@ -301,10 +301,13 @@ public sealed class TwoWaySyncService
                 // a source row, not a server-created one; giving it the
                 // server origin would let RemoveMissingAsync delete it.
                 var nextOrigin = row.Origin ?? TrackOrigins.Source;
-                // In the built-in multi-source playlist the source claim
-                // is the authority; a heart on a Spotify row must not pin
-                // the row past the removal of every source.
-                var nextPinned = !playlist.IsSystemLiked || row.PinnedLocal;
+                // Only server additions and favorites pin existing source rows;
+                // reading a regular Mirror playlist item back from the server
+                // must keep the source row's existing PinnedLocal state so
+                // future Mirror refreshes can still track source removals.
+                var nextPinned = isLiked
+                    ? (!playlist.IsSystemLiked || row.PinnedLocal)
+                    : row.PinnedLocal;
                 var nextExternalId = row.ExternalId ?? external.ItemId;
                 var nextIsLiked = row.IsLiked | isLiked;
                 var nextAddedAt = row.AddedAt ?? DateTime.UtcNow;
@@ -458,9 +461,37 @@ public sealed class TwoWaySyncService
             state.Refresh(upgradeRow);
         }
 
-        var result = await _store.DownloadTrackAsync(row.Id, ct);
+        string result;
+        try
+        {
+            result = await _store.DownloadTrackAsync(row.Id, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            await ResetTransientAutoUpgradeAttemptAsync(row.Id, state);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogInformation(ex,
+                "2-way sync upgrade for '{Title}' into '{Playlist}' threw a transient error; will retry",
+                row.Title, playlist.Name);
+            await ResetTransientAutoUpgradeAttemptAsync(row.Id, state);
+            return;
+        }
         if (result != "downloaded")
         {
+            await using var checkDb = await _dbFactory.CreateDbContextAsync(ct);
+            var latest = await checkDb.Tracks.AsNoTracking()
+                .FirstOrDefaultAsync(track => track.Id == row.Id, ct);
+            if (IsTransientUpgradeFailure(result, latest?.DownloadError))
+            {
+                await ResetTransientAutoUpgradeAttemptAsync(row.Id, state, ct);
+                _logger.LogInformation(
+                    "2-way sync hit a transient failure upgrading '{Title}' into '{Playlist}' ({Result}); will retry on next poll",
+                    row.Title, playlist.Name, result);
+                return;
+            }
             _logger.LogInformation(
                 "2-way sync could not promote '{Title}' into '{Playlist}' ({Result}); it stays in Needs attention",
                 row.Title, playlist.Name, result);
@@ -492,7 +523,6 @@ public sealed class TwoWaySyncService
     {
         var isrc = MelodyIds.NormalizeIsrc(external.Isrc);
         var normalizedTitle = Normalize(external.Title);
-        var normalizedArtist = Normalize(external.Artist);
         var mappedPath = pathMap.ToApp(external.Path);
         var candidates = new HashSet<TrackEntity>();
 
@@ -502,38 +532,82 @@ public sealed class TwoWaySyncService
                 external.Title, external.Duration), candidates);
         AddCandidates(library.ByIsrc, isrc, candidates);
         AddCandidates(library.ByMbid, NormalizeMbid(external.RecordingMbid), candidates);
-        AddCandidates(library.ByTitleArtist, TitleArtistKey(normalizedArtist, normalizedTitle), candidates);
+        foreach (var artistKey in ArtistKeys(external.Artist))
+            AddCandidates(library.ByTitleArtist, TitleArtistKey(artistKey, normalizedTitle), candidates);
         if (mappedPath is not null)
             AddCandidates(library.ByPath, PathKey(mappedPath), candidates);
 
         var matches = candidates
             .Where(track => track.CurrentPath is { Length: > 0 } path && File.Exists(path))
-            .Where(track => !TrackLinker.IsArchivePath(track.CurrentPath, library.ArchiveRoots))
+            .Where(track => !TrackLinker.IsSecondaryArchivePath(
+                track, library.ArchiveRoots, library.PrimaryFolders))
             .Where(track => track.ReviewKind is null)
             .ToList();
 
+        static string FormatOf(TrackEntity track)
+            => !string.IsNullOrWhiteSpace(track.MediaType)
+                ? track.MediaType.Trim().TrimStart('.').ToLowerInvariant()
+                : Path.GetExtension(track.CurrentPath!).TrimStart('.').ToLowerInvariant();
+
         var match = matches
             .OrderByDescending(track => DedupQuality.Matches(
-                Path.GetExtension(track.CurrentPath!).TrimStart('.').ToLowerInvariant(),
-                track.Bitrate, requested))
+                FormatOf(track), track.Bitrate, requested))
+            .ThenByDescending(track => DedupQuality.QualityRank(
+                FormatOf(track), track.Bitrate))
             .ThenByDescending(track => track.IsHardLink == false)
             .ThenByDescending(track => track.LastSeenAt ?? DateTime.MinValue)
             .FirstOrDefault();
         if (match is not null)
         {
             var path = match.CurrentPath!;
-            return (match, path,
-                Path.GetExtension(path).TrimStart('.').ToLowerInvariant(),
-                match.Bitrate);
+            return (match, path, FormatOf(match), match.Bitrate);
         }
 
         if (mappedPath is not null && File.Exists(mappedPath))
         {
-            return (null, mappedPath,
-                Path.GetExtension(mappedPath).TrimStart('.').ToLowerInvariant(),
-                Audio.BitrateProbe.MeasureKbps(mappedPath));
+            var facts = Audio.AudioFactsProbe.Probe(mappedPath);
+            var format = !string.IsNullOrWhiteSpace(facts.Codec)
+                ? facts.Codec.Trim().ToLowerInvariant()
+                : Path.GetExtension(mappedPath).TrimStart('.').ToLowerInvariant();
+            var bitrate = facts.BitrateKbps ?? Audio.BitrateProbe.MeasureKbps(mappedPath);
+            return (null, mappedPath, format, bitrate);
         }
         return (null, null, null, null);
+    }
+
+    private static bool IsTransientUpgradeFailure(string? result, string? downloadError)
+    {
+        if (string.Equals(result, "pending", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(result, "in_progress", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (string.IsNullOrWhiteSpace(downloadError))
+            return false;
+        return downloadError.Contains("timeout", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("429", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("rate limit", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("500", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("502", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("503", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("504", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("temporarily unavailable", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("connection", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("network", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("cancelled", StringComparison.OrdinalIgnoreCase)
+            || downloadError.Contains("canceled", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task ResetTransientAutoUpgradeAttemptAsync(
+        int trackId, PlaylistPollState state, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var row = await db.Tracks.FirstOrDefaultAsync(track => track.Id == trackId, ct);
+        if (row is null || !row.AutoUpgradeAttempted) return;
+        row.AutoUpgradeAttempted = false;
+        await SaveAsync(db, ct);
+        state.Refresh(row);
     }
 
     private static void AddCandidates(
@@ -548,6 +622,7 @@ public sealed class TwoWaySyncService
         MelodyBridgeDbContext db, CancellationToken ct)
     {
         var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
+        var primaryFolders = await TrackLinker.ResolvePlaylistFoldersByIdAsync(db, ct);
         var rows = await db.Tracks.AsNoTracking()
             .Where(track => track.CurrentPath != null && track.DownloadStatus == "downloaded"
                 && track.ReviewKind == null)
@@ -583,12 +658,14 @@ public sealed class TwoWaySyncService
             Add(byMelody, row.MelodyId, row);
             Add(byIsrc, MelodyIds.NormalizeIsrc(row.Isrc), row);
             Add(byMbid, NormalizeMbid(row.RecordingMbid), row);
-            Add(byTitleArtist, TitleArtistKey(Normalize(row.Artist), Normalize(row.Title)), row);
+            var title = Normalize(row.Title);
+            foreach (var artistKey in ArtistKeys(row.Artist))
+                Add(byTitleArtist, TitleArtistKey(artistKey, title), row);
             if (row.CurrentPath is { Length: > 0 } path)
                 Add(byPath, PathKey(path), row);
         }
         return new LocalLibraryIndex(
-            byMelody, byIsrc, byMbid, byTitleArtist, byPath, archiveRoots);
+            byMelody, byIsrc, byMbid, byTitleArtist, byPath, archiveRoots, primaryFolders);
 
         static void Add(Dictionary<string, List<TrackEntity>> map, string? key, TrackEntity row)
         {
@@ -801,14 +878,17 @@ public sealed class TwoWaySyncService
                 if (isrc.Length > 0) index._isrcs.Add(isrc);
                 var mbid = NormalizeMbid(track.RecordingMbid);
                 if (mbid is not null) index._mbids.Add(mbid);
-                var key = TitleArtistKey(
-                    Normalize(track.Artist), Normalize(track.Title));
-                if (!index._titles.TryGetValue(key, out var durations))
+                var title = Normalize(track.Title);
+                foreach (var artistKey in ArtistKeys(track.Artist))
                 {
-                    durations = new List<TimeSpan?>();
-                    index._titles[key] = durations;
+                    var key = TitleArtistKey(artistKey, title);
+                    if (!index._titles.TryGetValue(key, out var durations))
+                    {
+                        durations = new List<TimeSpan?>();
+                        index._titles[key] = durations;
+                    }
+                    durations.Add(track.Duration);
                 }
-                durations.Add(track.Duration);
                 var appPath = pathMap.ToApp(track.Path);
                 if (appPath is not null) index._paths.Add(PathKey(appPath));
             }
@@ -832,9 +912,17 @@ public sealed class TwoWaySyncService
             {
                 return true;
             }
-            var key = TitleArtistKey(Normalize(local.Artist), Normalize(local.Title));
-            return _titles.TryGetValue(key, out var durations)
-                && durations.Any(duration => DurationsClose(local.DurationMs, duration));
+            var title = Normalize(local.Title);
+            foreach (var artistKey in ArtistKeys(local.Artist))
+            {
+                var key = TitleArtistKey(artistKey, title);
+                if (_titles.TryGetValue(key, out var durations)
+                    && durations.Any(duration => DurationsClose(local.DurationMs, duration)))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -1375,7 +1463,7 @@ public sealed class TwoWaySyncService
             return true;
         }
         return Normalize(local.Title) == Normalize(external.Title)
-            && Normalize(local.Artist) == Normalize(external.Artist)
+            && ArtistsMatch(local.Artist, external.Artist)
             && DurationsClose(local.DurationMs, external.Duration);
     }
 
@@ -1412,7 +1500,7 @@ public sealed class TwoWaySyncService
             return true;
         }
         return Normalize(first.Title) == Normalize(second.Title)
-            && Normalize(first.Artist) == Normalize(second.Artist)
+            && ArtistsMatch(first.Artist, second.Artist)
             && DurationsClose(first.DurationMs,
                 second.DurationMs is > 0
                     ? TimeSpan.FromMilliseconds(second.DurationMs.Value)
@@ -1440,6 +1528,35 @@ public sealed class TwoWaySyncService
 
     private static string Normalize(string? value)
         => (value ?? string.Empty).Trim().ToLowerInvariant();
+
+    private static IReadOnlyList<string> ArtistKeys(string? artist)
+    {
+        var full = Normalize(artist);
+        if (full.Length == 0) return new[] { string.Empty };
+        var keys = new List<string> { full };
+        void TryAdd(string? value)
+        {
+            var normalized = Normalize(value);
+            if (normalized.Length > 0 && !keys.Contains(normalized, StringComparer.Ordinal))
+                keys.Add(normalized);
+        }
+
+        TryAdd(SearchTerms.CleanArtist(artist ?? string.Empty));
+        foreach (var part in full.Split(
+                     new[] { ';', '/' },
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            TryAdd(part);
+        }
+        return keys;
+    }
+
+    private static bool ArtistsMatch(string? first, string? second)
+    {
+        var firstKeys = ArtistKeys(first);
+        var secondKeys = ArtistKeys(second);
+        return firstKeys.Any(k => secondKeys.Contains(k, StringComparer.Ordinal));
+    }
 
     private static string? NormalizeMbid(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
@@ -1532,12 +1649,15 @@ public sealed class TwoWaySyncService
             if (isrc.Length > 0 && _byIsrc.TryGetValue(isrc, out var byIsrc)) return byIsrc;
             var mbid = NormalizeMbid(external.RecordingMbid);
             if (mbid is not null && _byMbid.TryGetValue(mbid, out var byMbid)) return byMbid;
-            var key = TitleArtistKey(
-                Normalize(external.Artist), Normalize(external.Title));
-            if (_byTitleArtist.TryGetValue(key, out var rows))
+            var title = Normalize(external.Title);
+            foreach (var artistKey in ArtistKeys(external.Artist))
             {
-                return rows.FirstOrDefault(row =>
-                    DurationsClose(row.DurationMs, external.Duration));
+                var key = TitleArtistKey(artistKey, title);
+                if (_byTitleArtist.TryGetValue(key, out var rows)
+                    && rows.FirstOrDefault(row => DurationsClose(row.DurationMs, external.Duration)) is { } hit)
+                {
+                    return hit;
+                }
             }
             return null;
         }
@@ -1574,11 +1694,18 @@ public sealed class TwoWaySyncService
             {
                 return true;
             }
-            var key = TitleArtistKey(
-                Normalize(external.Artist), Normalize(external.Title));
-            return _byTitleArtist.TryGetValue(key, out var rows)
-                && rows.Any(row => row.AutoUpgradeAttempted
-                    && DurationsClose(row.DurationMs, external.Duration));
+            var title = Normalize(external.Title);
+            foreach (var artistKey in ArtistKeys(external.Artist))
+            {
+                var key = TitleArtistKey(artistKey, title);
+                if (_byTitleArtist.TryGetValue(key, out var rows)
+                    && rows.Any(row => row.AutoUpgradeAttempted
+                        && DurationsClose(row.DurationMs, external.Duration)))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public void Add(TrackEntity row)
@@ -1639,13 +1766,17 @@ public sealed class TwoWaySyncService
             if (isrc.Length > 0) _byIsrc.TryAdd(isrc, row);
             var mbid = NormalizeMbid(row.RecordingMbid);
             if (mbid is not null) _byMbid.TryAdd(mbid, row);
-            var key = TitleArtistKey(Normalize(row.Artist), Normalize(row.Title));
-            if (!_byTitleArtist.TryGetValue(key, out var rows))
+            var title = Normalize(row.Title);
+            foreach (var artistKey in ArtistKeys(row.Artist))
             {
-                rows = new List<TrackEntity>();
-                _byTitleArtist[key] = rows;
+                var key = TitleArtistKey(artistKey, title);
+                if (!_byTitleArtist.TryGetValue(key, out var rows))
+                {
+                    rows = new List<TrackEntity>();
+                    _byTitleArtist[key] = rows;
+                }
+                if (!rows.Contains(row)) rows.Add(row);
             }
-            if (!rows.Contains(row)) rows.Add(row);
             if (row.CurrentPath is { Length: > 0 } path)
                 _byPath.TryAdd(PathKey(path), row);
         }
@@ -1676,11 +1807,15 @@ public sealed class TwoWaySyncService
             {
                 _byMbid.Remove(mbid);
             }
-            var key = TitleArtistKey(Normalize(row.Artist), Normalize(row.Title));
-            if (_byTitleArtist.TryGetValue(key, out var rows))
+            var title = Normalize(row.Title);
+            foreach (var artistKey in ArtistKeys(row.Artist))
             {
-                rows.Remove(row);
-                if (rows.Count == 0) _byTitleArtist.Remove(key);
+                var key = TitleArtistKey(artistKey, title);
+                if (_byTitleArtist.TryGetValue(key, out var rows))
+                {
+                    rows.Remove(row);
+                    if (rows.Count == 0) _byTitleArtist.Remove(key);
+                }
             }
             if (row.CurrentPath is { Length: > 0 } path
                 && _byPath.TryGetValue(PathKey(path), out var byPath)
@@ -1699,6 +1834,7 @@ public sealed class TwoWaySyncService
         public Dictionary<string, List<TrackEntity>> ByTitleArtist { get; }
         public Dictionary<string, List<TrackEntity>> ByPath { get; }
         public List<string> ArchiveRoots { get; }
+        public IReadOnlyDictionary<string, string> PrimaryFolders { get; }
 
         public LocalLibraryIndex(
             Dictionary<string, List<TrackEntity>> byMelody,
@@ -1706,7 +1842,8 @@ public sealed class TwoWaySyncService
             Dictionary<string, List<TrackEntity>> byMbid,
             Dictionary<string, List<TrackEntity>> byTitleArtist,
             Dictionary<string, List<TrackEntity>> byPath,
-            List<string> archiveRoots)
+            List<string> archiveRoots,
+            IReadOnlyDictionary<string, string> primaryFolders)
         {
             ByMelody = byMelody;
             ByIsrc = byIsrc;
@@ -1714,6 +1851,7 @@ public sealed class TwoWaySyncService
             ByTitleArtist = byTitleArtist;
             ByPath = byPath;
             ArchiveRoots = archiveRoots;
+            PrimaryFolders = primaryFolders;
         }
     }
 

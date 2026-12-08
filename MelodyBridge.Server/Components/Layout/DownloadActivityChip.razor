@@ -1,4 +1,6 @@
 @using MelodyBridge.Application.Services
+@using MelodyBridge.Infrastructure.Services
+@using MelodyBridge.Server.Services
 @using Microsoft.Extensions.DependencyInjection
 @implements IDisposable
 
@@ -17,18 +19,55 @@
         </span>
     </a>
 }
+else if (_repair is { State: AttentionRepairState.Running })
+{
+    <a class="download-chip" href="/attention" title="@_repair.Current">
+        <span class="download-chip-icon">
+            <Icon Name="wrench" Size="15" />
+        </span>
+        <span class="download-chip-copy">
+            <strong>@_repair.Current</strong>
+            <small>@_repair.Processed/@_repair.Total done</small>
+        </span>
+        <span class="download-chip-track" aria-hidden="true">
+            <span style="width:@_repair.Percent%"></span>
+        </span>
+    </a>
+}
+else if (_backfill is { Running: true })
+{
+    var backfillPercent = _backfill.Total <= 0 ? 0 : Math.Clamp(100 * _backfill.Done / _backfill.Total, 0, 100);
+    <a class="download-chip" href="/attention" title="Building archive copies">
+        <span class="download-chip-icon">
+            <Icon Name="archive" Size="15" />
+        </span>
+        <span class="download-chip-copy">
+            <strong>Building archive copies</strong>
+            <small>@_backfill.Done/@_backfill.Total done</small>
+        </span>
+        <span class="download-chip-track" aria-hidden="true">
+            <span style="width:@backfillPercent%"></span>
+        </span>
+    </a>
+}
 
 @code {
     private DownloadActivitySummary summary = DownloadActivitySummary.From(Array.Empty<DownloadRun>());
+    private AttentionRepairRun? _repair;
+    private ArchiveCopyService.BackfillProgress? _backfill;
     private Timer? _timer;
     private DownloadCoordinator? _coordinator;
+    private IAttentionRepairRunner? _repairRunner;
+    private ArchiveBackfillService? _backfillService;
 
     [Inject] private IServiceProvider Services { get; set; } = default!;
 
     protected override void OnInitialized()
     {
         _coordinator = Services.GetService<DownloadCoordinator>();
-        if (_coordinator is null) return;
+        _repairRunner = Services.GetService<IAttentionRepairRunner>();
+        _backfillService = Services.GetService<ArchiveBackfillService>();
+        if (_coordinator is null && _repairRunner is null && _backfillService is null) return;
 
         Refresh();
         _timer = new Timer(_ => InvokeAsync(() =>
@@ -40,8 +79,11 @@
 
     private void Refresh()
     {
-        if (_coordinator is null) return;
-        summary = DownloadActivitySummary.From(_coordinator.Snapshot());
+        summary = _coordinator is not null
+            ? DownloadActivitySummary.From(_coordinator.Snapshot())
+            : DownloadActivitySummary.From(Array.Empty<DownloadRun>());
+        _repair = _repairRunner?.Current;
+        _backfill = _backfillService?.IsRunning == true ? _backfillService.Progress : null;
     }
 
     public void Dispose() => _timer?.Dispose();

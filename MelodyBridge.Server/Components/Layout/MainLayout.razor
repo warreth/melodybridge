@@ -17,8 +17,8 @@
         <div class="sidebar-footer">
             <div class="sidebar-tools">
                 <button class="theme-toggle notification-bell"
-                        title="@(_unread > 0 ? $"Needs attention ({_unread})" : "Notifications")"
-                        aria-label="@(_unread > 0 ? $"Needs attention, {_unread} new" : "Notifications")"
+                        title="@(_unread > 0 ? $"Notifications ({_unread})" : "Notifications")"
+                        aria-label="@(_unread > 0 ? $"Notifications, {_unread} new" : "Notifications")"
                         aria-expanded="@(_historyOpen ? "true" : "false")"
                         @onclick="ToggleHistory">
                     <Icon Name="bell" Size="18" />
@@ -45,11 +45,11 @@
 
 @if (_historyOpen)
 {
-    <section class="notification-panel" role="dialog" aria-label="Notifications that need attention">
+    <section class="notification-panel" role="dialog" aria-label="Notifications">
         <div class="notification-head">
             <div>
-                <span class="eyebrow">Notifications</span>
-                <strong>Needs attention</strong>
+                <span class="eyebrow">Activity</span>
+                <strong>Notifications</strong>
             </div>
             <div class="flex-actions">
                 @if (_history.Count > 0)
