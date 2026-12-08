@@ -39,6 +39,8 @@ public partial class PlaylistStore
     private readonly PlaylistTransfer _transfer;
     private readonly DownloadPipeline _pipeline;
     private readonly PlaylistDeletionService _deletion;
+    private readonly PlaylistCoverStore? _covers;
+    private readonly PlaylistCoverStatusStore? _status;
 
     /// <summary>
     /// Post-download verification settings: spectral mode and class gap,
@@ -128,7 +130,9 @@ public partial class PlaylistStore
         ArchiveCopyService? archiveCopies = null,
         LibraryFileRepair? repair = null,
         DownloadsLibraryService? downloadsLibrary = null,
-        PlaylistDeletionService? deletion = null)
+        PlaylistDeletionService? deletion = null,
+        PlaylistCoverStore? covers = null,
+        PlaylistCoverStatusStore? coverStatus = null)
     {
         _dbFactory = dbFactory;
         _providers = providers.ToArray();
@@ -161,14 +165,16 @@ public partial class PlaylistStore
         _queries = new PlaylistQueries(
             dbFactory, _settings, coverArt, lyrics, logger, _changes, () => Verification());
         _snapshots = new PlaylistSnapshots(
-            dbFactory, _providers, _accountProviders, _settings, logger, _linker, _changes);
+            dbFactory, _providers, _accountProviders, _settings, logger, _linker, _changes, covers);
         _transfer = new PlaylistTransfer(dbFactory, _queries, _snapshots);
         _pipeline = new DownloadPipeline(
             dbFactory, downloadManager, _settings, _linker,
             isrcResolver, coverArt, lyrics, logger, () => Verification(), _changes, _claims,
             throttle: throttle, archiveCopies: archiveCopies, downloadsLibrary: downloadsLibrary);
         _deletion = deletion ?? new PlaylistDeletionService(
-            dbFactory, _settings, _hardLinks, _changes, logger);
+            dbFactory, _settings, _hardLinks, _changes, logger, covers);
+        _covers = covers;
+        _status = coverStatus;
     }
 
     public Task<(int downloaded, int failed)> DownloadMissingAsync(
@@ -317,6 +323,43 @@ public partial class PlaylistStore
     public Task<PlaylistDeleteResult> DeletePlannedAsync(
         string playlistId, PlaylistDeleteOptions options, CancellationToken ct = default)
         => _deletion.DeleteAsync(playlistId, options, ct);
+
+    /// <summary>Normalizes and stores a custom cover.</summary>
+    public Task<CoverActionResult> SaveCustomCoverAsync(
+        string playlistId, Stream stream, CancellationToken ct = default)
+        => _covers is null
+            ? Task.FromResult(CoverActionResult.Fail("The cover cache is not configured."))
+            : _covers.SaveCustomAsync(playlistId, stream, ct);
+
+    /// <summary>Fetches the source cover once, or retries it on request.</summary>
+    public Task<CoverActionResult> CacheSourceCoverAsync(
+        string playlistId, bool force = false, CancellationToken ct = default)
+        => _covers is null
+            ? Task.FromResult(CoverActionResult.Fail("The cover cache is not configured."))
+            : _covers.EnsureSourceCachedAsync(playlistId, force, ct);
+
+    public Task<CoverActionResult> UseSourceCoverAsync(
+        string playlistId, CancellationToken ct = default)
+        => _covers is null
+            ? Task.FromResult(CoverActionResult.Fail("The cover cache is not configured."))
+            : _covers.UseSourceAsync(playlistId, ct);
+
+    public Task RemoveCoverAsync(string playlistId, CancellationToken ct = default)
+        => _covers?.RemoveAsync(playlistId, ct) ?? Task.CompletedTask;
+
+    /// <summary>Marks every known Jellyfin target as waiting for the next
+    /// publish. Retry upload uses the same queue as a replaced cover.</summary>
+    public Task QueueCoverUploadsAsync(string playlistId, CancellationToken ct = default)
+        => _status?.QueueForConfiguredTargetsAsync(playlistId, ct) ?? Task.CompletedTask;
+
+    public Task<IReadOnlyList<PlaylistCoverTargetState>> GetCoverTargetsAsync(
+        string playlistId, CancellationToken ct = default)
+        => _covers is null
+            ? Task.FromResult<IReadOnlyList<PlaylistCoverTargetState>>(
+                Array.Empty<PlaylistCoverTargetState>())
+            : _status?.GetTargetsAsync(playlistId, ct)
+              ?? Task.FromResult<IReadOnlyList<PlaylistCoverTargetState>>(
+                  Array.Empty<PlaylistCoverTargetState>());
 
     public async Task<bool> DeleteAsync(
         string playlistId, bool deleteFiles = false, CancellationToken ct = default)

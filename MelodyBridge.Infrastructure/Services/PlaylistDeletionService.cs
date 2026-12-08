@@ -37,7 +37,8 @@ public sealed record PlaylistDeletePlan(
     string DownloadFolder,
     IReadOnlyList<PlaylistDeleteFile> Files,
     IReadOnlyList<string> ArchiveProfileNames,
-    IReadOnlyList<string> SyncJobNames)
+    IReadOnlyList<string> SyncJobNames,
+    IReadOnlyList<string> CoverFiles)
 {
     public IReadOnlyList<PlaylistDeleteFile> PrimaryFiles
         => Files.Where(file => !file.IsArchive).ToList();
@@ -89,19 +90,22 @@ public sealed class PlaylistDeletionService
     private readonly IHardLinkService _hardLinks;
     private readonly DataChangeTracker _changes;
     private readonly ILogger _logger;
+    private readonly PlaylistCoverStore? _covers;
 
     public PlaylistDeletionService(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
         SettingsStore settings,
         IHardLinkService hardLinks,
         DataChangeTracker? changes = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        PlaylistCoverStore? covers = null)
     {
         _dbFactory = dbFactory;
         _settings = settings;
         _hardLinks = hardLinks;
         _changes = changes ?? new DataChangeTracker();
         _logger = logger ?? NullLogger.Instance;
+        _covers = covers;
     }
 
     public async Task<PlaylistDeletePlan?> PlanAsync(
@@ -167,6 +171,10 @@ public sealed class PlaylistDeletionService
             .ToListAsync(ct);
         db.TrackArchiveCopies.RemoveRange(copies);
         db.PlaylistTrackSources.RemoveRange(claims);
+        var coverUploads = await db.PlaylistCoverUploads
+            .Where(upload => upload.PlaylistId == playlistId)
+            .ToListAsync(ct);
+        db.PlaylistCoverUploads.RemoveRange(coverUploads);
         db.Tracks.RemoveRange(entity.Tracks);
         db.Playlists.Remove(entity);
 
@@ -201,6 +209,25 @@ public sealed class PlaylistDeletionService
         }
 
         var pruned = PruneEmptyFolders(deletedPaths, guard);
+
+        // The local cover cache belongs to the playlist. Remote Jellyfin
+        // items and their images are intentionally untouched.
+        if (_covers is not null)
+        {
+            failed.AddRange(await _covers.DeleteFilesAsync(playlistId, ct));
+        }
+        else
+        {
+            foreach (var path in plan.CoverFiles)
+            {
+                try { if (File.Exists(path)) File.Delete(path); }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not delete playlist cover {Path}", path);
+                    failed.Add(path);
+                }
+            }
+        }
 
         _changes.Bump();
         return new PlaylistDeleteResult(
@@ -428,9 +455,15 @@ public sealed class PlaylistDeletionService
         var downloadFolder = PlaylistRules.ResolvePlaylistFolder(
             entity.TargetDirectory, musicPath, entity.Name, playlistFolders);
 
+        var coverFiles = _covers is not null
+            ? _covers.AllPaths(entity.Id).ToList()
+            : (string.IsNullOrWhiteSpace(entity.CoverImagePath)
+                ? new List<string>()
+                : new List<string> { entity.CoverImagePath });
+
         return new PlaylistDeletePlan(
             entity.Id, entity.Name, entity.Tracks.Count, downloadFolder,
-            files, profileNames, syncJobs);
+            files, profileNames, syncJobs, coverFiles);
     }
 
     private static bool IsSelected(PlaylistDeleteOptions options, Candidate candidate)

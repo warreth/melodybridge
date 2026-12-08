@@ -510,6 +510,26 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ArchiveProfileStore>();
         services.AddSingleton<ArchiveCopyService>();
         services.AddSingleton<PlaylistDeletionService>();
+        // Playlist covers: one cached file per playlist, served by the app
+        // and normalized by the managed ImageSharp path. The default cache
+        // lives under the temp folder only for hosts that did not register
+        // the real data directory; the server always registers it.
+        services.AddHttpClient("playlist-covers", client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(20);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("MelodyBridge/1.0");
+        });
+        services.AddSingleton<PlaylistCoverStatusStore>();
+        services.AddSingleton(sp => new PlaylistCoverStore(
+            sp.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>(),
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("playlist-covers"),
+            sp.GetService<PlaylistCoverStoreOptions>()
+                ?? new PlaylistCoverStoreOptions(
+                    Path.Combine(Path.GetTempPath(), "melodybridge-covers")),
+            sp.GetRequiredService<PlaylistCoverStatusStore>(),
+            sp.GetService<DataChangeTracker>(),
+            sp.GetService<ILogger<PlaylistCoverStore>>()));
+        services.AddHostedService<PlaylistCoverWarmupService>();
         services.AddSingleton<ArchiveBackfillService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.JellyfinLibraryService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.DownloadsPlaylistService>();
@@ -561,7 +581,8 @@ public static class ServiceCollectionExtensions
         {
             var http = sp.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(JellyfinSync));
             var logger = sp.GetRequiredService<ILogger<JellyfinSync>>();
-            return new JellyfinSync(http, logger, sp.GetRequiredService<IJellyfinSettings>());
+            return new JellyfinSync(http, logger, sp.GetRequiredService<IJellyfinSettings>(),
+                sp.GetService<PlaylistCoverStatusStore>());
         });
         services.AddSingleton<IMediaServerSync>(sp =>
             sp.GetRequiredService<JellyfinSync>());

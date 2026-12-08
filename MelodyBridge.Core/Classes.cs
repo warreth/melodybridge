@@ -41,6 +41,12 @@ public class Playlist
     public string? Description { get; set; }
     public string? SourceUrl { get; set; }
     public string? CoverImageUrl { get; set; }
+    /// <summary>Local normalized cover file. Jellyfin reads this path; the
+    /// source URL is never fetched during a publish.</summary>
+    public string? CoverImagePath { get; set; }
+    /// <summary>Version string for the cached cover bytes, used to tell an
+    /// upload already made from one that waits for the next publish.</summary>
+    public string? CoverVersion { get; set; }
     public int? TrackCount { get; set; }
     public TimeSpan? Duration { get; set; }
     public List<Track>? Tracks { get; set; }

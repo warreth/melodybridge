@@ -32,6 +32,10 @@ builder.Services.AddControllers();
 // MELODYBRIDGE_DB moves the file for Docker, where /app holds the
 // application and writable state lives under a mounted /app/state.
 var dbFile = Environment.GetEnvironmentVariable("MELODYBRIDGE_DB") ?? "melodybridge.db";
+var dataDirectory = Path.GetDirectoryName(Path.GetFullPath(dbFile))
+    ?? Directory.GetCurrentDirectory();
+builder.Services.AddSingleton(new PlaylistCoverStoreOptions(
+    Path.Combine(dataDirectory, "covers")));
 // Read before the database layer creates the file: a missing file is a
 // first install, an existing one is an upgrade (the what's-new dialog
 // only applies to the latter).
@@ -276,6 +280,20 @@ app.UseStaticFiles(new StaticFileOptions
 
 app.MapBlazorHub();
 app.MapControllers();
+
+// The playlist cover endpoint serves only the normalized cache file. Cards
+// and the detail header use it with a version query; source URLs never reach
+// the browser.
+app.MapGet("/api/playlists/{id}/cover", async (
+    string id, PlaylistCoverStore covers, HttpContext context,
+    CancellationToken ct) =>
+{
+    var bytes = await covers.ReadActiveAsync(id, ct);
+    if (bytes is null) return Results.NotFound();
+    context.Response.Headers.CacheControl = "private,max-age=300";
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    return Results.File(bytes, "image/jpeg");
+});
 
 // ── Log export endpoint ──────────────────────────────────
 app.MapGet("/api/logs/export", (LogExporter exporter) =>

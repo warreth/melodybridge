@@ -21,6 +21,7 @@ internal sealed class PlaylistSnapshots
     private readonly ILogger _logger;
     private readonly TrackLinker? _linker;
     private readonly DataChangeTracker _changes;
+    private readonly PlaylistCoverStore? _covers;
 
     public PlaylistSnapshots(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -29,7 +30,8 @@ internal sealed class PlaylistSnapshots
         SettingsStore settings,
         ILogger logger,
         TrackLinker? linker = null,
-        DataChangeTracker? changes = null)
+        DataChangeTracker? changes = null,
+        PlaylistCoverStore? covers = null)
     {
         _dbFactory = dbFactory;
         _providers = providers;
@@ -38,6 +40,7 @@ internal sealed class PlaylistSnapshots
         _logger = logger;
         _linker = linker;
         _changes = changes ?? new DataChangeTracker();
+        _covers = covers;
     }
 
     /// <summary>
@@ -587,6 +590,24 @@ internal sealed class PlaylistSnapshots
         _logger.LogInformation("{Action} playlist '{Name}' ({Platform}) with {Count} {TrackWord}",
             isNew ? "Added" : "Refreshed", entity.Name, platformLabel, trackCount,
             trackCount == 1 ? "track" : "tracks");
+
+        // Cache the source cover once for a new row, or for an existing row
+        // that predates the cache. A failed source never fails the snapshot.
+        if (_covers is not null && !string.IsNullOrWhiteSpace(entity.CoverImageUrl))
+        {
+            try
+            {
+                await _covers.EnsureSourceCachedAsync(entity.Id, ct: ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Cover cache for '{Playlist}' failed", entity.Name);
+            }
+        }
 
         return (entity, isNew);
     }
