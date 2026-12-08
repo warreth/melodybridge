@@ -243,6 +243,8 @@ public class PlaylistCoverStoreTests
         var htmlResult = await store.SaveCustomAsync("pl-cover", html);
         using var oversized = new MemoryStream(new byte[8_000_001]);
         var oversizedResult = await store.SaveCustomAsync("pl-cover", oversized);
+        using var tooWide = new MemoryStream(ImageBytes(10001, 300, "png"));
+        var wideResult = await store.SaveCustomAsync("pl-cover", tooWide);
 
         using var check = _factory.CreateDbContext();
         Assert.Multiple(() =>
@@ -253,6 +255,8 @@ public class PlaylistCoverStoreTests
             Assert.That(htmlResult.Error, Does.Contain("not a JPG, PNG or WebP"));
             Assert.That(oversizedResult.Ok, Is.False);
             Assert.That(oversizedResult.Error, Does.Contain("8 MB"));
+            Assert.That(wideResult.Ok, Is.False);
+            Assert.That(wideResult.Error, Does.Contain("10000"));
             Assert.That(check.Playlists.Single().CoverImagePath, Is.EqualTo(oldPath));
             Assert.That(File.Exists(oldPath), Is.True);
         });
