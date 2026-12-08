@@ -60,6 +60,15 @@ public static class CoverImageNormalizer
             }
 
             buffer.Position = 0;
+            var info = await Image.IdentifyAsync(buffer, ct);
+            if (info.Width > 10_000 || info.Height > 10_000
+                || (long)info.Width * info.Height > 40_000_000)
+            {
+                return new CoverNormalizeResult(
+                    null, "Choose an image of at most 10000 x 10000 pixels.");
+            }
+
+            buffer.Position = 0;
             using var image = await Image.LoadAsync<Rgba32>(buffer, ct);
             if (image.Width < MinimumInputSize || image.Height < MinimumInputSize)
                 return new CoverNormalizeResult(
