@@ -358,6 +358,46 @@ public class PlaylistCoverStoreTests
     }
 
     [Test]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task CoverDeleteFailure_IsReportedInFailedPaths()
+    {
+        Seed();
+        var store = Store();
+        var source = store.SourcePath("pl-cover");
+        Directory.CreateDirectory(_cacheDir);
+        File.WriteAllBytes(source, ImageBytes(600, 600, "jpg"));
+        using (var db = _factory.CreateDbContext())
+        {
+            var playlist = db.Playlists.Single();
+            playlist.CoverImagePath = source;
+            playlist.CoverUpdatedAt = DateTime.UtcNow;
+            db.SaveChanges();
+        }
+        File.SetUnixFileMode(_cacheDir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var deletion = new PlaylistDeletionService(
+                _factory, _settings, new HardLinkService(),
+                logger: NullLogger<PlaylistDeletionService>.Instance, covers: store);
+            var result = await deletion.DeleteAsync(
+                "pl-cover", new PlaylistDeleteOptions(false, false));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Removed, Is.True);
+                Assert.That(result.FailedPaths, Does.Contain(source),
+                    "a local cover that cannot be removed is reported");
+                Assert.That(File.Exists(source), Is.True);
+            });
+        }
+        finally
+        {
+            File.SetUnixFileMode(_cacheDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Test]
     public async Task Delete_RemovesCoverFilesAndUploadRows_ButNotThePlaylistRowOfAnotherServer()
     {
         Seed();
