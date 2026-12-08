@@ -22,6 +22,9 @@ public class FileSystemMonitoringBackgroundService : BackgroundService
     /// <summary>Locations with an event waiting for the current scan to end.</summary>
     private readonly ConcurrentDictionary<int, byte> _scanQueued = new();
 
+    /// <summary>Locations with an event deferred because a download run was active.</summary>
+    private readonly ConcurrentDictionary<int, byte> _deferredAfterDownloads = new();
+
     /// <summary>Locations with a scan loop running.</summary>
     private readonly ConcurrentDictionary<int, byte> _scanning = new();
 
@@ -49,13 +52,14 @@ public class FileSystemMonitoringBackgroundService : BackgroundService
             // Initial load of monitored paths
             await LoadMonitoredPathsAsync(stoppingToken);
 
-            // Check for new/removed monitored paths every 30 seconds
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+            // Check for new/removed monitored paths every 30 seconds and flush any deferred scans once downloads finish.
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 try
                 {
                     await LoadMonitoredPathsAsync(stoppingToken);
+                    FlushDeferredScans();
                 }
                 catch (Exception ex)
                 {
@@ -129,24 +133,32 @@ public class FileSystemMonitoringBackgroundService : BackgroundService
     {
         _logger.LogDebug("File system change detected: {ChangeType} - {Path}", e.ChangeType, e.Path);
 
-        // The download pipeline writes its own rows; a full folder walk in
-        // the middle of a run only re-reads every tag, triggers a library
-        // reconcile and contends with the downloads for SQLite. The next
-        // change after the run catches anything external.
         if (_claims is { ActiveCount: > 0 })
         {
+            _deferredAfterDownloads[e.ScanLocationId] = 0;
             _logger.LogDebug(
-                "Skipping the live rescan of location {Id}: a download is active", e.ScanLocationId);
+                "Deferred live rescan of location {Id} until active download completes", e.ScanLocationId);
             return;
         }
 
-        // Coalesce: one scan loop per location. An event that arrives
-        // while the folder is being walked schedules one follow-up, not a
-        // task and a full walk of its own; the monitor already debounced
-        // the raw watcher burst per folder.
-        _scanQueued[e.ScanLocationId] = 0;
-        if (!_scanning.TryAdd(e.ScanLocationId, 0)) return;
-        _ = Task.Run(() => DrainScansAsync(e.ScanLocationId));
+        QueueLocationScan(e.ScanLocationId);
+    }
+
+    private void FlushDeferredScans()
+    {
+        if (_claims is { ActiveCount: > 0 } || _deferredAfterDownloads.IsEmpty) return;
+        foreach (var id in _deferredAfterDownloads.Keys.ToList())
+        {
+            if (_deferredAfterDownloads.TryRemove(id, out _))
+                QueueLocationScan(id);
+        }
+    }
+
+    private void QueueLocationScan(int scanLocationId)
+    {
+        _scanQueued[scanLocationId] = 0;
+        if (!_scanning.TryAdd(scanLocationId, 0)) return;
+        _ = Task.Run(() => DrainScansAsync(scanLocationId));
     }
 
     private async Task DrainScansAsync(int scanLocationId)

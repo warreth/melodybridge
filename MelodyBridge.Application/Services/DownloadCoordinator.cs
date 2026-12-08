@@ -196,7 +196,8 @@ public class DownloadCoordinator : IDownloadCoordinator
     /// asks, so both always agree on what "work" means.
     /// </summary>
     private static readonly Expression<Func<TrackEntity, bool>> PendingWork =
-        t => t.DownloadStatus == null || t.DownloadStatus == "pending" || t.DownloadStatus == "failed";
+        t => t.DownloadStatus == null || t.DownloadStatus == "pending"
+            || t.DownloadStatus == "failed" || t.DownloadStatus == "upgradeable";
 
     public DownloadCoordinator(
         IServiceProvider services,
@@ -520,6 +521,12 @@ public class DownloadCoordinator : IDownloadCoordinator
             _logger.LogInformation(
                 "Download run for {Playlist} finished: {Done} of {Total} done, {Failed} failed",
                 playlistId, finished.Done, finished.Total, finished.Failed);
+
+            if (finished.Done > 0 && !ct.IsCancellationRequested
+                && runScope.ServiceProvider.GetService<AutoPublishService>() is { } autoPublish)
+            {
+                await autoPublish.PublishIfEnabledAsync(playlistId, CancellationToken.None);
+            }
         }
     }
 

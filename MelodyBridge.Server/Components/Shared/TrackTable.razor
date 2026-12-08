@@ -78,9 +78,9 @@
                     <td class="cell-artist col-artist" title="@(track.Artist ?? "Unknown artist")">@(track.Artist ?? "Unknown artist")</td>
                     <td class="text-muted num col-duration">@TrackDisplay.Duration(track.DurationMs)</td>
                     <td class="text-muted num col-size">@TrackDisplay.Size(track)</td>
-                    <td class="text-muted num col-bitrate">@(track.DownloadStatus == "downloaded" ? TrackDisplay.BitrateLabel(track.Bitrate) : "-")</td>
-                    <td class="text-muted num col-rate">@(track.DownloadStatus == "downloaded" ? TrackDisplay.RateLabel(track.SampleRateHz) : "-")</td>
-                    <td class="text-muted col-format">@(track.DownloadStatus == "downloaded" ? TrackDisplay.FormatLabel(track.MediaType) : "-")</td>
+                    <td class="text-muted num col-bitrate">@(track.DownloadStatus is "downloaded" or "upgradeable" ? TrackDisplay.BitrateLabel(track.Bitrate) : "-")</td>
+                    <td class="text-muted num col-rate">@(track.DownloadStatus is "downloaded" or "upgradeable" ? TrackDisplay.RateLabel(track.SampleRateHz) : "-")</td>
+                    <td class="text-muted col-format">@(track.DownloadStatus is "downloaded" or "upgradeable" ? TrackDisplay.FormatLabel(track.MediaType) : "-")</td>
                     <td class="cell-status col-status">
                         @{ var queueLabel = QueueLabel?.Invoke(track); }
                         @if (queueLabel is "downloading")
@@ -94,9 +94,14 @@
                         else
                         {
                             <StatusPill Variant="@(track.DownloadStatus switch
-                                { "downloaded" => "ok", "failed" => "err", "needs-review" => "warn", _ => "neutral" })"
-                                Title="@(track.DownloadStatus == "needs-review" ? track.Warning : track.DownloadStatus == "failed" ? track.DownloadError : null)">
-                                @(track.DownloadStatus == "needs-review" ? "needs review" : track.DownloadStatus ?? "pending")
+                                { "downloaded" => "ok", "failed" => "err", "needs-review" or "upgradeable" => "warn", _ => "neutral" })"
+                                Title="@(track.DownloadStatus is "needs-review" or "upgradeable" ? track.Warning : track.DownloadStatus == "failed" ? track.DownloadError : null)">
+                                @(track.DownloadStatus switch
+                                {
+                                    "needs-review" => "needs review",
+                                    "upgradeable" => "lower quality",
+                                    _ => track.DownloadStatus ?? "pending",
+                                })
                             </StatusPill>
                             @if (track.DownloadStatus == "failed" && !string.IsNullOrWhiteSpace(track.DownloadError))
                             {
@@ -206,6 +211,17 @@
                                 <button class="btn-modern small ghost" title="@RetryTitle(track)"
                                         @onclick="() => OnQualityReview.InvokeAsync((track, QualityReviewAction.Retry))" disabled="@Busy">
                                     <Icon Name="refresh" Size="14" /> <span class="btn-label">Retry</span>
+                                </button>
+                            }
+                            else if (track.DownloadStatus == "upgradeable")
+                            {
+                                <button class="btn-modern small ghost" title="@(track.Warning ?? "Download a higher-quality version matching this playlist")"
+                                        @onclick="() => OnRetry.InvokeAsync(track)" disabled="@Busy">
+                                    <Icon Name="refresh" Size="14" /> <span class="btn-label">Upgrade</span>
+                                </button>
+                                <button class="btn-modern small ghost" title="Keep this local file as it is"
+                                        @onclick="() => OnQualityReview.InvokeAsync((track, QualityReviewAction.Keep))" disabled="@Busy">
+                                    <Icon Name="check" Size="14" /> <span class="btn-label">Keep</span>
                                 </button>
                             }
                             else if (track.DownloadStatus is "failed" or null or "pending")

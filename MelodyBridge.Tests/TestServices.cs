@@ -122,6 +122,15 @@ public static class TestServices
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FileNameRenamer>.Instance));
         services.AddSingleton(new LibraryPathMover(dbFactory,
             NullLogger<LibraryPathMover>.Instance));
+        services.AddSingleton(sp => new PlaylistFileMover(
+            dbFactory,
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Files.HardLinkService>(),
+            sp.GetRequiredService<ArchiveCopyService>(),
+            changes,
+            NullLogger<PlaylistFileMover>.Instance));
+        services.AddSingleton(new LocalScanService(
+            dbFactory, settingsStore, changes,
+            NullLogger<LocalScanService>.Instance));
         services.AddSingleton(new DatabaseBackupService(dbFactory,
             new DatabaseRestore(),
             NullLogger<DatabaseBackupService>.Instance));

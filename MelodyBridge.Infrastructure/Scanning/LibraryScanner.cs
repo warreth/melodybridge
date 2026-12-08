@@ -87,7 +87,7 @@ public class LibraryScanner : ILibraryScanner
         IEnumerable<ScanLocation> paths, CancellationToken ct)
     {
         const int ScanChunkSize = 200;
-        var extensions = new[] { ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".wav", ".webm" };
+        var extensions = new[] { ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wav", ".webm" };
 
         var locations = 0;
         var tagged = 0;
@@ -178,7 +178,7 @@ public class LibraryScanner : ILibraryScanner
                 .Where(t => ids.Contains(t.MelodyId!))
                 .ToListAsync(ct))
             .GroupBy(t => t.MelodyId!)
-            .ToDictionary(g => g.Key, g => g.First());
+            .ToDictionary(g => g.Key, g => g.ToList());
 
         foreach (var (filePath, id) in chunk)
         {
@@ -217,13 +217,13 @@ public class LibraryScanner : ILibraryScanner
     /// </summary>
     private void TryStageNewRow(
         string filePath, string id, ScanRowChanges counters,
-        Dictionary<string, TrackEntity> existing)
+        Dictionary<string, List<TrackEntity>> existing)
     {
         try
         {
             var row = NewRowFromTags(filePath, id);
             _db.Tracks.Add(row);
-            existing[id] = row;
+            existing[id] = new List<TrackEntity> { row };
             counters.AddedRows++;
             counters.TouchedRows++;
         }
@@ -246,7 +246,7 @@ public class LibraryScanner : ILibraryScanner
                 .Where(t => ids.Contains(t.MelodyId!))
                 .ToListAsync(ct))
             .GroupBy(t => t.MelodyId!)
-            .ToDictionary(g => g.Key, g => g.First());
+            .ToDictionary(g => g.Key, g => g.ToList());
 
         foreach (var (filePath, id) in chunk)
         {
@@ -270,51 +270,47 @@ public class LibraryScanner : ILibraryScanner
     /// change worth saving.</summary>
     private bool StageOneFile(
         string filePath, string id, ScanRowChanges counters,
-        Dictionary<string, TrackEntity> existing)
+        Dictionary<string, List<TrackEntity>> existing)
     {
-        if (!existing.TryGetValue(id, out var row))
+        if (!existing.TryGetValue(id, out var rows) || rows.Count == 0)
         {
-            row = NewRowFromTags(filePath, id);
+            var row = NewRowFromTags(filePath, id);
             _db.Tracks.Add(row);
-            existing[id] = row;
+            existing[id] = new List<TrackEntity> { row };
             counters.AddedRows++;
             counters.TouchedRows++;
             return true;
         }
 
-        if (PlaylistStore.PathsEqual(row.CurrentPath, filePath)) return false;
-
-        var remembered = row.CurrentPath;
-        var sameBytes = remembered is not null
-            && System.IO.File.Exists(remembered)
-            && _hardLinks.SameFile(remembered, filePath);
-        if (sameBytes)
+        var anyChanged = false;
+        foreach (var row in rows)
         {
-            // The row already points at bytes it owns: the visit stamp is
-            // all that changes.
-            row.LastSeenAt = DateTime.UtcNow;
-            counters.TouchedRows++;
-            return true;
-        }
-        if (remembered is null || !System.IO.File.Exists(remembered))
-        {
-            // The remembered path is gone: this is the file the row moved
-            // to (or a fresh copy the user made), so the verdicts that
-            // described the old bytes go too.
-            row.ReviewKind = null;
-            row.ReviewText = null;
-            row.SpectrumAccepted = false;
-            row.CurrentPath = filePath;
-            row.LastSeenAt = DateTime.UtcNow;
-            counters.MovedRows++;
-            counters.TouchedRows++;
-            return true;
-        }
+            if (PlaylistStore.PathsEqual(row.CurrentPath, filePath)) continue;
 
-        // The row's own file is still there. The scan does not drift the
-        // row to whichever copy enumerated last; a hardlink twin in
-        // another folder stays the row's own.
-        return false;
+            var remembered = row.CurrentPath;
+            var sameBytes = remembered is not null
+                && System.IO.File.Exists(remembered)
+                && _hardLinks.SameFile(remembered, filePath);
+            if (sameBytes)
+            {
+                row.LastSeenAt = DateTime.UtcNow;
+                counters.TouchedRows++;
+                anyChanged = true;
+                continue;
+            }
+            if (remembered is null || !System.IO.File.Exists(remembered))
+            {
+                row.ReviewKind = null;
+                row.ReviewText = null;
+                row.SpectrumAccepted = false;
+                row.CurrentPath = filePath;
+                row.LastSeenAt = DateTime.UtcNow;
+                counters.MovedRows++;
+                counters.TouchedRows++;
+                anyChanged = true;
+            }
+        }
+        return anyChanged;
     }
 
     private static TrackEntity NewRowFromTags(string filePath, string id)
@@ -330,6 +326,7 @@ public class LibraryScanner : ILibraryScanner
                 Album = tf.Tag.Album,
                 MediaType = Path.GetExtension(filePath).TrimStart('.'),
                 CurrentPath = filePath,
+                DownloadStatus = "downloaded",
                 LastSeenAt = DateTime.UtcNow,
             };
             if (tf.Properties?.AudioBitrate > 0)
@@ -344,6 +341,7 @@ public class LibraryScanner : ILibraryScanner
             {
                 MelodyId = id,
                 CurrentPath = filePath,
+                DownloadStatus = "downloaded",
                 MediaType = Path.GetExtension(filePath).TrimStart('.'),
                 LastSeenAt = DateTime.UtcNow,
             };
@@ -375,10 +373,16 @@ public class LibraryScanner : ILibraryScanner
         var since = SinceLastReconcile();
         if (touchedRows == 0 && since is { } age && age < ReconcileTtl)
         {
-            _logger.LogDebug(
-                "Skipping the post-scan reconcile: the library state is under the {Seconds}s old one",
-                ReconcileTtl.TotalSeconds);
-            return;
+            var hasUnlinked = await _db.Tracks.AsNoTracking().AnyAsync(
+                t => t.DownloadStatus == null || t.DownloadStatus == "pending" || t.DownloadStatus == "upgradeable",
+                ct);
+            if (!hasUnlinked)
+            {
+                _logger.LogDebug(
+                    "Skipping the post-scan reconcile: the library state is under the {Seconds}s old one",
+                    ReconcileTtl.TotalSeconds);
+                return;
+            }
         }
         try
         {
@@ -409,6 +413,15 @@ public class LibraryScanner : ILibraryScanner
             .Where(profile => profile.RootPath != "")
             .Select(profile => profile.RootPath)
             .ToListAsync(ct));
-        return roots;
+
+        // Do not exclude an archive root that a playlist actively uses as its primary destination.
+        var playlistPrimaryTargets = await _db.Playlists.AsNoTracking()
+            .Where(p => !p.IsSystemDownloads && p.TargetDirectory != null && p.TargetDirectory != "")
+            .Select(p => p.TargetDirectory!)
+            .ToListAsync(ct);
+        return roots
+            .Where(r => !playlistPrimaryTargets.Any(t => PlaylistRules.PathEquals(
+                PlaylistRules.TrimTrailingSeparators(PlaylistRules.StripPlaylistToken(t)), r)))
+            .ToList();
     }
 }

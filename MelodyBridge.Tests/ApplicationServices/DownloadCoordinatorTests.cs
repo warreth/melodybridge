@@ -237,7 +237,7 @@ public class DownloadCoordinatorTests
         Assert.That(run.Done, Is.EqualTo(3));
         Assert.That(run.Failed, Is.EqualTo(0));
         Assert.That(downloader.Downloads, Is.EqualTo(3));
-        Assert.That(Directory.EnumerateFiles(_dir).Count(), Is.EqualTo(3));
+        Assert.That(Directory.EnumerateFiles(_dir, "*", SearchOption.AllDirectories).Count(), Is.EqualTo(3));
     }
 
     [Test]

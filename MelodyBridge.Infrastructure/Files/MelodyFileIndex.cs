@@ -112,6 +112,9 @@ internal sealed class MelodyFileIndex
             if (FuzzyMatcher.Confidence(artist, title, identityArtist, identityTitle)
                 != MatchConfidence.High)
                 continue;
+            if (FuzzyMatcher.AddsUnrequestedModifier(title, identityTitle)
+                || FuzzyMatcher.DropsRequestedMarker(title, identityTitle))
+                continue;
             if (!FuzzyMatcher.DurationPlausible(duration, identity.Duration)) continue;
 
             if (found is not null) return null; // more than one candidate: do not guess

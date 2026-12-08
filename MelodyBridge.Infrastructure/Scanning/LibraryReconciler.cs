@@ -54,6 +54,9 @@ public class LibraryReconciler
                 Id = p.Id,
                 Name = p.Name,
                 TargetDirectory = p.TargetDirectory,
+                UsePlaylistSubfolder = p.UsePlaylistSubfolder,
+                IsSystemDownloads = p.IsSystemDownloads,
+                PublishToMediaServer = p.PublishToMediaServer,
                 ArchiveDirectory = p.ArchiveDirectory,
                 ArchiveEnabled = p.ArchiveEnabled,
                 ArchiveProfileIds = p.ArchiveProfileIds,
@@ -159,14 +162,17 @@ public class LibraryReconciler
 
         foreach (var playlist in playlists)
         {
-            var dir = FirstNonEmpty(playlist.TargetDirectory, musicPath);
             var ownFolder = PlaylistRules.ResolvePlaylistFolder(
-                playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
-            // Only a pending row can be linked: skip the candidate query
-            // entirely when the playlist is already complete.
+                playlist, musicPath, playlistFolders);
+            var dir = PlaylistRules.ResolveScanLocation(
+                playlist, musicPath, playlistFolders);
+            if (string.IsNullOrWhiteSpace(dir))
+                dir = FirstNonEmpty(playlist.TargetDirectory, musicPath);
+            var forbiddenArchives = PlaylistRules.SecondaryArchiveRoots(ownFolder, archiveRoots);
+            // Only a pending or upgradeable row can be linked.
             var mayNeedLinking = playlist.Tracks.Any(t =>
                 t.MelodyId is not null
-                && t.DownloadStatus is null or "pending" or "failed");
+                && t.DownloadStatus is null or "pending" or "failed" or "upgradeable");
             var dedupCandidates = _linker is not null && dedupEnabled && mayNeedLinking
                 ? await _linker.FindCandidatesAsync(playlist.Tracks, ct)
                 : new Dictionary<string, DedupMatch>();
@@ -175,6 +181,8 @@ public class LibraryReconciler
             if (string.IsNullOrWhiteSpace(preferred) && _settings is not null)
                 preferred = await _settings.GetAsync("default_quality", "auto", ct);
             var quality = PlaylistRules.ParseQuality(preferred);
+            var isAutoQuality = string.IsNullOrWhiteSpace(preferred)
+                || string.Equals(preferred, "auto", StringComparison.OrdinalIgnoreCase);
 
             foreach (var track in playlist.Tracks)
             {
@@ -187,18 +195,14 @@ public class LibraryReconciler
                 if (track.DownloadStatus == "deleting") continue;
 
                 // Fast path: the remembered path still exists, unless it
-                // points into an archive folder. An archive copy is not a
-                // primary: clear it so the track links or downloads again.
+                // points into an archive folder that is NOT this playlist's primary destination.
                 if (track.CurrentPath is not null && File.Exists(track.CurrentPath))
                 {
-                    if (PlaylistRules.PathIsUnder(track.CurrentPath, archiveRoots))
+                    if (forbiddenArchives.Count > 0 && PlaylistRules.PathIsUnder(track.CurrentPath, forbiddenArchives))
                     {
                         Touch(track);
                         if (string.Equals(track.CurrentPath, track.ArchivePath, StringComparison.OrdinalIgnoreCase))
                         {
-                            // The archive copy is the file that is going
-                            // away, so its size goes with it. An archive
-                            // copy elsewhere keeps the size it has.
                             track.ArchivePath = null;
                             track.ArchiveSizeBytes = null;
                         }
@@ -210,10 +214,23 @@ public class LibraryReconciler
                         lost++;
                         continue;
                     }
+                    if (track.DownloadStatus == "upgradeable")
+                    {
+                        if (isAutoQuality || track.SpectrumAccepted || FileSatisfiesQuality(track.CurrentPath, track, quality))
+                        {
+                            Touch(track);
+                            track.DownloadStatus = "downloaded";
+                            track.DownloadError = null;
+                            if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
+                                track.Warning = null;
+                            relinked++;
+                        }
+                        continue;
+                    }
                     if (track.DownloadStatus != "downloaded")
                     {
                         Touch(track);
-                        track.DownloadStatus = "downloaded";
+                        ApplyProbedLocalStatus(track, track.CurrentPath, quality, isAutoQuality, preferred, allowSpectrumAccepted: true);
                         track.DownloadError = null;
                         relinked++;
                     }
@@ -226,13 +243,14 @@ public class LibraryReconciler
                 string? found = null;
                 if (track.MelodyId is not null && !string.IsNullOrWhiteSpace(dir))
                 {
-                    if (!directoryIndexes.TryGetValue(dir, out var index))
+                    var indexKey = $"{dir}\n{string.Join("|", forbiddenArchives)}";
+                    if (!directoryIndexes.TryGetValue(indexKey, out var index))
                     {
-                        index = IndexDirectory(dir, archiveRoots);
-                        directoryIndexes[dir] = index;
+                        index = IndexDirectory(dir, forbiddenArchives.ToList());
+                        directoryIndexes[indexKey] = index;
                     }
                     if (index.TryGetValue(track.MelodyId, out var candidates))
-                        found = PickCandidate(candidates, ownFolder, archivePaths);
+                        found = PickCandidate(candidates, ownFolder, archivePaths, quality, isAutoQuality);
                 }
                 var foundIsOwn = found is not null
                     && ownFolder.Length > 0
@@ -240,15 +258,12 @@ public class LibraryReconciler
 
                 // Another playlist already holds this track: link its
                 // bytes into this playlist's own folder (archive copy
-                // included) instead of adopting a foreign path. A quality
-                // difference is left for a real download: the user never
-                // asked for one here, and adopting the foreign file would
-                // claim a version this playlist never picked.
+                // included) instead of adopting a foreign path.
                 var foreignQualityDiffers = false;
                 if (!foundIsOwn
                     && _linker is not null
                     && track.MelodyId is not null
-                    && track.DownloadStatus is null or "pending" or "failed"
+                    && track.DownloadStatus is null or "pending" or "failed" or "upgradeable"
                     && dedupCandidates.TryGetValue(track.MelodyId, out var candidate))
                 {
                     Touch(track);
@@ -260,7 +275,7 @@ public class LibraryReconciler
                         relinked++;
                         continue;
                     }
-                    foreignQualityDiffers = outcome == TrackLinkOutcome.QualityMismatch;
+                    foreignQualityDiffers = outcome is TrackLinkOutcome.QualityMismatch or TrackLinkOutcome.UpgradeNeeded;
                 }
 
                 // Slow path: the file found by its MELODY_ID tag under the
@@ -270,21 +285,18 @@ public class LibraryReconciler
                 {
                     Touch(track);
                     track.CurrentPath = found;
-                    track.DownloadStatus = "downloaded";
                     track.DownloadError = null;
                     track.LastSeenAt = DateTime.UtcNow;
-                    // The row now points at different bytes than the ones
-                    // the old review and any Keep decision described.
                     track.ReviewKind = null;
                     track.ReviewText = null;
                     track.SpectrumAccepted = false;
+                    ApplyProbedLocalStatus(track, found, quality, isAutoQuality, preferred, allowSpectrumAccepted: false);
                     relinked++;
                     continue;
                 }
 
-                // Nothing on disk: schedule a re-download. Any open quality
-                // review described the vanished file, so it goes with it.
-                if (track.DownloadStatus == "downloaded")
+                // Nothing on disk: schedule a re-download.
+                if (track.DownloadStatus is "downloaded" or "upgradeable")
                 {
                     Touch(track);
                     track.DownloadStatus = "pending";
@@ -348,10 +360,14 @@ public class LibraryReconciler
                 : selection.Contains(PlaylistArchiveSelection.DefaultId, StringComparer.Ordinal);
             var archiveSelected = legacySelected || defaultSelected;
             var legacyArchiveDirectory = legacySelected ? playlist.ArchiveDirectory : null;
+            var hasExplicitCustomTarget = !string.IsNullOrWhiteSpace(playlist.TargetDirectory)
+                && !PlaylistRules.PathEquals(playlist.TargetDirectory, musicPath);
             layout[playlist.Id] = new PlaylistLayout(
                 Base: FirstNonEmpty(playlist.TargetDirectory, musicPath),
-                Folder: PlaylistRules.ResolvePlaylistFolder(
-                    playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders),
+                Folder: hasExplicitCustomTarget && !PlaylistRules.HasPlaylistToken(playlist.TargetDirectory)
+                    ? PlaylistRules.TrimTrailingSeparators(playlist.TargetDirectory!)
+                    : PlaylistRules.ResolvePlaylistFolder(
+                        playlist, musicPath, playlistFolders),
                 ArchiveBase: archiveSelected
                     ? FirstNonEmpty(legacyArchiveDirectory, archivePath)
                     : string.Empty,
@@ -480,16 +496,88 @@ public class LibraryReconciler
     /// counts as the track.
     /// </summary>
     private static string? PickCandidate(
-        List<string> candidates, string preferUnder, HashSet<string> archivePaths)
+        List<string> candidates, string preferUnder, HashSet<string> archivePaths,
+        DownloadQuality quality, bool isAutoQuality)
     {
-        string? fallback = null;
-        foreach (var candidate in candidates)
+        var eligible = candidates.Where(c => !archivePaths.Contains(c)).ToList();
+        if (eligible.Count == 0) return null;
+        if (isAutoQuality)
         {
-            if (archivePaths.Contains(candidate)) continue;
-            fallback ??= candidate;
-            if (preferUnder.Length > 0 && FileRelocator.IsUnder(candidate, preferUnder))
-                return candidate;
+            return eligible.FirstOrDefault(c => preferUnder.Length > 0 && FileRelocator.IsUnder(c, preferUnder))
+                ?? eligible[0];
         }
-        return fallback;
+
+        // Prefer own-folder files that satisfy quality, then any file satisfying quality, then own-folder fallback.
+        string? best = null;
+        var bestScore = -1;
+        foreach (var candidate in eligible)
+        {
+            var isOwn = preferUnder.Length > 0 && FileRelocator.IsUnder(candidate, preferUnder);
+            var matches = FileSatisfiesQuality(candidate, null, quality);
+            var score = (matches ? 2 : 0) + (isOwn ? 1 : 0);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private static bool FileSatisfiesQuality(string path, TrackEntity? track, DownloadQuality quality)
+    {
+        if (quality.Format == AudioFormat.Auto && quality.MinKbps is null && quality.MaxKbps is null)
+            return true;
+        var (format, kbps, _) = ProbeLocalFacts(path, track);
+        return DedupQuality.Matches(format, kbps, quality);
+    }
+
+    private static void ApplyProbedLocalStatus(
+        TrackEntity track, string path, DownloadQuality quality, bool isAutoQuality, string? preferredFormat,
+        bool allowSpectrumAccepted)
+    {
+        var (format, kbps, sampleRate) = ProbeLocalFacts(path, track);
+        if (!string.IsNullOrWhiteSpace(format)) track.MediaType = format;
+        if (kbps is > 0) track.Bitrate = kbps;
+        if (sampleRate is > 0) track.SampleRateHz = sampleRate;
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists) track.FileSizeBytes = info.Length;
+        }
+        catch { }
+
+        if (isAutoQuality || (allowSpectrumAccepted && track.SpectrumAccepted) || DedupQuality.Matches(format, kbps, quality))
+        {
+            track.DownloadStatus = "downloaded";
+            if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
+                track.Warning = null;
+        }
+        else
+        {
+            track.DownloadStatus = "upgradeable";
+            var actualDesc = kbps is > 0 ? $"{format} {kbps} kbps" : format ?? "unknown format";
+            track.Warning = $"Local file is {actualDesc}, below requested {QualityPresets.LabelFor(preferredFormat ?? "auto")}.";
+        }
+    }
+
+    private static (string? Format, int? BitrateKbps, int? SampleRateHz) ProbeLocalFacts(string path, TrackEntity? track)
+    {
+        var probed = Audio.AudioFactsProbe.Probe(path);
+        var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        var format = !string.IsNullOrWhiteSpace(probed.Codec) ? probed.Codec : (ext.Length > 0 ? ext : track?.MediaType);
+        var kbps = probed.BitrateKbps;
+        if (kbps is null or <= 0)
+        {
+            try
+            {
+                using var tf = TagLib.File.Create(path);
+                if (tf.Properties?.AudioBitrate > 0) kbps = tf.Properties.AudioBitrate;
+            }
+            catch { }
+        }
+        kbps ??= track?.Bitrate;
+        var rate = probed.SampleRateHz ?? track?.SampleRateHz;
+        return (format, kbps, rate);
     }
 }
