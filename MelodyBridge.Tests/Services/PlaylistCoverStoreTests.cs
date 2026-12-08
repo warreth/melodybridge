@@ -433,4 +433,164 @@ public class PlaylistCoverStoreTests
             Assert.That(File.Exists(store.CustomPath("pl-cover")), Is.False);
         });
     }
+
+    [Test]
+    public async Task CustomWithoutSourceCache_ThenUseSource_PersistsToDatabase()
+    {
+        Seed();
+        var store = Store(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(ImageBytes(600, 600, "png")),
+        });
+        using (var custom = new MemoryStream(ImageBytes(600, 600, "jpg")))
+            await store.SaveCustomAsync("pl-cover", custom);
+
+        var result = await store.UseSourceAsync("pl-cover");
+
+        using var db = _factory.CreateDbContext();
+        var playlist = db.Playlists.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Ok, Is.True);
+            Assert.That(playlist.CoverIsCustom, Is.False);
+            Assert.That(playlist.CoverImagePath, Is.EqualTo(store.SourcePath("pl-cover")));
+            Assert.That(playlist.CachedSourceCoverUrl, Is.EqualTo("https://image.test/cover.png"));
+            Assert.That(File.Exists(playlist.CoverImagePath), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task SourceUrlChange_AndMissingFileOnDisk_SelfHealOnEnsure()
+    {
+        Seed(sourceUrl: "https://image.test/v1.png");
+        var seenUrls = new List<string>();
+        var store = Store(req =>
+        {
+            seenUrls.Add(req.RequestUri!.ToString());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(ImageBytes(150, 150, "png")),
+            };
+        });
+
+        var first = await store.EnsureSourceCachedAsync("pl-cover");
+        Assert.That(first.Ok, Is.True, "remote source accepts 150x150 thumbnails");
+
+        // Delete cached file on disk -> self-heals on next ensure.
+        File.Delete(store.SourcePath("pl-cover"));
+        var healed = await store.EnsureSourceCachedAsync("pl-cover");
+        Assert.That(healed.Ok, Is.True);
+        Assert.That(File.Exists(store.SourcePath("pl-cover")), Is.True);
+
+        // Update upstream source URL -> re-fetches automatically.
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Single().CoverImageUrl = "https://image.test/v2.png";
+            await db.SaveChangesAsync();
+        }
+        var updated = await store.EnsureSourceCachedAsync("pl-cover");
+        Assert.Multiple(() =>
+        {
+            Assert.That(updated.Ok, Is.True);
+            Assert.That(seenUrls, Does.Contain("https://image.test/v2.png"));
+        });
+    }
+
+    [Test]
+    public async Task CollageFallback_GeneratesForLikedSongs_AndNeverForSpotify()
+    {
+        var ffmpeg = MelodyBridge.Infrastructure.Audio.SpectrumAnalyzer.FindBinary("ffmpeg");
+        if (ffmpeg is null)
+            Assert.Ignore("ffmpeg is required to build tagged audio fixtures");
+
+        var audioDir = Path.Combine(_root, "audio");
+        Directory.CreateDirectory(audioDir);
+        string MakeTaggedMp3(string name, Rgba32 color)
+        {
+            var mp3 = Path.Combine(audioDir, name + ".mp3");
+            var psi = new System.Diagnostics.ProcessStartInfo(ffmpeg)
+            {
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var arg in new[] { "-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "1", "-c:a", "libmp3lame", mp3 })
+                psi.ArgumentList.Add(arg);
+            using var proc = System.Diagnostics.Process.Start(psi)!;
+            proc.WaitForExit(15000);
+            Assert.That(proc.ExitCode, Is.EqualTo(0));
+
+            using var img = new Image<Rgba32>(200, 200);
+            img.Mutate(x => x.BackgroundColor(color));
+            using var ms = new MemoryStream();
+            img.Save(ms, new JpegEncoder { Quality = 90 });
+
+            using var tf = TagLib.File.Create(mp3);
+            tf.Tag.Pictures = new TagLib.IPicture[]
+            {
+                new TagLib.Picture(new TagLib.ByteVector(ms.ToArray()))
+                {
+                    Type = TagLib.PictureType.FrontCover,
+                    MimeType = "image/jpeg",
+                },
+            };
+            tf.Save();
+            return mp3;
+        }
+
+        var track1 = MakeTaggedMp3("t1", new Rgba32(200, 40, 40));
+        var track2 = MakeTaggedMp3("t2", new Rgba32(40, 200, 40));
+        var track3 = MakeTaggedMp3("t3", new Rgba32(40, 40, 200));
+        var track4 = MakeTaggedMp3("t4", new Rgba32(200, 200, 40));
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.LikedId,
+                Name = "Liked Songs",
+                SourceUrl = "liked:local",
+                SourcePlatform = Platform.Unknown,
+                IsSystemLiked = true,
+                CoverImageUrl = null,
+                Tracks =
+                {
+                    new TrackEntity { Title = "T1", Album = "A1", CurrentPath = track1, DownloadStatus = "downloaded" },
+                    new TrackEntity { Title = "T2", Album = "A2", CurrentPath = track2, DownloadStatus = "downloaded" },
+                    new TrackEntity { Title = "T3", Album = "A3", CurrentPath = track3, DownloadStatus = "downloaded" },
+                    new TrackEntity { Title = "T4", Album = "A4", CurrentPath = track4, DownloadStatus = "downloaded" },
+                },
+            });
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-spotify-nocover",
+                Name = "Spotify Mix",
+                SourceUrl = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+                SourcePlatform = Platform.Spotify,
+                CoverImageUrl = null,
+                Tracks =
+                {
+                    new TrackEntity { Title = "T1", Album = "A1", CurrentPath = track1, DownloadStatus = "downloaded" },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var store = Store();
+        var likedResult = await store.EnsureSourceCachedAsync(SystemPlaylists.LikedId);
+        var spotifyResult = await store.EnsureSourceCachedAsync("pl-spotify-nocover");
+
+        await using var check = _factory.CreateDbContext();
+        var liked = check.Playlists.Single(p => p.Id == SystemPlaylists.LikedId);
+        var spotify = check.Playlists.Single(p => p.Id == "pl-spotify-nocover");
+        Assert.Multiple(() =>
+        {
+            Assert.That(likedResult.Ok, Is.True);
+            Assert.That(liked.CoverImagePath, Is.Not.Null);
+            Assert.That(File.Exists(liked.CoverImagePath), Is.True);
+
+            Assert.That(spotifyResult.Ok, Is.False);
+            Assert.That(spotify.CoverImagePath, Is.Null, "Spotify playlists must never auto-generate a 2x2 collage");
+        });
+    }
 }

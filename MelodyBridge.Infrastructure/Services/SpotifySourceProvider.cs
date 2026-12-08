@@ -323,7 +323,7 @@ public partial class SpotifySourceProvider : ISourceProvider
             try
             {
                 using var metaRequest = new HttpRequestMessage(HttpMethod.Get,
-                    $"https://api.spotify.com/v1/playlists/{playlistId}?fields=name,owner(display_name),images(url)");
+                    $"https://api.spotify.com/v1/playlists/{playlistId}?fields=name,owner(display_name),images(url,width,height)");
                 metaRequest.Headers.Add("Authorization", $"Bearer {token}");
                 using var metaResponse = await _httpClient.SendAsync(metaRequest);
                 if (metaResponse.IsSuccessStatusCode)
@@ -336,10 +336,8 @@ public partial class SpotifySourceProvider : ISourceProvider
                     if (root.TryGetProperty("owner", out var o) &&
                         o.TryGetProperty("display_name", out var dn) && dn.ValueKind == JsonValueKind.String)
                         owner = dn.GetString();
-                    if (root.TryGetProperty("images", out var imgs) && imgs.ValueKind == JsonValueKind.Array &&
-                        imgs.GetArrayLength() > 0 &&
-                        imgs[0].TryGetProperty("url", out var iu) && iu.ValueKind == JsonValueKind.String)
-                        cover = iu.GetString();
+                    if (root.TryGetProperty("images", out var imgs) && imgs.ValueKind == JsonValueKind.Array)
+                        cover = PickLargestImageUrl(imgs);
                 }
             }
             catch (Exception ex)
@@ -400,6 +398,8 @@ public partial class SpotifySourceProvider : ISourceProvider
                     ?? "Spotify Playlist";
 
         var owner = FirstGroup(html, @"<span[^>]*class=""[^""]*subtitle[^""]*""[^>]*>(.*?)</span>");
+        var coverUrl = FirstGroup(html, @"<meta[^>]+(?:property=[""']og:image[""'][^>]+content=[""']([^""']+)[""']|content=[""']([^""']+)[""'][^>]+property=[""']og:image[""'])")
+            ?? FirstGroup(html, @"<meta[^>]+property=[""']og:image[""'][^>]+content=[""']([^""']+)[""']");
         var tracks = new List<Track>();
 
         foreach (Match row in VisibleTrackRowRegex().Matches(html))
@@ -428,6 +428,7 @@ public partial class SpotifySourceProvider : ISourceProvider
             Id = playlistId,
             Name = CleanHtml(title),
             Owner = CleanHtml(owner),
+            CoverImageUrl = string.IsNullOrWhiteSpace(coverUrl) ? null : WebUtility.HtmlDecode(coverUrl.Trim()),
             SourceUrl = sourceUrl,
             TrackCount = tracks.Count,
             Duration = SumDurations(tracks),
@@ -602,14 +603,54 @@ public partial class SpotifySourceProvider : ISourceProvider
             return null;
         }
 
+        return PickLargestImageUrl(sources);
+    }
+
+    private static string? PickLargestImageUrl(JsonElement sources)
+    {
+        string? bestUrl = null;
+        long bestPixels = -1;
+        string? lastUrl = null;
+        var anySized = false;
+
         foreach (var source in sources.EnumerateArray())
         {
             var url = GetString(source, "url");
-            if (!string.IsNullOrWhiteSpace(url))
-                return url;
+            if (string.IsNullOrWhiteSpace(url)) continue;
+            lastUrl = url;
+
+            var width = ReadImageDimension(source, "maxWidth") ?? ReadImageDimension(source, "width") ?? 0;
+            var height = ReadImageDimension(source, "maxHeight") ?? ReadImageDimension(source, "height") ?? 0;
+            if (width > 0 || height > 0)
+            {
+                anySized = true;
+                var pixels = (width > 0 ? width : height) * (height > 0 ? height : width);
+                if (bestUrl is null || pixels > bestPixels)
+                {
+                    bestUrl = url;
+                    bestPixels = pixels;
+                }
+            }
+            else
+            {
+                bestUrl ??= url;
+            }
         }
 
-        return null;
+        return anySized ? bestUrl : (lastUrl ?? bestUrl);
+    }
+
+    private static long? ReadImageDimension(JsonElement source, string name)
+    {
+        if (source.ValueKind != JsonValueKind.Object
+            || !source.TryGetProperty(name, out var prop)
+            || prop.ValueKind != JsonValueKind.Number
+            || !prop.TryGetInt64(out var val)
+            || val <= 0)
+        {
+            return null;
+        }
+        return val;
     }
 
     private static string? ExtractTrackId(string? uri)

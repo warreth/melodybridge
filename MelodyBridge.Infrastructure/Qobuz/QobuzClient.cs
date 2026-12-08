@@ -504,9 +504,10 @@ public class QobuzClient
                 title ??= GetString(root, "name");
                 description ??= GetString(root, "description");
                 duration ??= GetDouble(root, "duration");
-                cover ??= GetString(root, "images300")
-                         ?? GetString(root, "image")
-                         ?? GetString(root, "images150");
+                cover ??= GetImageUrl(root, "images300")
+                         ?? GetImageUrl(root, "images")
+                         ?? GetImageUrl(root, "image")
+                         ?? GetImageUrl(root, "images150");
                 if (owner is null && root.TryGetProperty("owner", out var ownerElement))
                     owner = GetString(ownerElement, "display_name")
                             ?? GetString(ownerElement, "name");
@@ -680,6 +681,26 @@ public class QobuzClient
         await using var decompressed = new GZipStream(stream, CompressionMode.Decompress);
         using var reader = new StreamReader(decompressed, Encoding.UTF8);
         return await reader.ReadToEndAsync(ct);
+    }
+
+    private static string? GetImageUrl(JsonElement element, string property)
+    {
+        if (element.ValueKind != JsonValueKind.Object
+            || !element.TryGetProperty(property, out var value))
+        {
+            return null;
+        }
+        if (value.ValueKind == JsonValueKind.String)
+            return value.GetString();
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                    return item.GetString();
+            }
+        }
+        return null;
     }
 
     private static string? GetString(JsonElement element, string property)

@@ -176,27 +176,8 @@ public class YouTubeSourceProvider : ISourceProvider
     /// </summary>
     internal static string? PickThumbnail(JsonElement root)
     {
-        if (root.ValueKind == JsonValueKind.Object
-            && root.TryGetProperty("thumbnails", out var thumbs)
-            && thumbs.ValueKind == JsonValueKind.Array)
-        {
-            string? best = null;
-            var bestHeight = -1;
-            foreach (var t in thumbs.EnumerateArray())
-            {
-                var url = GetString(t, "url");
-                if (string.IsNullOrWhiteSpace(url)) continue;
-                var height = t.TryGetProperty("height", out var h) && h.ValueKind == JsonValueKind.Number
-                    ? h.GetInt32()
-                    : 0;
-                if (height > bestHeight)
-                {
-                    bestHeight = height;
-                    best = url;
-                }
-            }
-            if (best is not null) return best;
-        }
+        var fromArray = PickFromThumbnailsArray(root);
+        if (!string.IsNullOrWhiteSpace(fromArray)) return fromArray;
 
         var single = GetString(root, "thumbnail");
         if (!string.IsNullOrWhiteSpace(single)) return single;
@@ -205,12 +186,68 @@ public class YouTubeSourceProvider : ISourceProvider
         {
             foreach (var entry in entries.EnumerateArray())
             {
+                var entryFromArray = PickFromThumbnailsArray(entry);
+                if (!string.IsNullOrWhiteSpace(entryFromArray)) return entryFromArray;
                 var entryThumb = GetString(entry, "thumbnail");
                 if (!string.IsNullOrWhiteSpace(entryThumb)) return entryThumb;
             }
         }
 
         return null;
+    }
+
+    private static string? PickFromThumbnailsArray(JsonElement node)
+    {
+        if (node.ValueKind != JsonValueKind.Object
+            || !node.TryGetProperty("thumbnails", out var thumbs)
+            || thumbs.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        string? best = null;
+        long bestScore = -1;
+        var index = 0;
+        foreach (var t in thumbs.EnumerateArray())
+        {
+            var url = GetString(t, "url");
+            if (string.IsNullOrWhiteSpace(url)) continue;
+
+            var width = ReadInt(t, "width");
+            var height = ReadInt(t, "height");
+            long score;
+            if (height > 0 && width > 0)
+                score = (long)width * height + 10_000;
+            else if (height > 0)
+                score = (long)height * height + 10_000;
+            else if (width > 0)
+                score = (long)width * width + 10_000;
+            else
+                score = ScoreByUrlHint(url, index);
+
+            if (score >= bestScore)
+            {
+                bestScore = score;
+                best = url;
+            }
+            index++;
+        }
+        return best;
+
+        static int ReadInt(JsonElement el, string prop)
+            => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number
+                ? v.GetInt32()
+                : 0;
+
+        static long ScoreByUrlHint(string url, int idx)
+        {
+            if (url.Contains("maxresdefault", StringComparison.OrdinalIgnoreCase)) return 2_000 + idx;
+            if (url.Contains("sddefault", StringComparison.OrdinalIgnoreCase)) return 1_500 + idx;
+            if (url.Contains("hqdefault", StringComparison.OrdinalIgnoreCase)) return 1_200 + idx;
+            if (url.Contains("t500x500", StringComparison.OrdinalIgnoreCase)) return 1_400 + idx;
+            if (url.Contains("mqdefault", StringComparison.OrdinalIgnoreCase)) return 800 + idx;
+            return 100 + idx;
+        }
     }
 
     /// <summary>Extracts the list= parameter as the stable playlist ID.</summary>

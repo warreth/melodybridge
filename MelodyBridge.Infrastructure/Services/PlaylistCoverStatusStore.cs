@@ -59,8 +59,10 @@ public sealed class PlaylistCoverStatusStore
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var profile in profiles)
         {
-            var row = rows.FirstOrDefault(candidate => string.Equals(
-                candidate.TargetId, profile.Id, StringComparison.Ordinal));
+            var row = rows
+                .Where(candidate => string.Equals(candidate.TargetId, profile.Id, StringComparison.Ordinal))
+                .OrderByDescending(candidate => candidate.UpdatedAt)
+                .FirstOrDefault();
             targets.Add(new PlaylistCoverTargetState(
                 profile.Id,
                 string.IsNullOrWhiteSpace(profile.Name) ? "Jellyfin" : profile.Name,
@@ -70,9 +72,11 @@ public sealed class PlaylistCoverStatusStore
                 row?.CoverVersion));
             seen.Add(profile.Id);
         }
-        foreach (var row in rows.OrderBy(row => row.TargetName))
+        foreach (var group in rows.GroupBy(row => row.TargetId, StringComparer.Ordinal)
+                     .OrderBy(g => g.First().TargetName))
         {
-            if (!seen.Add(row.TargetId)) continue;
+            if (!seen.Add(group.Key)) continue;
+            var row = group.OrderByDescending(r => r.UpdatedAt).First();
             targets.Add(new PlaylistCoverTargetState(
                 row.TargetId,
                 string.IsNullOrWhiteSpace(row.TargetName) ? "Jellyfin" : row.TargetName,
@@ -127,39 +131,41 @@ public sealed class PlaylistCoverStatusStore
 
     public async Task MarkUploadedAsync(
         string playlistId, string targetId, string targetName, string? version,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? remotePlaylistKey = null)
         => await UpsertAsync(playlistId, targetId, targetName,
-            PlaylistCoverUploadStatuses.Uploaded, null, version, ct);
+            PlaylistCoverUploadStatuses.Uploaded, null, version, remotePlaylistKey, ct);
 
     public async Task MarkRefusedAsync(
         string playlistId, string targetId, string targetName, string? version,
-        int httpStatus, CancellationToken ct = default)
+        int httpStatus, CancellationToken ct = default, string? remotePlaylistKey = null)
         => await UpsertAsync(playlistId, targetId, targetName,
-            PlaylistCoverUploadStatuses.Refused, httpStatus, version, ct);
+            PlaylistCoverUploadStatuses.Refused, httpStatus, version, remotePlaylistKey, ct);
 
     public async Task MarkNotPublishedAsync(
         string playlistId, string targetId, string targetName,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? remotePlaylistKey = null)
         => await UpsertAsync(playlistId, targetId, targetName,
-            PlaylistCoverUploadStatuses.NotPublished, null, null, ct);
+            PlaylistCoverUploadStatuses.NotPublished, null, null, remotePlaylistKey, ct);
 
     public async Task MarkFailedAsync(
         string playlistId, string targetId, string targetName, string? version,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? remotePlaylistKey = null)
         => await UpsertAsync(playlistId, targetId, targetName,
-            PlaylistCoverUploadStatuses.Failed, null, version, ct);
+            PlaylistCoverUploadStatuses.Failed, null, version, remotePlaylistKey, ct);
 
     /// <summary>True when the stored result already covers these exact
     /// bytes. A queued or refused row always retries.</summary>
     public async Task<bool> IsCurrentUploadAsync(
         string playlistId, string targetId, string? version,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? remotePlaylistKey = null)
     {
         if (string.IsNullOrWhiteSpace(version)) return false;
+        var key = NormalizeKey(remotePlaylistKey);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var row = await db.PlaylistCoverUploads.AsNoTracking()
             .FirstOrDefaultAsync(upload => upload.PlaylistId == playlistId
-                && upload.TargetId == targetId, ct);
+                && upload.TargetId == targetId
+                && upload.RemotePlaylistKey == key, ct);
         return row is not null
                && string.Equals(row.Status, PlaylistCoverUploadStatuses.Uploaded,
                    StringComparison.Ordinal)
@@ -168,17 +174,30 @@ public sealed class PlaylistCoverStatusStore
 
     private async Task UpsertAsync(
         string playlistId, string targetId, string targetName, string status,
-        int? httpStatus, string? version, CancellationToken ct)
+        int? httpStatus, string? version, string? remotePlaylistKey, CancellationToken ct)
     {
+        var key = NormalizeKey(remotePlaylistKey);
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var row = await db.PlaylistCoverUploads.FirstOrDefaultAsync(upload =>
-            upload.PlaylistId == playlistId && upload.TargetId == targetId, ct);
+            upload.PlaylistId == playlistId
+            && upload.TargetId == targetId
+            && upload.RemotePlaylistKey == key, ct);
+        if (row is null && key.Length > 0)
+        {
+            row = await db.PlaylistCoverUploads.FirstOrDefaultAsync(upload =>
+                upload.PlaylistId == playlistId
+                && upload.TargetId == targetId
+                && upload.RemotePlaylistKey == "", ct);
+            if (row is not null)
+                row.RemotePlaylistKey = key;
+        }
         if (row is null)
         {
             row = new PlaylistCoverUploadEntity
             {
                 PlaylistId = playlistId,
                 TargetId = targetId,
+                RemotePlaylistKey = key,
             };
             db.PlaylistCoverUploads.Add(row);
         }
@@ -189,4 +208,7 @@ public sealed class PlaylistCoverStatusStore
         row.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
     }
+
+    private static string NormalizeKey(string? remotePlaylistKey)
+        => string.IsNullOrWhiteSpace(remotePlaylistKey) ? string.Empty : remotePlaylistKey.Trim();
 }

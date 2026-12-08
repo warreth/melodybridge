@@ -4,15 +4,88 @@
 
 <section class="page-title detail-header">
     <div class="playlist-header">
-        <div class="playlist-cover small">
-            @if (!string.IsNullOrEmpty(CoverUrl))
+        <div class="cover-menu-anchor">
+            @if (HasCoverActions)
             {
-                <img src="@CoverUrl" alt="@Name" />
+                <button type="button"
+                        class="playlist-cover small cover-trigger"
+                        @onclick="ToggleCoverMenu"
+                        aria-expanded="@(coverMenuOpen ? "true" : "false")"
+                        aria-haspopup="menu"
+                        title="Manage playlist cover"
+                        disabled="@(Busy || CoverBusy)">
+                    @if (!string.IsNullOrEmpty(CoverUrl))
+                    {
+                        <img src="@CoverUrl" alt="@Name" />
+                    }
+                    else
+                    {
+                        <span class="playlist-cover-placeholder cover-initials"
+                              role="img" aria-label="@Name">@Initials</span>
+                    }
+                    <span class="cover-edit-pill" aria-hidden="true">
+                        <Icon Name="edit" Size="12" />
+                    </span>
+                </button>
             }
             else
             {
-                <span class="playlist-cover-placeholder cover-initials"
-                      role="img" aria-label="@Name">@Initials</span>
+                <div class="playlist-cover small">
+                    @if (!string.IsNullOrEmpty(CoverUrl))
+                    {
+                        <img src="@CoverUrl" alt="@Name" />
+                    }
+                    else
+                    {
+                        <span class="playlist-cover-placeholder cover-initials"
+                              role="img" aria-label="@Name">@Initials</span>
+                    }
+                </div>
+            }
+
+            @if (OnUploadCover.HasDelegate)
+            {
+                <InputFile id="@_coverInputId"
+                           class="visually-hidden"
+                           accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                           OnChange="HandleUploadAsync"
+                           disabled="@(Busy || CoverBusy)" />
+            }
+
+            @if (HasCoverActions && coverMenuOpen)
+            {
+                <div class="cover-popover" role="menu" aria-label="Playlist cover actions">
+                    @if (OnUploadCover.HasDelegate)
+                    {
+                        <label for="@_coverInputId" class="cover-menu-item" role="menuitem">
+                            @(HasCover ? "Upload custom cover" : "Upload cover")
+                        </label>
+                    }
+                    @if (OnRefreshCover.HasDelegate && (HasSourceCover || CanGenerateCollage))
+                    {
+                        <button type="button"
+                                class="cover-menu-item"
+                                role="menuitem"
+                                disabled="@(Busy || CoverBusy)"
+                                @onclick="HandleRefreshAsync">
+                            @(IsCustomCover || !HasCover ? "Use source cover" : "Refresh from source")
+                        </button>
+                    }
+                    @if (OnRemoveCover.HasDelegate && HasCover)
+                    {
+                        <button type="button"
+                                class="cover-menu-item danger"
+                                role="menuitem"
+                                disabled="@(Busy || CoverBusy)"
+                                @onclick="HandleRemoveAsync">
+                            Remove cover
+                        </button>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(CoverError))
+                    {
+                        <p class="cover-menu-error" role="alert">@CoverError</p>
+                    }
+                </div>
             }
         </div>
         <div>
@@ -25,6 +98,10 @@
         @if (ShowRefresh)
         {
             <button class="btn-modern ghost" @onclick="OnRefresh" disabled="@Busy">@(Busy ? "Fetching…" : "Refresh")</button>
+        }
+        @if (ShowScanLocal && OnScanLocal.HasDelegate)
+        {
+            <button class="btn-modern ghost" @onclick="OnScanLocal" disabled="@Busy">Scan local files</button>
         }
         @if (FailedCount > 0)
         {
@@ -62,6 +139,9 @@
 </section>
 
 @code {
+    private readonly string _coverInputId = $"cover-upload-{Guid.NewGuid():N}";
+    private bool coverMenuOpen;
+
     /// <summary>Text above the title, e.g. "Spotify playlist" or "Imported".</summary>
     [Parameter, EditorRequired] public string Eyebrow { get; set; } = "";
     /// <summary>Playlist name.</summary>
@@ -72,6 +152,17 @@
     [Parameter] public string? CoverUrl { get; set; }
     /// <summary>Placeholder text when no cached cover exists.</summary>
     [Parameter] public string Initials { get; set; } = "MB";
+
+    /// <summary>Cover menu state and actions.</summary>
+    [Parameter] public bool HasCover { get; set; }
+    [Parameter] public bool IsCustomCover { get; set; }
+    [Parameter] public bool HasSourceCover { get; set; }
+    [Parameter] public bool CanGenerateCollage { get; set; }
+    [Parameter] public bool CoverBusy { get; set; }
+    [Parameter] public string? CoverError { get; set; }
+    [Parameter] public EventCallback OnRefreshCover { get; set; }
+    [Parameter] public EventCallback<InputFileChangeEventArgs> OnUploadCover { get; set; }
+    [Parameter] public EventCallback OnRemoveCover { get; set; }
 
     /// <summary>Refresh only exists for playlists with a live source.</summary>
     [Parameter] public bool ShowRefresh { get; set; }
@@ -89,12 +180,39 @@
     [Parameter] public EventCallback OnRetryFailed { get; set; }
     [Parameter] public EventCallback OnRetryElsewhere { get; set; }
     [Parameter] public EventCallback OnRefresh { get; set; }
+    [Parameter] public EventCallback OnScanLocal { get; set; }
+    [Parameter] public bool ShowScanLocal { get; set; } = true;
     [Parameter] public EventCallback OnStart { get; set; }
     [Parameter] public EventCallback OnPause { get; set; }
     [Parameter] public EventCallback OnResume { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
     [Parameter] public EventCallback OnExport { get; set; }
     [Parameter] public EventCallback OnDelete { get; set; }
-    /// <summary>False for the built-in Downloads playlist, which cannot be removed.</summary>
+    /// <summary>False for built-in system playlists, which cannot be removed.</summary>
     [Parameter] public bool ShowDelete { get; set; } = true;
+
+    private bool HasCoverActions
+        => OnUploadCover.HasDelegate || OnRefreshCover.HasDelegate || OnRemoveCover.HasDelegate;
+
+    private void ToggleCoverMenu() => coverMenuOpen = !coverMenuOpen;
+
+    private async Task HandleUploadAsync(InputFileChangeEventArgs args)
+    {
+        await OnUploadCover.InvokeAsync(args);
+        if (string.IsNullOrWhiteSpace(CoverError))
+            coverMenuOpen = false;
+    }
+
+    private async Task HandleRefreshAsync()
+    {
+        await OnRefreshCover.InvokeAsync();
+        if (string.IsNullOrWhiteSpace(CoverError))
+            coverMenuOpen = false;
+    }
+
+    private async Task HandleRemoveAsync()
+    {
+        await OnRemoveCover.InvokeAsync();
+        coverMenuOpen = false;
+    }
 }

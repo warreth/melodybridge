@@ -1,8 +1,13 @@
+using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Files;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.PixelFormats;
+using SixLabors.ImageSharp.Processing;
 
 namespace MelodyBridge.Infrastructure.Services;
 
@@ -84,53 +89,104 @@ public sealed class PlaylistCoverStore
         }
     }
 
-    /// <summary>Fetches the source once when the playlist has no cache and
-    /// no explicit removal marker. Failures leave the playlist usable.</summary>
+    /// <summary>Fetches or generates the source cover when missing, stale on
+    /// disk, or changed at the source URL. Failures leave the playlist usable.</summary>
     public async Task<CoverActionResult> EnsureSourceCachedAsync(
         string playlistId, bool force = false, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var playlist = await db.Playlists.FirstOrDefaultAsync(row => row.Id == playlistId, ct);
         if (playlist is null) return CoverActionResult.Fail("The playlist could not be read.");
-        if (playlist.CoverIsCustom && !force) return CoverActionResult.Success();
-        if (!force && playlist.CoverImagePath is null && playlist.CoverUpdatedAt is not null)
+
+        var missingFromDisk = !string.IsNullOrWhiteSpace(playlist.CoverImagePath)
+            && !File.Exists(playlist.CoverImagePath);
+        if (missingFromDisk)
+        {
+            playlist.CoverImagePath = null;
+            if (playlist.CoverIsCustom)
+                playlist.CoverIsCustom = false;
+        }
+
+        if (playlist.CoverIsCustom && !force)
             return CoverActionResult.Success();
-        if (!force && File.Exists(SourcePath(playlistId)))
+
+        var sourcePath = SourcePath(playlistId);
+        var hasSourceUrl = !string.IsNullOrWhiteSpace(playlist.CoverImageUrl);
+        var sourceUrlChanged = hasSourceUrl
+            && !string.Equals(playlist.CachedSourceCoverUrl, playlist.CoverImageUrl, StringComparison.Ordinal);
+
+        // Respect an explicit local removal unless missing from disk, forced,
+        // or the upstream cover URL changed to a new image.
+        if (!force && !missingFromDisk && playlist.CoverImagePath is null
+            && playlist.CoverUpdatedAt is not null && !sourceUrlChanged)
+            return CoverActionResult.Success();
+
+        if (!force && File.Exists(sourcePath) && !sourceUrlChanged
+            && (hasSourceUrl || !ShouldNeverGenerateCollage(playlist)))
         {
             if (playlist.CoverImagePath is null)
             {
-                playlist.CoverImagePath = SourcePath(playlistId);
+                playlist.CoverImagePath = sourcePath;
                 playlist.CoverIsCustom = false;
+                if (hasSourceUrl)
+                    playlist.CachedSourceCoverUrl ??= playlist.CoverImageUrl;
                 playlist.CoverUpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
                 await QueueAsync(playlistId, ct);
                 _changes.Bump();
             }
+            else if (hasSourceUrl && string.IsNullOrWhiteSpace(playlist.CachedSourceCoverUrl))
+            {
+                playlist.CachedSourceCoverUrl = playlist.CoverImageUrl;
+                await db.SaveChangesAsync(ct);
+            }
             return CoverActionResult.Success();
         }
-        if (string.IsNullOrWhiteSpace(playlist.CoverImageUrl))
+
+        if (hasSourceUrl)
+        {
+            var fetched = await FetchAndNormalizeAsync(playlist.CoverImageUrl!, ct);
+            if (!fetched.Ok)
+                return CoverActionResult.Fail(
+                    fetched.Error ?? "Source cover unavailable. The source image could not be loaded.");
+            if (!await WriteAtomicAsync(sourcePath, fetched.Bytes!, ct))
+                return CoverActionResult.Fail("The cover could not be cached. Check the data folder.");
+
+            playlist.CachedSourceCoverUrl = playlist.CoverImageUrl;
+            if (!playlist.CoverIsCustom || force)
+            {
+                playlist.CoverImagePath = sourcePath;
+                playlist.CoverIsCustom = false;
+                playlist.CoverUpdatedAt = DateTime.UtcNow;
+            }
+            await db.SaveChangesAsync(ct);
+            if (!playlist.CoverIsCustom || force)
+            {
+                await QueueAsync(playlistId, ct);
+                _changes.Bump();
+            }
+            return CoverActionResult.Success();
+        }
+
+        // Only synthesize a 2x2 track-art collage when the source genuinely
+        // has no cover URL, and NEVER for Spotify playlists.
+        if (ShouldNeverGenerateCollage(playlist))
             return CoverActionResult.Fail("This playlist has no source cover.");
 
-        var fetched = await FetchAndNormalizeAsync(playlist.CoverImageUrl, ct);
-        if (!fetched.Ok)
-            return CoverActionResult.Fail(
-                fetched.Error ?? "Source cover unavailable. The source image could not be loaded.");
-        var sourcePath = SourcePath(playlistId);
-        if (!await WriteAtomicAsync(sourcePath, fetched.Bytes!, ct))
+        var collageBytes = await TryGenerateCollageAsync(playlist.Id, db, ct);
+        if (collageBytes is not { Length: > 0 })
+            return CoverActionResult.Fail("This playlist has no source cover.");
+
+        if (!await WriteAtomicAsync(sourcePath, collageBytes, ct))
             return CoverActionResult.Fail("The cover could not be cached. Check the data folder.");
 
-        if (!playlist.CoverIsCustom)
-        {
-            playlist.CoverImagePath = sourcePath;
-            playlist.CoverIsCustom = false;
-            playlist.CoverUpdatedAt = DateTime.UtcNow;
-        }
+        playlist.CachedSourceCoverUrl = null;
+        playlist.CoverImagePath = sourcePath;
+        playlist.CoverIsCustom = false;
+        playlist.CoverUpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
-        if (!playlist.CoverIsCustom)
-        {
-            await QueueAsync(playlistId, ct);
-            _changes.Bump();
-        }
+        await QueueAsync(playlistId, ct);
+        _changes.Bump();
         return CoverActionResult.Success();
     }
 
@@ -163,19 +219,22 @@ public sealed class PlaylistCoverStore
     public async Task<CoverActionResult> UseSourceAsync(
         string playlistId, CancellationToken ct = default)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var playlist = await db.Playlists.FirstOrDefaultAsync(row => row.Id == playlistId, ct);
-        if (playlist is null) return CoverActionResult.Fail("The playlist could not be read.");
-        if (!File.Exists(SourcePath(playlistId)))
+        var sourcePath = SourcePath(playlistId);
+        if (!File.Exists(sourcePath))
         {
             var cached = await EnsureSourceCachedAsync(playlistId, force: true, ct);
             if (!cached.Ok) return cached;
-            await using var reread = await _dbFactory.CreateDbContextAsync(ct);
-            playlist = await reread.Playlists.FirstOrDefaultAsync(row => row.Id == playlistId, ct);
-            if (playlist is null) return CoverActionResult.Fail("The playlist could not be read.");
         }
-        playlist.CoverImagePath = SourcePath(playlistId);
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var playlist = await db.Playlists.FirstOrDefaultAsync(row => row.Id == playlistId, ct);
+        if (playlist is null) return CoverActionResult.Fail("The playlist could not be read.");
+        if (!File.Exists(sourcePath))
+            return CoverActionResult.Fail("This playlist has no source cover.");
+
+        playlist.CoverImagePath = sourcePath;
         playlist.CoverIsCustom = false;
+        playlist.CachedSourceCoverUrl = playlist.CoverImageUrl;
         playlist.CoverUpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         await QueueAsync(playlistId, ct);
@@ -183,8 +242,8 @@ public sealed class PlaylistCoverStore
         return CoverActionResult.Success();
     }
 
-    /// <summary>Removes the local cache and leaves the remote Jellyfin image
-    /// alone. The next publish runs without a cover and does not delete it.</summary>
+    /// <summary>Removes the local cache and queues the target sync to remove
+    /// any published Jellyfin cover.</summary>
     public async Task RemoveAsync(string playlistId, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -192,6 +251,7 @@ public sealed class PlaylistCoverStore
         if (playlist is null) return;
         playlist.CoverImagePath = null;
         playlist.CoverIsCustom = false;
+        playlist.CachedSourceCoverUrl = null;
         playlist.CoverUpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         foreach (var path in AllPaths(playlistId))
@@ -226,25 +286,155 @@ public sealed class PlaylistCoverStore
     /// fetched one at a time; a dead source is logged and skipped.</summary>
     public async Task WarmMissingAsync(CancellationToken ct = default)
     {
-        List<string> ids;
+        List<PlaylistEntity> candidates;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
-            ids = await db.Playlists.AsNoTracking()
-                .Where(playlist => playlist.CoverImageUrl != null
-                    && playlist.CoverImageUrl != ""
-                    && playlist.CoverImagePath == null
-                    && playlist.CoverUpdatedAt == null)
+            candidates = await db.Playlists.AsNoTracking()
+                .Where(playlist => !playlist.IsSystemDownloads)
                 .OrderBy(playlist => playlist.Id)
-                .Select(playlist => playlist.Id)
-                .Take(100)
                 .ToListAsync(ct);
         }
+        var ids = candidates
+            .Where(playlist =>
+                (!playlist.CoverIsCustom
+                    && ((playlist.CoverImagePath == null && playlist.CoverUpdatedAt == null)
+                        || (playlist.CoverImagePath != null && !File.Exists(playlist.CoverImagePath))
+                        || (!string.IsNullOrWhiteSpace(playlist.CoverImageUrl)
+                            && !string.Equals(playlist.CachedSourceCoverUrl, playlist.CoverImageUrl, StringComparison.Ordinal))))
+                && (!string.IsNullOrWhiteSpace(playlist.CoverImageUrl) || !ShouldNeverGenerateCollage(playlist)))
+            .Select(playlist => playlist.Id)
+            .Take(100)
+            .ToList();
         foreach (var id in ids)
         {
             ct.ThrowIfCancellationRequested();
             try { await EnsureSourceCachedAsync(id, ct: ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) { _logger.LogDebug(ex, "Cover warmup failed for {Id}", id); }
+        }
+    }
+
+    public static bool ShouldNeverGenerateCollage(PlaylistEntity playlist)
+    {
+        if (playlist.SourcePlatform == Platform.Spotify)
+            return true;
+        var source = playlist.SourceUrl ?? string.Empty;
+        return source.StartsWith("spotify:playlist:", StringComparison.OrdinalIgnoreCase)
+            || source.Contains("open.spotify.com/playlist/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<byte[]?> TryGenerateCollageAsync(
+        string playlistId, MelodyBridgeDbContext db, CancellationToken ct)
+    {
+        var tracks = await db.Tracks.AsNoTracking()
+            .Where(t => t.PlaylistEntityId == playlistId && t.CurrentPath != null)
+            .OrderBy(t => t.Position)
+            .ThenBy(t => t.Id)
+            .Select(t => new { t.CurrentPath, t.Album, t.Title })
+            .Take(64)
+            .ToListAsync(ct);
+        if (tracks.Count == 0) return null;
+
+        var tiles = new List<Image<Rgba32>>(4);
+        var seenAlbums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var track in tracks)
+            {
+                if (tiles.Count >= 4) break;
+                if (string.IsNullOrWhiteSpace(track.CurrentPath) || !File.Exists(track.CurrentPath))
+                    continue;
+                var albumKey = !string.IsNullOrWhiteSpace(track.Album) ? track.Album : track.Title;
+                if (!string.IsNullOrWhiteSpace(albumKey) && !seenAlbums.Add(albumKey))
+                    continue;
+
+                var pictureBytes = TryReadEmbeddedArt(track.CurrentPath);
+                if (pictureBytes is null || pictureBytes.Length == 0)
+                    continue;
+
+                try
+                {
+                    var img = Image.Load<Rgba32>(pictureBytes);
+                    if (img.Width < 100 || img.Height < 100)
+                    {
+                        img.Dispose();
+                        continue;
+                    }
+                    tiles.Add(img);
+                }
+                catch
+                {
+                    // Skip unreadable embedded art.
+                }
+            }
+
+            if (tiles.Count == 0) return null;
+
+            const int size = CoverImageNormalizer.OutputSize;
+            const int half = size / 2;
+            using var canvas = new Image<Rgba32>(size, size);
+            if (tiles.Count == 1)
+            {
+                tiles[0].Mutate(x => x.AutoOrient().Resize(new ResizeOptions
+                {
+                    Size = new Size(size, size),
+                    Mode = ResizeMode.Crop,
+                    Position = AnchorPositionMode.Center,
+                    Sampler = KnownResamplers.Lanczos3,
+                }));
+                canvas.Mutate(x => x.DrawImage(tiles[0], new Point(0, 0), 1f));
+            }
+            else
+            {
+                var positions = new[]
+                {
+                    new Point(0, 0),
+                    new Point(half, 0),
+                    new Point(0, half),
+                    new Point(half, half),
+                };
+                for (var i = 0; i < 4; i++)
+                {
+                    var source = tiles[i % tiles.Count];
+                    using var resized = source.Clone(x => x.AutoOrient().Resize(new ResizeOptions
+                    {
+                        Size = new Size(half, half),
+                        Mode = ResizeMode.Crop,
+                        Position = AnchorPositionMode.Center,
+                        Sampler = KnownResamplers.Lanczos3,
+                    }));
+                    canvas.Mutate(x => x.DrawImage(resized, positions[i], 1f));
+                }
+            }
+
+            canvas.Metadata.ExifProfile = null;
+            canvas.Metadata.IccProfile = null;
+            canvas.Metadata.XmpProfile = null;
+            canvas.Metadata.IptcProfile = null;
+            using var ms = new MemoryStream();
+            await canvas.SaveAsJpegAsync(ms, new JpegEncoder { Quality = CoverImageNormalizer.JpegQuality }, ct);
+            return ms.ToArray();
+        }
+        finally
+        {
+            foreach (var tile in tiles)
+                tile.Dispose();
+        }
+    }
+
+    private static byte[]? TryReadEmbeddedArt(string filePath)
+    {
+        try
+        {
+            using var file = TagLib.File.Create(filePath);
+            var pics = file.Tag?.Pictures;
+            if (pics is null || pics.Length == 0) return null;
+            var front = pics.FirstOrDefault(p => p.Type == TagLib.PictureType.FrontCover) ?? pics[0];
+            return front?.Data?.Data;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -282,10 +472,14 @@ public sealed class PlaylistCoverStore
                 await buffer.WriteAsync(chunk.AsMemory(0, read), ct);
             }
             buffer.Position = 0;
-            var normalized = await CoverImageNormalizer.NormalizeAsync(buffer, ct);
+            var normalized = await CoverImageNormalizer.NormalizeAsync(
+                buffer, ct, minimumInputSize: CoverImageNormalizer.MinimumSourceInputSize);
             if (!normalized.Ok)
+            {
+                _logger.LogDebug("Source cover normalize rejected {Url}: {Error}", sourceUrl, normalized.Error);
                 return new CoverNormalizeResult(null,
                     "Source cover unavailable. The source image could not be loaded.");
+            }
             return normalized;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

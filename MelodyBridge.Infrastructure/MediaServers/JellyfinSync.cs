@@ -629,16 +629,39 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
             : connection!.Name!;
         var version = playlist.CoverVersion;
         var name = playlist.Name ?? "Playlist";
+        var remoteKey = playlistId.Trim();
 
         var coverPath = playlist.CoverImagePath;
+        if (string.IsNullOrWhiteSpace(coverPath) && !string.IsNullOrWhiteSpace(version))
+        {
+            try
+            {
+                using var deleteResponse = await SendAsync(
+                    baseUrl, apiKey,
+                    $"/Items/{Uri.EscapeDataString(playlistId)}/Images/Primary",
+                    HttpMethod.Delete, content: null, ct);
+                _logger.LogInformation("Removed Jellyfin cover for '{Name}' ({Status})", name, deleteResponse.StatusCode);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not remove Jellyfin playlist cover for '{Name}'", name);
+            }
+            if (_coverStatus is not null && playlist.Id is { Length: > 0 } removedId)
+                await _coverStatus.MarkNotPublishedAsync(removedId, targetId, targetName, ct, remoteKey);
+            return;
+        }
         if (string.IsNullOrWhiteSpace(coverPath) || !File.Exists(coverPath))
         {
             if (_coverStatus is not null && playlist.Id is { Length: > 0 } sourceId)
-                await _coverStatus.MarkNotPublishedAsync(sourceId, targetId, targetName, ct);
+                await _coverStatus.MarkNotPublishedAsync(sourceId, targetId, targetName, ct, remoteKey);
             return;
         }
         if (_coverStatus is not null && playlist.Id is { Length: > 0 } currentId
-            && await _coverStatus.IsCurrentUploadAsync(currentId, targetId, version, ct))
+            && await _coverStatus.IsCurrentUploadAsync(currentId, targetId, version, ct, remoteKey))
         {
             return;
         }
@@ -651,7 +674,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF)
             {
                 if (_coverStatus is not null && playlist.Id is { Length: > 0 } badId)
-                    await _coverStatus.MarkFailedAsync(badId, targetId, targetName, version, ct);
+                    await _coverStatus.MarkFailedAsync(badId, targetId, targetName, version, ct, remoteKey);
                 return;
             }
 
@@ -668,7 +691,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
             {
                 if (_coverStatus is not null && playlist.Id is { Length: > 0 } uploadedId)
                     await _coverStatus.MarkUploadedAsync(
-                        uploadedId, targetId, targetName, version, ct);
+                        uploadedId, targetId, targetName, version, ct, remoteKey);
                 _logger.LogInformation("Jellyfin playlist '{Name}' cover updated", name);
             }
             else
@@ -676,7 +699,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                 if (_coverStatus is not null && playlist.Id is { Length: > 0 } refusedId)
                     await _coverStatus.MarkRefusedAsync(
                         refusedId, targetId, targetName, version,
-                        (int)response.StatusCode, ct);
+                        (int)response.StatusCode, ct, remoteKey);
                 _logger.LogWarning("Jellyfin refused the cover for '{Name}' with {Status}",
                     name, response.StatusCode);
             }
@@ -688,7 +711,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
         catch (Exception ex)
         {
             if (_coverStatus is not null && playlist.Id is { Length: > 0 } failedId)
-                await _coverStatus.MarkFailedAsync(failedId, targetId, targetName, version, ct);
+                await _coverStatus.MarkFailedAsync(failedId, targetId, targetName, version, ct, remoteKey);
             _logger.LogDebug(ex, "Jellyfin playlist cover failed for '{Name}'", name);
         }
     }

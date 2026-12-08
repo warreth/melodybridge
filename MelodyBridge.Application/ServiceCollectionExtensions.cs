@@ -48,6 +48,8 @@ public static class ServiceCollectionExtensions
         // Moves the library when the Music path or Archive path setting
         // changes; stateless, one for all callers.
         services.AddSingleton<MelodyBridge.Infrastructure.Services.LibraryPathMover>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.PlaylistFileMover>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.LocalScanService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Scanning.LibraryReconciler>();
         // OS hard links for the dedup feature; stateless, one for all.
         services.AddSingleton<MelodyBridge.Infrastructure.Files.HardLinkService>();
@@ -484,6 +486,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IDownloadTrigger>(sp => sp.GetRequiredService<DownloadCoordinator>());
         services.AddScoped<SyncEngine>();
         services.AddScoped<ISyncJobRunner, SyncJobRunner>();
+        services.AddScoped<AutoPublishService>();
         services.AddSingleton<SyncRuleProfileStore>();
         // Account connections (Spotify/YouTube private + liked imports).
         services.AddSingleton<AccountTokenStore>();
@@ -518,6 +521,13 @@ public static class ServiceCollectionExtensions
         {
             client.Timeout = TimeSpan.FromSeconds(20);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("MelodyBridge/1.0");
+            client.DefaultRequestHeaders.Accept.ParseAdd("image/*");
+        })
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+        {
+            AutomaticDecompression = System.Net.DecompressionMethods.GZip
+                | System.Net.DecompressionMethods.Deflate
+                | System.Net.DecompressionMethods.Brotli,
         });
         services.AddSingleton<PlaylistCoverStatusStore>();
         services.AddSingleton(sp => new PlaylistCoverStore(

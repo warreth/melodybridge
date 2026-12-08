@@ -160,4 +160,46 @@ public class JellyfinCoverUploadTests
         Assert.That(targets.Single().Status,
             Is.EqualTo(PlaylistCoverUploadStatuses.NotPublished));
     }
+
+    [Test]
+    public async Task RemovedCover_SendsDeletePrimaryImage_AndDistinctKeysUploadSeparately()
+    {
+        var cover = CoverFile();
+        var sentMethods = new List<(HttpMethod Method, string Url)>();
+        var mock = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        mock.Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((request, _) =>
+            {
+                sentMethods.Add((request.Method, request.RequestUri!.PathAndQuery));
+            })
+            .ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.NoContent));
+        var sync = new JellyfinSync(
+            new HttpClient(mock.Object),
+            NullLogger<JellyfinSync>.Instance,
+            new FixedSettings(),
+            _status);
+        var connection = new MediaServerConnection(
+            "http://jellyfin:8096", "test-key", null, "jellyfin-1", "Living Room");
+
+        // Two distinct playlists/variants on the same server both upload their covers.
+        var p = new Playlist { Id = "pl-cover", Name = "Chill", CoverImagePath = cover, CoverVersion = "v1" };
+        await sync.UploadPlaylistCoverAsync("http://jellyfin:8096", "test-key", "item-a", p, connection, CancellationToken.None);
+        await sync.UploadPlaylistCoverAsync("http://jellyfin:8096", "test-key", "item-b", p, connection, CancellationToken.None);
+
+        // Removing the local cover sends DELETE /Images/Primary on publish.
+        p.CoverImagePath = null;
+        p.CoverVersion = "v-removed";
+        await sync.UploadPlaylistCoverAsync("http://jellyfin:8096", "test-key", "item-a", p, connection, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sentMethods.Count(x => x.Method == HttpMethod.Post && x.Url.Contains("item-a")), Is.EqualTo(1));
+            Assert.That(sentMethods.Count(x => x.Method == HttpMethod.Post && x.Url.Contains("item-b")), Is.EqualTo(1));
+            Assert.That(sentMethods.Count(x => x.Method == HttpMethod.Delete && x.Url.Contains("/Items/item-a/Images/Primary")), Is.EqualTo(1));
+        });
+    }
 }

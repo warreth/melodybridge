@@ -227,7 +227,7 @@ public class PlaylistCoverUiTests
     }
 
     [Test]
-    public void EmptyPlaylist_StillRendersTheCoverEditor()
+    public void EmptyPlaylist_RendersHeaderCoverTrigger_WithoutBulkyCoverSettingsCard()
     {
         SeedPlaylist();
         using (var db = _factory.CreateDbContext())
@@ -239,8 +239,10 @@ public class PlaylistCoverUiTests
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(x => x.PlaylistId, "pl-cover"));
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("Playlist cover"));
-            Assert.That(cut.Markup, Does.Contain("No cover yet."));
+            Assert.That(cut.Markup, Does.Not.Contain("Jellyfin has no separate cover"),
+                "the bulky cover settings card is removed from Playlist setup");
+            Assert.That(cut.Find("button.cover-trigger"), Is.Not.Null,
+                "header cover tile offers the compact cover menu");
             Assert.That(cut.Markup, Does.Contain("No tracks in this snapshot."));
         }, TimeSpan.FromSeconds(3));
     }
@@ -261,7 +263,7 @@ public class PlaylistCoverUiTests
 
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(x => x.PlaylistId, "pl-cover"));
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("No cover yet.")), TimeSpan.FromSeconds(3));
+            Assert.That(cut.Find("button.cover-trigger"), Is.Not.Null), TimeSpan.FromSeconds(3));
 
         cut.FindComponent<Microsoft.AspNetCore.Components.Forms.InputFile>()
             .UploadFiles(InputFileContent.CreateFromBinary(
@@ -269,8 +271,6 @@ public class PlaylistCoverUiTests
 
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("Custom cover"));
-            Assert.That(cut.Markup, Does.Contain("Cached"));
             using var db = _factory.CreateDbContext();
             var playlist = db.Playlists.Single();
             Assert.That(playlist.CoverIsCustom, Is.True);

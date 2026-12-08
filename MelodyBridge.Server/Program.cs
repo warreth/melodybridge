@@ -340,7 +340,9 @@ static bool IsKnownApiPath(PathString path)
         || value.Equals("/api/v1/liked-playlist/settings", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/maintenance/two-way-sync", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/maintenance/downloads-cleanup", StringComparison.OrdinalIgnoreCase)
-        || value.StartsWith("/api/v1/tracks/status/", StringComparison.OrdinalIgnoreCase);
+        || value.StartsWith("/api/v1/tracks/status/", StringComparison.OrdinalIgnoreCase)
+        || (value.StartsWith("/api/playlists/", StringComparison.OrdinalIgnoreCase)
+            && value.EndsWith("/cover", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>

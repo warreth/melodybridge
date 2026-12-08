@@ -25,11 +25,12 @@ public static class CoverImageNormalizer
 {
     public const int OutputSize = 1200;
     public const int MinimumInputSize = 300;
+    public const int MinimumSourceInputSize = 100;
     public const int MaximumInputBytes = 8_000_000;
     public const int JpegQuality = 90;
 
     public static async Task<CoverNormalizeResult> NormalizeAsync(
-        Stream input, CancellationToken ct = default)
+        Stream input, CancellationToken ct = default, int minimumInputSize = MinimumInputSize)
     {
         if (input is null) return new CoverNormalizeResult(null, "Choose an image file.");
         try
@@ -54,7 +55,9 @@ public static class CoverImageNormalizer
             var name = format?.Name;
             if (!string.Equals(name, "JPEG", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "PNG", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "WEBP", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "WEBP", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "GIF", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "BMP", StringComparison.OrdinalIgnoreCase))
             {
                 return NotAnImage();
             }
@@ -70,9 +73,9 @@ public static class CoverImageNormalizer
 
             buffer.Position = 0;
             using var image = await Image.LoadAsync<Rgba32>(buffer, ct);
-            if (image.Width < MinimumInputSize || image.Height < MinimumInputSize)
+            if (image.Width < minimumInputSize || image.Height < minimumInputSize)
                 return new CoverNormalizeResult(
-                    null, "Choose an image of at least 300 x 300.");
+                    null, $"Choose an image of at least {minimumInputSize} x {minimumInputSize}.");
 
             image.Mutate(context => context
                 .AutoOrient()

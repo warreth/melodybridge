@@ -248,6 +248,7 @@ public class YouTubeAccountProvider : IAccountSourceProvider
                     playlist.Snippet?.ChannelTitle,
                     (int)(playlist.ContentDetails?.ItemCount ?? 0),
                     playlist.Id == LikedId,
+                    PickThumbnail(playlist.Snippet?.Thumbnails),
                     IsOwned: true));
             }
             pageToken = response.NextPageToken;
@@ -362,6 +363,7 @@ public class YouTubeAccountProvider : IAccountSourceProvider
                 Owner = playlist.Snippet?.ChannelTitle,
                 Description = playlist.Snippet?.Description,
                 SourceUrl = $"https://www.youtube.com/playlist?list={playlistId}",
+                CoverImageUrl = PickThumbnail(playlist.Snippet?.Thumbnails),
                 Tracks = tracks,
                 TrackCount = tracks.Count,
             };
@@ -440,6 +442,13 @@ public class YouTubeAccountProvider : IAccountSourceProvider
     /// zero values come back as null: an unknown duration is better than a
     /// wrong one, because the waterfall matches on it.
     /// </summary>
+    private static string? PickThumbnail(Google.Apis.YouTube.v3.Data.ThumbnailDetails? thumbs)
+        => thumbs?.Maxres?.Url
+           ?? thumbs?.Standard?.Url
+           ?? thumbs?.High?.Url
+           ?? thumbs?.Medium?.Url
+           ?? thumbs?.Default__?.Url;
+
     internal static TimeSpan? ParseIsoDuration(string? iso)
     {
         if (string.IsNullOrWhiteSpace(iso)) return null;

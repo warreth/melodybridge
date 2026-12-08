@@ -182,26 +182,41 @@ internal static class SpotifyWebGraphQl
     private static string? LargestUrl(JsonElement sources)
     {
         string? bestUrl = null;
-        long bestPixels = 0;
+        long bestPixels = -1;
+        string? lastUrl = null;
+        var anySized = false;
         foreach (var source in sources.EnumerateArray())
         {
             var url = StringField(source, "url");
             if (string.IsNullOrWhiteSpace(url)) continue;
+            lastUrl = url;
 
-            var width = source.TryGetProperty("width", out var w) && w.ValueKind == JsonValueKind.Number
-                ? w.GetInt64() : 0;
-            var height = source.TryGetProperty("height", out var h) && h.ValueKind == JsonValueKind.Number
-                ? h.GetInt64() : 0;
-            var pixels = width * (height > 0 ? height : width);
+            var width = ReadLong(source, "maxWidth") ?? ReadLong(source, "width") ?? 0;
+            var height = ReadLong(source, "maxHeight") ?? ReadLong(source, "height") ?? 0;
+            var pixels = (width > 0 ? width : height) * (height > 0 ? height : width);
 
-            if (bestUrl is null || pixels > bestPixels)
+            if (pixels > 0)
             {
-                bestUrl = url;
-                bestPixels = pixels;
+                anySized = true;
+                if (bestUrl is null || pixels > bestPixels)
+                {
+                    bestUrl = url;
+                    bestPixels = pixels;
+                }
+            }
+            else
+            {
+                bestUrl ??= url;
             }
         }
 
-        return bestUrl;
+        return anySized ? bestUrl : (lastUrl ?? bestUrl);
+
+        static long? ReadLong(JsonElement el, string name)
+            => el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number
+               && p.TryGetInt64(out var val) && val > 0
+                ? val
+                : null;
     }
 
     /// <summary>

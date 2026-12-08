@@ -220,7 +220,7 @@ public class SpotifyAccountProvider : IAccountSourceProvider
                 playlist.Owner?.DisplayName ?? playlist.Owner?.Id,
                 playlist.Items?.Total ?? 0,
                 IsLikedSongs: false,
-                playlist.Images?.FirstOrDefault()?.Url,
+                LargestImageUrl(playlist.Images),
                 IsOwned: meId is not null && playlist.Owner?.Id == meId));
         }
 
@@ -345,7 +345,7 @@ public class SpotifyAccountProvider : IAccountSourceProvider
                 Owner = response.Owner?.DisplayName ?? response.Owner?.Id,
                 Description = response.Description,
                 SourceUrl = $"https://open.spotify.com/playlist/{playlistId}",
-                CoverImageUrl = response.Images?.FirstOrDefault()?.Url,
+                CoverImageUrl = LargestImageUrl(response.Images),
                 Tracks = tracks,
                 TrackCount = tracks.Count,
                 Duration = SumDurations(tracks),
@@ -360,6 +360,16 @@ public class SpotifyAccountProvider : IAccountSourceProvider
                 playlistId, ex.Message);
             return null;
         }
+    }
+
+    private static string? LargestImageUrl(IReadOnlyList<SpotifyAPI.Web.Image>? images)
+    {
+        if (images is null || images.Count == 0) return null;
+        return images
+            .Where(img => !string.IsNullOrWhiteSpace(img.Url))
+            .OrderByDescending(img => (long)img.Width * img.Height)
+            .Select(img => img.Url)
+            .FirstOrDefault();
     }
 
     /// <summary>

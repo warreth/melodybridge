@@ -189,8 +189,9 @@ public class TidalPublicCatalog
                 var owner = root.TryGetProperty("creator", out var creator)
                     ? GetString(creator, "name")
                     : null;
-                var cover = ImageUrl(GetString(root, "squareImage")
-                                    ?? GetString(root, "image"));
+                var square = GetString(root, "squareImage");
+                var rect = GetString(root, "image");
+                var cover = ImageUrl(square, square: true) ?? ImageUrl(rect, square: false);
                 var trackCount = GetInt(root, "numberOfTracks") ?? 0;
                 var duration = GetDouble(root, "duration") is { } seconds
                     ? TimeSpan.FromSeconds(seconds)
@@ -510,10 +511,10 @@ public class TidalPublicCatalog
             ? number
             : null;
 
-    private static string? ImageUrl(string? imageId)
+    private static string? ImageUrl(string? imageId, bool square = true)
         => string.IsNullOrWhiteSpace(imageId)
             ? null
-            : $"https://resources.tidal.com/images/{imageId.Replace('-', '/')}/640x640.jpg";
+            : $"https://resources.tidal.com/images/{imageId.Replace('-', '/')}/{(square ? "640x640" : "1080x720")}.jpg";
 
     private static string? GetString(JsonElement element, string property)
         => element.ValueKind == JsonValueKind.Object

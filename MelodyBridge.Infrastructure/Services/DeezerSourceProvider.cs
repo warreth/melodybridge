@@ -119,7 +119,9 @@ public class DeezerSourceProvider : ISourceProvider
             Name = ReadString(root, "title") ?? "Unknown playlist",
             Owner = root.TryGetProperty("creator", out var creator) ? ReadString(creator, "name") : null,
             Description = ReadString(root, "description"),
-            CoverImageUrl = ReadString(root, "picture_big") ?? ReadString(root, "picture_xl"),
+            CoverImageUrl = ReadString(root, "picture_xl")
+                ?? ReadString(root, "picture_big")
+                ?? ReadString(root, "picture_medium"),
             SourceUrl = sourceUrl,
             Tracks = tracks,
             TrackCount = tracks.Count,
