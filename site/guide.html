@@ -151,6 +151,7 @@
           <h2>Downloads and quality</h2>
           <p>Open <strong>Playlists</strong>, paste a link and press <strong>Fetch and save</strong>. The track list is stored in the local database. Open the playlist and press <strong>Download missing</strong> to start the waterfall.</p>
           <p>Every playlist gets its own folder under the music path, named after the playlist. A file carries the title, artist, album, track number and a <code>MELODY_ID</code> that links it to its row. Re-adding a playlist finds those files instead of downloading them again.</p>
+          <p><strong>Covers</strong> are cached in the app data folder as a 1200 x 1200 JPEG, so the playlist card and header do not depend on the source URL. On the playlist page you can replace the image, return to the source cover or remove it. JPG, PNG and WebP files up to 8 MB are accepted and must be at least 300 x 300. An unavailable source never blocks downloads or publishing.</p>
           <p>Open a playlist's <strong>Storage</strong> section to choose <strong>Music library</strong>, <strong>Archive folder</strong> or <strong>Custom folder</strong>. The folder field keeps the <code>{playlist}</code> token, so a rename keeps the folder name current. Remove token only when the path itself should be the folder. Saving a folder applies to new downloads; existing files stay where they are. A new playlist or import starts with no archive destinations. Choose them in the import dialog or later on the playlist page.</p>
           <p><strong>Remove playlist</strong> deletes the row and its track list. The dialog starts with both file choices off. You can delete downloaded music files, archive copies, or neither. Hardlinked names and files another playlist still needs stay, and the dialog names the sync jobs that will need a new target. The Jellyfin playlist itself is not deleted.</p>
           <h3 id="quality">Quality and checks</h3>
@@ -188,6 +189,7 @@
           <h2>Publishing</h2>
           <p>Publishing has two parts. A <strong>media server connection</strong> holds one Jellyfin, Plex or Subsonic server URL and its credentials, under Settings, Media servers. A <strong>publish profile</strong> adds the playlist name, the source copy and the path rules for one destination.</p>
           <p>Open <strong>Sync jobs</strong>, create a job and tick one or more publish profiles. One job can write an M3U file and push the same playlist to Jellyfin, Plex and Navidrome. Each destination keeps its own naming, so changing the M3U player's mount does not change what Jellyfin sees.</p>
+          <p>The playlist page shows the cached cover sent to each configured Jellyfin server. A refused upload is reported per server and does not fail the publish. Removing the local cover leaves the Jellyfin image in place until the next publish, and a publish without a cover does not delete it.</p>
           <ul>
             <li><strong>M3U</strong> files go to the playlists folder, <code>/app/playlists</code> in Docker.</li>
             <li><strong>Jellyfin and Subsonic</strong> publish through the server API. Favorites can follow.</li>

@@ -781,6 +781,16 @@ Delete rules:
 - Empty folders are pruned after successful deletes, starting at the file's folder and stopping before a configured root. Roots, scan locations, other playlist targets and shared folders are never removed.
 - The Jellyfin playlist, its cover, existing M3U files and sync jobs are never deleted. The dialog names the jobs that will fail until they are repointed.
 
+## Playlist covers
+
+`PlaylistCoverStore` owns the local cover cache under the configured data directory, `covers/{playlistId}.source.jpg` and `covers/{playlistId}.custom.jpg`. The database columns are `CoverImagePath`, `CoverIsCustom` and `CoverUpdatedAt`. The card and detail header use `/api/playlists/{id}/cover`, which serves only a file inside the cache root. The source URL is never sent to the browser or fetched during a publish.
+
+A source cover is fetched once with a 20 second timeout and an 8 MB cap. `CoverImageNormalizer` (SixLabors.ImageSharp 3.1.x, managed, no native dependency) accepts only real JPG, PNG and WebP content, requires at least 300 x 300, then crops and scales to 1200 x 1200 JPEG quality 90. It auto-orients, removes EXIF, ICC, XMP and IPTC profiles, and writes no metadata. The pixels are the sRGB baseline. HTML bodies, wrong formats, small images and oversized bodies leave the playlist usable and show the unavailable state. `CoverUpdatedAt` doubles as the explicit removal marker: a null path with a null time was never cached, a null path with a time was removed by the user.
+
+A custom upload replaces only `CoverImagePath` and sets `CoverIsCustom`; the source cache stays for Use source. Removing deletes both local files, clears the active path and leaves every remote Jellyfin image alone. Replacing, resetting or removing a cover marks each configured Jellyfin target queued for the next publish.
+
+`PlaylistCoverUploads` stores one row per playlist and Jellyfin target: `uploaded`, `queued`, `refused`, `not_published` or `failed`, with the optional HTTP status and the cover version it belongs to. JellyfinSync reads the normalized cache file, base64 encodes it with `image/jpeg`, and records the result. A 413 or a dead server never fails the publish and never deletes the previous remote image. When no local cover exists, the next publish records `not_published` and leaves the remote image in place. Playlist deletion removes both local cache files and every `PlaylistCoverUploads` row with the playlist.
+
 ## Archive profiles and formats
 
 `ArchiveProfileStore` owns the named extra destinations. `ArchiveCopyService`
