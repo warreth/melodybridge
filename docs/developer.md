@@ -791,6 +791,20 @@ A custom upload replaces only `CoverImagePath` and sets `CoverIsCustom`; the sou
 
 `PlaylistCoverUploads` stores one row per playlist and Jellyfin target: `uploaded`, `queued`, `refused`, `not_published` or `failed`, with the optional HTTP status and the cover version it belongs to. JellyfinSync reads the normalized cache file, base64 encodes it with `image/jpeg`, and records the result. A 413 or a dead server never fails the publish and never deletes the previous remote image. When no local cover exists, the next publish records `not_published` and leaves the remote image in place. Playlist deletion removes both local cache files and every `PlaylistCoverUploads` row with the playlist.
 
+## Leftover cleanup
+
+`DestinationGuard` builds the cleanup allowlist from `music_path`, every scan location, every resolved playlist target, `archive_path`, every archive profile root and every managed Jellyfin library folder. It also keeps the exact paths cleanup must never remove: those roots, playlist targets, the cover cache directory and the SQLite database with its WAL and SHM files. A relative or root path is ignored.
+
+`LeftoverScanService.ScanAsync` is read-only. It walks only the allowlisted roots, never follows a symbolic link or reparse point, and reports an unreadable root without stopping the other roots. It deduplicates findings by full path and detects orphan copies by archive root membership. Each finding is `Safe`, `Review` or `Kept`:
+
+- Safe and preselected: `.part` and `.ytdl` downloads and `.mb-*` temp files older than 24 hours when no live download claim exists; audio files under an archive root with no row reference and readable tags; empty folders with no entries at all.
+- Review and never preselected: untracked audio with artist and title tags; a last link for a recording that another playlist row still needs, including a last link inside an archive root. The user must select these items explicitly.
+- Kept: symlinks, files younger than 10 minutes, unreadable entries, unreferenced audio without artist and title tags, and audio whose tags cannot be read. Files referenced by `Tracks.CurrentPath`, `Tracks.ArchivePath` or `TrackArchiveCopies.Path`, cover files, M3U files, the database and configured roots are not findings.
+
+Every scan result includes per-root read errors and the configured roots. The Advanced panel uses `ProgressReporter` for the scan, `aria-live` for the result, and the shared `ConfirmDialog`. The row is a label for its checkbox; Kept rows have a disabled checkbox.
+
+`LeftoverCleanupService.RemoveAsync` runs a fresh scan first and only accepts selections whose kind and classification still match. It then checks each path again immediately before deleting it: root and allowlist membership, protected paths, symlinks, age, live downloads, last-link status, and current track, archive-copy and cover references. A path that changed state drops out with a reason. Only then does it delete files, delete selected empty folders, and prune empty parents under the finding's root. Configured roots, scan locations, playlist targets, shared folders and other protected paths are never pruned. A failed delete is reported, and the scan never changes playlist rows, track rows, Jellyfin items or M3U files.
+
 ## Archive profiles and formats
 
 `ArchiveProfileStore` owns the named extra destinations. `ArchiveCopyService`
