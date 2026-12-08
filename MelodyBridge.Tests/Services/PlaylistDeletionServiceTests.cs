@@ -1,8 +1,10 @@
+using System.Data.Common;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Files;
 using MelodyBridge.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace MelodyBridge.Tests.Services;
 
@@ -77,6 +79,18 @@ public class PlaylistDeletionServiceTests
         db.Playlists.Add(playlist);
         db.SaveChanges();
     }
+
+    /// <summary>
+    /// A service that runs the hook when its plan reads SyncJobs, after
+    /// transfer targets are assigned and before the delete loop runs them.
+    /// That is the window in which another pass can give the dependent row
+    /// its own file.
+    /// </summary>
+    private PlaylistDeletionService ServiceWithPlanHook(Action afterPlan)
+        => new(
+            new HookedSqliteFactory(_dbPath, new PlanWindowHook(afterPlan)),
+            _settings,
+            new HardLinkService());
 
     [Test]
     public async Task Delete_WithoutFileChoices_RemovesRowsCopiesAndClaims_AndKeepsFiles()
@@ -685,6 +699,185 @@ public class PlaylistDeletionServiceTests
     }
 
     [Test]
+    public async Task AlreadyOwnedPrimary_WithDeleteOn_RemovesTheRedundantFile()
+    {
+        var source = Write("music/Playlist A/song.mp3", "old bytes");
+        var target = Path.Combine(_music, "Playlist B", "song.mp3");
+        SeedPlaylist("pl-a", "Playlist A", Path.Combine(_music, "Playlist A"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = source,
+                FileSizeBytes = 9, DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", Path.Combine(_music, "Playlist B"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = target,
+                DownloadStatus = "pending",
+            });
+
+        var service = ServiceWithPlanHook(() =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, "new bytes");
+        });
+
+        var result = await service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(true, false));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Removed, Is.True);
+            Assert.That(result.FailedPaths, Is.Empty,
+                "a file with an owned copy is not a failure");
+            Assert.That(result.DeletedFiles, Is.EqualTo(1));
+            Assert.That(result.TransferredFiles, Is.Zero);
+            Assert.That(File.Exists(source), Is.False, "the redundant file goes");
+            Assert.That(File.Exists(target), Is.True, "the dependent row keeps its copy");
+        });
+        using var db = _factory.CreateDbContext();
+        var kept = db.Tracks.Single(track => track.PlaylistEntityId == "pl-b");
+        Assert.Multiple(() =>
+        {
+            Assert.That(kept.CurrentPath, Is.EqualTo(target));
+            Assert.That(kept.DownloadStatus, Is.EqualTo("pending"),
+                "no transfer completed the row; it already had its own file");
+        });
+    }
+
+    [Test]
+    public async Task AlreadyOwnedPrimary_WithDeleteOff_KeepsTheRedundantFile()
+    {
+        var source = Write("music/Playlist A/song.mp3", "old bytes");
+        var target = Path.Combine(_music, "Playlist B", "song.mp3");
+        SeedPlaylist("pl-a", "Playlist A", Path.Combine(_music, "Playlist A"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = source,
+                FileSizeBytes = 9, DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", Path.Combine(_music, "Playlist B"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = target,
+                DownloadStatus = "pending",
+            });
+
+        var service = ServiceWithPlanHook(() =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, "new bytes");
+        });
+
+        var result = await service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(false, false));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.FailedPaths, Is.Empty);
+            Assert.That(result.DeletedFiles, Is.Zero);
+            Assert.That(result.TransferredFiles, Is.Zero);
+            Assert.That(File.Exists(source), Is.True, "the unselected file stays");
+            Assert.That(File.Exists(target), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task AlreadyOwnedArchiveCopy_WithDeleteOn_RemovesTheRedundantFile()
+    {
+        var source = Write("archive/profile/song.opus", "old copy");
+        var target = Path.Combine(_archive, "profile", "Playlist B", "song.opus");
+        SeedPlaylist("pl-a", "Playlist A", _music,
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", _music,
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", DownloadStatus = "pending",
+            });
+        using (var db = _factory.CreateDbContext())
+        {
+            db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+            {
+                TrackId = db.Tracks.Single(track => track.PlaylistEntityId == "pl-a").Id,
+                ProfileId = "profile-1", Path = source,
+            });
+            db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+            {
+                TrackId = db.Tracks.Single(track => track.PlaylistEntityId == "pl-b").Id,
+                ProfileId = "profile-1", Path = target,
+            });
+            db.SaveChanges();
+        }
+
+        var service = ServiceWithPlanHook(() =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, "new copy");
+        });
+
+        var result = await service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(false, true));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.FailedPaths, Is.Empty);
+            Assert.That(result.DeletedFiles, Is.EqualTo(1));
+            Assert.That(result.TransferredFiles, Is.Zero);
+            Assert.That(File.Exists(source), Is.False, "the redundant archive copy goes");
+            Assert.That(File.Exists(target), Is.True);
+        });
+        using var check = _factory.CreateDbContext();
+        var kept = check.Tracks.Single(track => track.PlaylistEntityId == "pl-b");
+        var keptCopy = check.TrackArchiveCopies.Single(row => row.TrackId == kept.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(keptCopy.ProfileId, Is.EqualTo("profile-1"));
+            Assert.That(keptCopy.Path, Is.EqualTo(target));
+        });
+    }
+
+    [Test]
+    public async Task Transfer_WithMissingSource_ReportsFailed()
+    {
+        var source = Write("music/Playlist A/song.mp3", "only bytes");
+        SeedPlaylist("pl-a", "Playlist A", Path.Combine(_music, "Playlist A"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = source,
+                DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", Path.Combine(_music, "Playlist B"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", DownloadStatus = "pending",
+            });
+
+        var service = ServiceWithPlanHook(() => File.Delete(source));
+
+        var result = await service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(true, false));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Removed, Is.True);
+            Assert.That(result.FailedPaths, Is.EqualTo(new[] { source }));
+            Assert.That(result.TransferredFiles, Is.Zero);
+            Assert.That(result.DeletedFiles, Is.Zero);
+            Assert.That(File.Exists(source), Is.False);
+        });
+        using var db = _factory.CreateDbContext();
+        var kept = db.Tracks.Single(track => track.PlaylistEntityId == "pl-b");
+        Assert.Multiple(() =>
+        {
+            Assert.That(kept.CurrentPath, Is.Null);
+            Assert.That(kept.DownloadStatus, Is.EqualTo("pending"));
+        });
+    }
+
+    [Test]
     public async Task TrailingSeparatorScanLocation_IsStillProtectedFromPrune()
     {
         var folder = Path.Combine(_music, "A");
@@ -754,5 +947,41 @@ public class PlaylistDeletionServiceTests
         using var check = _factory.CreateDbContext();
         Assert.That(check.TrackArchiveCopies.Count(), Is.EqualTo(1));
         Assert.That(check.Playlists.Count(), Is.EqualTo(1));
+    }
+
+    /// <summary>SQLite factory with one interceptor, same file as the fixture.</summary>
+    private sealed class HookedSqliteFactory(string dbPath, DbCommandInterceptor interceptor)
+        : IDbContextFactory<MelodyBridgeDbContext>
+    {
+        public MelodyBridgeDbContext CreateDbContext()
+            => new(new DbContextOptionsBuilder<MelodyBridgeDbContext>()
+                .UseSqlite($"Data Source={dbPath};Pooling=False")
+                .AddInterceptors(interceptor)
+                .Options);
+
+        public Task<MelodyBridgeDbContext> CreateDbContextAsync(CancellationToken ct = default)
+            => Task.FromResult(CreateDbContext());
+    }
+
+    /// <summary>
+    /// Runs the staged action once, when the plan reads SyncJobs. That read
+    /// happens after transfer targets are assigned and before the loop that
+    /// executes them, which is the plan-to-delete window under test.
+    /// </summary>
+    private sealed class PlanWindowHook(Action afterPlan) : DbCommandInterceptor
+    {
+        private int _fired;
+
+        public override ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("SyncJobs", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.Exchange(ref _fired, 1) == 0)
+            {
+                afterPlan();
+            }
+            return new ValueTask<DbDataReader>(result);
+        }
     }
 }
