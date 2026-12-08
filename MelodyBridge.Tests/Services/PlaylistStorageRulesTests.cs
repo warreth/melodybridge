@@ -1,0 +1,234 @@
+using MelodyBridge.Core;
+using MelodyBridge.Infrastructure.Data;
+using MelodyBridge.Infrastructure.Files;
+using MelodyBridge.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace MelodyBridge.Tests.Services;
+
+/// <summary>
+/// The playlist folder token and the archive-root pause, against real
+/// paths. The rules are pure, so the same assertions cover the download
+/// resolver and the storage editor.
+/// </summary>
+[TestFixture]
+[Category("PlaylistStore")]
+public class PlaylistStorageRulesTests
+{
+    private string _root = null!;
+    private string _music = null!;
+    private string _archive = null!;
+
+    [SetUp]
+    public void Setup()
+    {
+        _root = Path.Combine(Path.GetTempPath(), $"mb-storage-{Guid.NewGuid():N}");
+        _music = Path.Combine(_root, "music");
+        _archive = Path.Combine(_root, "archive");
+        Directory.CreateDirectory(_music);
+        Directory.CreateDirectory(_archive);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+    }
+
+    [Test]
+    public void Token_BothSpellings_ExpandToTheSamePlaylistFolder()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlaylistStore.EffectivePlaylistFolder(
+                    "/music/{playlist}", "/music", "Late Night Drive"),
+                Is.EqualTo("/music/Late Night Drive"));
+            Assert.That(PlaylistStore.EffectivePlaylistFolder(
+                    "/music/{playlist name}", "/music", "Late Night Drive"),
+                Is.EqualTo("/music/Late Night Drive"));
+        });
+    }
+
+    [Test]
+    public void Token_SurvivesARename_AndTheNameCap()
+    {
+        var longName = new string('x', 140);
+        var resolved = PlaylistStore.EffectivePlaylistFolder(
+            "/music/{playlist}", "/music", longName);
+        Assert.That(Path.GetFileName(resolved), Has.Length.EqualTo(100));
+        Assert.That(resolved, Does.Not.Contain("{playlist"));
+    }
+
+    [Test]
+    public void RemovedToken_UsesTheTypedPathExactly()
+    {
+        Assert.That(PlaylistStore.EffectivePlaylistFolder(
+                "/music//", "/music", "Late Night Drive"),
+            Is.EqualTo("/music"),
+            "a double separator records the explicit choice at the music root");
+        Assert.That(PlaylistStore.EffectivePlaylistFolder(
+                "/custom", "/music", "Late Night Drive"),
+            Is.EqualTo("/custom"));
+    }
+
+    [Test]
+    public void LegacyMusicRoot_StillGetsThePlaylistFolder()
+    {
+        Assert.That(PlaylistStore.EffectivePlaylistFolder(
+                "/music", "/music", "Late Night Drive"),
+            Is.EqualTo("/music/Late Night Drive"),
+            "a stored music path from an older row keeps its folder");
+    }
+
+    [Test]
+    public void Validation_RejectsRelativeFileAndUnwritableFolders()
+    {
+        var file = Path.Combine(_music, "not-a-folder");
+        File.WriteAllText(file, "x");
+        var locked = Path.Combine(_root, "locked");
+        Directory.CreateDirectory(locked);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(PlaylistStore.ValidatePlaylistFolder("", _music, "Mix"),
+                Is.EqualTo("Enter an absolute folder path."));
+            Assert.That(PlaylistStore.ValidatePlaylistFolder("relative/mix", _music, "Mix"),
+                Is.EqualTo("Use an absolute path. Relative paths are resolved from the container root."));
+            Assert.That(PlaylistStore.ValidatePlaylistFolder(file, _music, "Mix"),
+                Is.EqualTo("This path is a file, not a folder."));
+        });
+
+        if (OperatingSystem.IsWindows()) return;
+        File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.That(PlaylistStore.ValidatePlaylistFolder(locked, _music, "Mix"),
+                Is.EqualTo("This folder cannot be written. Choose another folder or fix its permissions."));
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Test]
+    public async Task TrackLinker_PausesDefaultArchive_InAnArchiveFolder()
+    {
+        var dbPath = Path.Combine(_root, "pause.db");
+        var factory = new TestSqliteFactory(dbPath);
+        using (var db = factory.CreateDbContext())
+            db.Database.EnsureCreated();
+        var settings = new SettingsStore(factory);
+        await settings.SetAsync("music_path", _music);
+        await settings.SetAsync("playlist_folders", "true");
+        var downloadFolder = Path.Combine(_archive, "Playlists");
+        Directory.CreateDirectory(downloadFolder);
+        var primary = Path.Combine(downloadFolder, "song.mp3");
+        File.WriteAllText(primary, "bytes");
+
+        using (var db = factory.CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-archive",
+                Name = "Archive Playlist",
+                SourceUrl = "https://example.com/archive",
+                TargetDirectory = downloadFolder,
+                ArchiveDirectory = _archive,
+                ArchiveFormat = "auto",
+                ArchiveEnabled = true,
+                ArchiveProfileIds = "[\"__default__\"]",
+            });
+            db.Tracks.Add(new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = primary,
+                DownloadStatus = "downloaded", PlaylistEntityId = "pl-archive",
+            });
+            db.SaveChanges();
+        }
+
+        var linker = new TrackLinker(
+            factory, settings, new HardLinkService(), NullLogger<TrackLinker>.Instance);
+        using (var db = factory.CreateDbContext())
+        {
+            var track = db.Tracks.Single();
+            var outcome = await linker.ArchiveDownloadedTrackAsync(track, db, CancellationToken.None);
+            Assert.Multiple(() =>
+            {
+                Assert.That(outcome, Is.EqualTo(ArchiveOutcome.Skipped),
+                    "the primary file already is the archive copy");
+                Assert.That(track.ArchivePath, Is.Null);
+            });
+        }
+        Assert.That(Directory.Exists(Path.Combine(downloadFolder, "Archive Playlist")), Is.False);
+    }
+
+    [Test]
+    public async Task ArchiveCopyService_PausesRegularCopies_ButKeepsManagedLink()
+    {
+        var dbPath = Path.Combine(_root, "copies.db");
+        var factory = new TestSqliteFactory(dbPath);
+        using (var db = factory.CreateDbContext())
+            db.Database.EnsureCreated();
+        var settings = new SettingsStore(factory);
+        await settings.SetAsync("music_path", _music);
+        await settings.SetAsync("archive_path", _archive);
+        await settings.SetAsync("playlist_folders", "true");
+        var downloadFolder = Path.Combine(_archive, "Playlists");
+        Directory.CreateDirectory(downloadFolder);
+        var primary = Path.Combine(downloadFolder, "song.mp3");
+        File.WriteAllText(primary, "bytes");
+        var managedRoot = Path.Combine(_root, "jellyfin");
+
+        using (var db = factory.CreateDbContext())
+        {
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "regular", Name = "Portable Opus",
+                RootPath = Path.Combine(_root, "regular"), Format = "auto",
+            });
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "managed", Name = "Jellyfin Music",
+                RootPath = managedRoot, Format = "auto",
+                ManagedBy = "jellyfin:1", AlwaysInclude = true,
+            });
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-archive",
+                Name = "Archive Playlist",
+                SourceUrl = "https://example.com/archive",
+                TargetDirectory = downloadFolder,
+                ArchiveProfileIds = "[\"regular\"]",
+                ArchiveEnabled = true,
+            });
+            db.Tracks.Add(new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = primary,
+                DownloadStatus = "downloaded", PlaylistEntityId = "pl-archive",
+            });
+            db.SaveChanges();
+        }
+
+        var service = new ArchiveCopyService(
+            factory, settings, NullLogger<ArchiveCopyService>.Instance);
+        using (var db = factory.CreateDbContext())
+        {
+            var track = db.Tracks.Single();
+            var result = await service.ArchiveExtraCopiesDetailedAsync(
+                track, db, ct: CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Applied, Is.True,
+                    "the always-included Jellyfin profile still ran");
+                Assert.That(Directory.Exists(Path.Combine(_root, "regular")), Is.False,
+                    "the regular archive copy paused");
+                Assert.That(Directory.Exists(Path.Combine(managedRoot, "Archive Playlist")), Is.True,
+                    "the managed library still receives its link");
+            });
+        }
+    }
+}
