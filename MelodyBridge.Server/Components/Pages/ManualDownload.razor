@@ -119,40 +119,43 @@
     </section>
 </div>
 
+<section class="panel-card">
+    <div class="manual-options-grid">
+        <label class="manual-field">
+            <span class="eyebrow">Playlist</span>
+            <select class="search-input" value="@selectedPlaylistId" @onchange="OnPlaylistChanged">
+                @foreach (var option in playlists)
+                {
+                    <option value="@option.Id">
+                        @option.Name@(option.IsSystemDownloads ? " (temporary)" : option.IsSystemLiked ? " (favorites)" : "")
+                    </option>
+                }
+            </select>
+            <small class="text-muted">
+                @if (SelectedPlaylist?.IsSystemDownloads == true)
+                {
+                    <span>Downloads is the temporary home for loose and external downloads. Downloads cleanup rules apply to temporary tracks until you like them or add them to a playlist.</span>
+                }
+                else if (SelectedPlaylist?.IsSystemLiked == true)
+                {
+                    <span>The file joins your permanent favorites, in the quality Liked Songs is set to. A heart is sent to a linked media server when one is set up.</span>
+                }
+                else
+                {
+                    <span>The file is downloaded, tagged and added to this playlist. Its quality default comes from the playlist.</span>
+                }
+            </small>
+        </label>
+        <QualityPicker @bind-Value="quality" />
+    </div>
+</section>
+
 <details class="panel-card manual-advanced-details">
     <summary class="manual-advanced-summary">
         <span>Advanced options</span>
-        <span class="text-muted">Playlist, quality, and custom folder overrides</span>
+        <span class="text-muted">Custom folder override</span>
     </summary>
     <div class="manual-advanced-body">
-        <div class="manual-options-grid">
-            <label class="manual-field">
-                <span class="eyebrow">Playlist</span>
-                <select class="search-input" value="@selectedPlaylistId" @onchange="OnPlaylistChanged">
-                    @foreach (var option in playlists)
-                    {
-                        <option value="@option.Id">
-                            @option.Name@(option.IsSystemDownloads ? " (temporary)" : option.IsSystemLiked ? " (favorites)" : "")
-                        </option>
-                    }
-                </select>
-                <small class="text-muted">
-                    @if (SelectedPlaylist?.IsSystemDownloads == true)
-                    {
-                        <span>Downloads is the temporary home for loose and external downloads. Like a song or add it to a playlist to keep it; cleanup only touches files no other playlist uses.</span>
-                    }
-                    else if (SelectedPlaylist?.IsSystemLiked == true)
-                    {
-                        <span>The file joins your permanent favorites, in the quality Liked Songs is set to. A heart is sent to a linked media server when one is set up.</span>
-                    }
-                    else
-                    {
-                        <span>The file is downloaded, tagged and added to this playlist. Its quality default comes from the playlist.</span>
-                    }
-                </small>
-            </label>
-            <QualityPicker @bind-Value="quality" />
-        </div>
         <div class="manual-advanced">
             <label class="manual-field">
                 <span class="eyebrow">Custom folder</span>
@@ -240,17 +243,22 @@
             return playlist is null
                 ? null
                 : PlaylistStore.EffectivePlaylistFolder(
-                    playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+                    playlist, musicPath, playlistFolders);
         }
     }
+
+    private string defaultQuality = "auto";
 
     protected override async Task OnInitializedAsync()
     {
         await Downloads.EnsureAsync();
         await Liked.EnsureAsync();
-        var settings = await Settings.GetManyAsync(new[] { "music_path", "playlist_folders" });
+        var settings = await Settings.GetManyAsync(new[] { "music_path", "playlist_folders", "default_quality" });
         musicPath = settings.GetValueOrDefault("music_path", "/music");
         playlistFolders = SettingsStore.ParseBool(settings.GetValueOrDefault("playlist_folders"), true);
+        defaultQuality = settings.TryGetValue("default_quality", out var dq) && PlaylistStore.IsValidFormat(dq)
+            ? dq
+            : "auto";
         playlists = (await PlaylistStore.GetAllAsync())
             .OrderByDescending(playlist => playlist.IsSystemDownloads)
             .ThenByDescending(playlist => playlist.IsSystemLiked)
@@ -271,13 +279,21 @@
     private void ApplyPlaylistQuality()
     {
         var playlist = SelectedPlaylist;
-        quality = playlist is not null && PlaylistStore.IsValidFormat(playlist.PreferredFormat)
-            ? playlist.PreferredFormat
-            : (playlist?.IsSystemDownloads == true
-                ? SystemPlaylists.DownloadsQuality
-                : playlist?.IsSystemLiked == true
-                    ? SystemPlaylists.LikedQuality
-                    : "auto");
+        if (playlist is null)
+        {
+            quality = defaultQuality;
+            return;
+        }
+        if (playlist.IsSystemDownloads)
+        {
+            var hasCustomDownloadsFormat = PlaylistStore.IsValidFormat(playlist.PreferredFormat)
+                && !string.Equals(playlist.PreferredFormat, SystemPlaylists.DownloadsQuality, StringComparison.OrdinalIgnoreCase);
+            quality = hasCustomDownloadsFormat ? playlist.PreferredFormat! : defaultQuality;
+            return;
+        }
+        quality = PlaylistStore.IsValidFormat(playlist.PreferredFormat)
+            ? playlist.PreferredFormat!
+            : (playlist.IsSystemLiked ? SystemPlaylists.LikedQuality : defaultQuality);
     }
 
     /// <summary>
@@ -374,7 +390,8 @@
         try
         {
             var result = await Manual.DownloadUrlAsync(
-                linkUrl, linkArtist, linkTitle, TargetDirectory, selectedPlaylistId);
+                linkUrl, linkArtist, linkTitle, TargetDirectory, selectedPlaylistId,
+                quality: PlaylistStore.ParseQuality(quality));
             if (!result.Success)
             {
                 linkError = result.Error ?? "The link could not be downloaded.";

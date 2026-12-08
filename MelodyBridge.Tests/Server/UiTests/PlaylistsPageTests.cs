@@ -364,27 +364,35 @@ public class PlaylistsPageTests
         cut.Find("div.topbar-actions button.primary").Click();
 
         // No filter has no bitrate gate, so the strict controls only appear
-        // once a real quality preset is chosen.
-        cut.FindAll("select").First(s => s.TextContent.Contains("No filter"))
-            .Change("preset:saver");
+        // once a quality choice is selected. Presets allow fallback by default;
+        // explicit container filters default to strict.
+        var qualitySelect = cut.FindAll("select").First(s => s.TextContent.Contains("No filter"));
+        var advancedValue = qualitySelect.QuerySelectorAll("option")
+            .First(o => o.TextContent.Contains("Advanced filters"))
+            .GetAttribute("value")!;
+        qualitySelect.Change(advancedValue);
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.FindAll(".advanced-quality select"), Is.Not.Empty),
+            TimeSpan.FromSeconds(3));
+        cut.Find(".advanced-quality select").Change("mp3");
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("Strict quality"),
+            Assert.That(cut.Markup, Does.Contain("Fail instead of stepping down if exact quality is unavailable"),
                 "the wizard lets the selected quality be strict");
             Assert.That(cut.Markup, Does.Contain("only the exact quality above is accepted"),
                 "the question mark explains what strict means");
-            Assert.That(cut.Markup, Does.Not.Contain("Allow container changes"),
+            Assert.That(cut.Markup, Does.Not.Contain("Allow container changes while stepping down"),
                 "the container choice appears only when strict is off");
         }, TimeSpan.FromSeconds(3));
 
         var toggle = cut.FindAll("input[type=checkbox]")
-            .First(i => i.ParentElement!.TextContent.Contains("Strict quality"));
+            .First(i => i.ParentElement!.TextContent.Contains("Fail instead of stepping down if exact quality is unavailable"));
         Assert.That(toggle.HasAttribute("checked"), Is.True,
-            "strict is the default for a new playlist");
+            "strict is the default for an explicit container filter");
 
         toggle.Change(false);
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Allow container changes"),
+            Assert.That(cut.Markup, Does.Contain("Allow container changes while stepping down"),
                 "turning strict off reveals the container-change choice"),
             TimeSpan.FromSeconds(3));
     }
@@ -1188,7 +1196,9 @@ public class PlaylistsPageTests
                 Assert.That(cut.FindAll(".account-playlist-table tbody tr"), Has.Count.EqualTo(1)),
                 TimeSpan.FromSeconds(3));
 
-            cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove token").Click();
+            cut.FindAll(".storage-mode")
+                .Single(m => m.TextContent.Contains("Custom folder"))
+                .QuerySelector("input")!.Change(true);
             cut.Find(".storage-path input").Input(invalid);
             cut.Find(".account-list-toolbar .selection-all input").Change(true);
             cut.Find(".account-list-toolbar button").Click();
@@ -1232,7 +1242,9 @@ public class PlaylistsPageTests
         cut.FindAll(".import-dest-option")
             .Single(option => option.TextContent.Contains("New playlist"))
             .QuerySelector("input")!.Change(true);
-        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove token").Click();
+        cut.FindAll(".storage-mode")
+            .Single(m => m.TextContent.Contains("Custom folder"))
+            .QuerySelector("input")!.Change(true);
         cut.Find(".storage-path input").Input("relative/mix");
         var spotify = cut.FindAll(".import-service")
             .First(c => c.QuerySelector(".import-service-title strong")?.TextContent.Trim() == "Spotify");

@@ -91,6 +91,7 @@ public sealed class PlaylistDeletionService
     private readonly DataChangeTracker _changes;
     private readonly ILogger _logger;
     private readonly PlaylistCoverStore? _covers;
+    private readonly ArchiveCopyService? _archiveCopies;
 
     public PlaylistDeletionService(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -98,7 +99,8 @@ public sealed class PlaylistDeletionService
         IHardLinkService hardLinks,
         DataChangeTracker? changes = null,
         ILogger? logger = null,
-        PlaylistCoverStore? covers = null)
+        PlaylistCoverStore? covers = null,
+        ArchiveCopyService? archiveCopies = null)
     {
         _dbFactory = dbFactory;
         _settings = settings;
@@ -106,6 +108,7 @@ public sealed class PlaylistDeletionService
         _changes = changes ?? new DataChangeTracker();
         _logger = logger ?? NullLogger.Instance;
         _covers = covers;
+        _archiveCopies = archiveCopies;
     }
 
     public async Task<PlaylistDeletePlan?> PlanAsync(
@@ -182,6 +185,12 @@ public sealed class PlaylistDeletionService
         var claims = await db.PlaylistTrackSources
             .Where(claim => ownTrackIds.Contains(claim.TrackId))
             .ToListAsync(ct);
+        var affectedMelodyIds = entity.Tracks
+            .Select(track => track.MelodyId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
         db.TrackArchiveCopies.RemoveRange(copies);
         db.PlaylistTrackSources.RemoveRange(claims);
         var coverUploads = await db.PlaylistCoverUploads
@@ -241,6 +250,9 @@ public sealed class PlaylistDeletionService
                 }
             }
         }
+
+        if (_archiveCopies is not null && affectedMelodyIds.Count > 0)
+            await _archiveCopies.ReconcileCanonicalManagedLinksAsync(affectedMelodyIds, ct);
 
         _changes.Bump();
         return new PlaylistDeleteResult(
@@ -490,7 +502,7 @@ public sealed class PlaylistDeletionService
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var downloadFolder = PlaylistRules.ResolvePlaylistFolder(
-            entity.TargetDirectory, musicPath, entity.Name, playlistFolders);
+            entity, musicPath, playlistFolders);
 
         var coverFiles = _covers is not null
             ? _covers.AllPaths(entity.Id).ToList()
@@ -567,17 +579,16 @@ public sealed class PlaylistDeletionService
             .ToListAsync(ct);
         var otherTargets = await db.Playlists.AsNoTracking()
             .Where(playlist => playlist.Id != entity.Id)
-            .Select(playlist => new { playlist.TargetDirectory, playlist.Name })
             .ToListAsync(ct);
         var resolvedOwn = PlaylistRules.ResolvePlaylistFolder(
-            entity.TargetDirectory, musicPath, entity.Name, playlistFolders);
+            entity, musicPath, playlistFolders);
 
         var protectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in new[] { musicPath, archivePath }
                      .Concat(profileRoots)
                      .Concat(scanLocations)
                      .Concat(otherTargets.Select(target => PlaylistRules.ResolvePlaylistFolder(
-                         target.TargetDirectory, musicPath, target.Name, playlistFolders))))
+                         target, musicPath, playlistFolders))))
         {
             if (!string.IsNullOrWhiteSpace(path))
                 protectedPaths.Add(PlaylistRules.TrimTrailingSeparators(path));
@@ -585,8 +596,7 @@ public sealed class PlaylistDeletionService
 
         return new Guard(
             protectedPaths,
-            PlaylistRules.ResolvePlaylistFolder(
-                entity.TargetDirectory, musicPath, entity.Name, playlistFolders),
+            resolvedOwn,
             profileRoots
                 .Append(archivePath)
                 .Where(root => !string.IsNullOrWhiteSpace(root))

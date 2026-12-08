@@ -103,6 +103,21 @@ public partial class PlaylistStore
         bool playlistFolders = true)
         => PlaylistRules.ResolvePlaylistFolder(targetDirectory, musicPath, playlistName, playlistFolders);
 
+    public static string EffectivePlaylistFolder(PlaylistEntity? playlist, string musicPath,
+        bool globalPlaylistFolders = true)
+        => PlaylistRules.ResolvePlaylistFolder(playlist, musicPath, globalPlaylistFolders);
+
+    public static string EffectivePlaylistFolderWithSubfolder(string? baseDirectory, string musicPath,
+        string? playlistName, bool usePlaylistSubfolder)
+        => PlaylistRules.ResolvePlaylistFolderWithSubfolder(
+            baseDirectory, musicPath, playlistName, usePlaylistSubfolder);
+
+    public static string? ValidatePlaylistFolderWithSubfolder(
+        string? baseDirectory, string musicPath, string? playlistName,
+        bool usePlaylistSubfolder, bool requireWritable = true)
+        => PlaylistRules.ValidatePlaylistFolderWithSubfolder(
+            baseDirectory, musicPath, playlistName, usePlaylistSubfolder, requireWritable);
+
     /// <summary>The playlist's effective archive folder (UI hint).</summary>
     public static string EffectiveArchiveFolder(string? archiveDirectory, string archivePath, string? playlistName,
         bool playlistFolders = true)
@@ -163,7 +178,7 @@ public partial class PlaylistStore
         _coverArt = coverArt;
         _lyrics = lyrics;
         _queries = new PlaylistQueries(
-            dbFactory, _settings, coverArt, lyrics, logger, _changes, () => Verification());
+            dbFactory, _settings, coverArt, lyrics, logger, _changes, () => Verification(), archiveCopies);
         _snapshots = new PlaylistSnapshots(
             dbFactory, _providers, _accountProviders, _settings, logger, _linker, _changes, covers);
         _transfer = new PlaylistTransfer(dbFactory, _queries, _snapshots);
@@ -172,7 +187,7 @@ public partial class PlaylistStore
             isrcResolver, coverArt, lyrics, logger, () => Verification(), _changes, _claims,
             throttle: throttle, archiveCopies: archiveCopies, downloadsLibrary: downloadsLibrary);
         _deletion = deletion ?? new PlaylistDeletionService(
-            dbFactory, _settings, _hardLinks, _changes, logger, covers);
+            dbFactory, _settings, _hardLinks, _changes, logger, covers, archiveCopies);
         _covers = covers;
         _status = coverStatus;
     }
@@ -395,6 +410,13 @@ public partial class PlaylistStore
         bool? archiveEnabled = null, IReadOnlyList<string>? archiveProfileIds = null,
         CancellationToken ct = default)
         => _queries.UpdateScheduleAsync(playlistId, name, schedule, targetDirectory, syncMode, preferredFormat, archiveDirectory, archiveFormat, autoDownload, strictQuality, allowContainerChange, archiveEnabled, archiveProfileIds, ct);
+
+    public Task UpdateStoragePolicyAsync(
+        string playlistId, bool? usePlaylistSubfolder = null,
+        bool? publishToMediaServer = null, bool? allowCrossDiskPublishCopy = null,
+        CancellationToken ct = default)
+        => _queries.UpdateStoragePolicyAsync(
+            playlistId, usePlaylistSubfolder, publishToMediaServer, allowCrossDiskPublishCopy, ct);
 
     public Task<List<PlaylistEntity>> GetDueForAutoSyncAsync(CancellationToken ct = default)
         => _queries.GetDueForAutoSyncAsync(ct);

@@ -49,6 +49,7 @@ public class TrackLinkerConcurrencyTests
             Name = "Link Source",
             SourceUrl = "stub:one",
             TargetDirectory = _library,
+            UsePlaylistSubfolder = false,
         };
         sourcePlaylist.Tracks.Add(new TrackEntity
         {
@@ -67,6 +68,7 @@ public class TrackLinkerConcurrencyTests
             Name = "Link Target",
             SourceUrl = "stub:two",
             TargetDirectory = _targetFolder,
+            UsePlaylistSubfolder = false,
             PreferredFormat = "mp3:320",
         };
         var linkRow = new TrackEntity

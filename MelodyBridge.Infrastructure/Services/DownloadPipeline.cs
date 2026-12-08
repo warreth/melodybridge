@@ -108,7 +108,7 @@ internal sealed class DownloadPipeline
             var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
             dir = outputDirectoryOverride is not null
                 ? outputDirectoryOverride
-                : PlaylistRules.ResolvePlaylistFolder(entity.TargetDirectory, musicPath, entity.Name, playlistFolders);
+                : PlaylistRules.ResolvePlaylistFolder(entity, musicPath, playlistFolders);
             if (string.IsNullOrWhiteSpace(dir))
                 throw new InvalidOperationException(
                     "No download folder configured. Set one in the playlist settings.");
@@ -195,7 +195,7 @@ internal sealed class DownloadPipeline
                 .FirstOrDefaultAsync(p => p.Id == track.PlaylistEntityId, ct);
             var musicPath = await _settings.GetAsync("music_path", "/music", ct);
             var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
-            dir = PlaylistRules.ResolvePlaylistFolder(playlist?.TargetDirectory, musicPath, playlist?.Name, playlistFolders);
+            dir = PlaylistRules.ResolvePlaylistFolder(playlist, musicPath, playlistFolders);
             var preferredFormat = playlist?.PreferredFormat ?? "";
             if (string.IsNullOrWhiteSpace(preferredFormat))
                 preferredFormat = await _settings.GetAsync("default_quality", "auto", ct);
@@ -219,6 +219,7 @@ internal sealed class DownloadPipeline
                 .Where(t => t.Id == id
                     && (t.DownloadStatus == null || t.DownloadStatus == "pending"
                         || t.DownloadStatus == "failed"
+                        || t.DownloadStatus == "upgradeable"
                         || (t.DownloadStatus == "downloaded"
                             && t.Warning != null
                             && (t.Warning.Contains("file missing on disk")
@@ -599,7 +600,9 @@ internal sealed class DownloadPipeline
         {
             if (await db.Tracks.AsNoTracking()
                 .AnyAsync(t => t.Id != track.Id
-                    && (t.CurrentPath == oldPath || t.ArchivePath == oldPath), ct))
+                    && (t.CurrentPath == oldPath || t.ArchivePath == oldPath), ct)
+                || await db.TrackArchiveCopies.AsNoTracking()
+                    .AnyAsync(c => c.TrackId != track.Id && c.Path == oldPath, ct))
             {
                 continue;
             }
@@ -710,7 +713,7 @@ internal sealed class DownloadPipeline
                 .FirstOrDefaultAsync(p => p.Id == track.PlaylistEntityId, ct);
             var musicPath = await _settings.GetAsync("music_path", "/music", ct);
             var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
-            dir = PlaylistRules.ResolvePlaylistFolder(playlist?.TargetDirectory, musicPath, playlist?.Name, playlistFolders);
+            dir = PlaylistRules.ResolvePlaylistFolder(playlist, musicPath, playlistFolders);
             preferredFormat = playlist?.PreferredFormat ?? "";
             if (string.IsNullOrWhiteSpace(preferredFormat))
                 preferredFormat = await _settings.GetAsync("default_quality", "auto", ct);
@@ -1186,7 +1189,8 @@ internal sealed class DownloadPipeline
             var trackId = await db.Tracks
                 .Where(t => t.PlaylistEntityId == playlistId
                     && !exclude.Contains(t.Id)
-                    && (t.DownloadStatus == null || t.DownloadStatus == "pending" || t.DownloadStatus == "failed"))
+                    && (t.DownloadStatus == null || t.DownloadStatus == "pending"
+                        || t.DownloadStatus == "failed" || t.DownloadStatus == "upgradeable"))
                 .OrderBy(t => t.Position)
                 .Select(t => t.Id)
                 .FirstOrDefaultAsync(ct);
@@ -1197,7 +1201,8 @@ internal sealed class DownloadPipeline
             var scope = claims.Claim(trackId);
             var claimed = await db.Tracks
                 .Where(t => t.Id == trackId
-                    && (t.DownloadStatus == null || t.DownloadStatus == "pending" || t.DownloadStatus == "failed"))
+                    && (t.DownloadStatus == null || t.DownloadStatus == "pending"
+                        || t.DownloadStatus == "failed" || t.DownloadStatus == "upgradeable"))
                 .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct);
             if (claimed != 1)
             {
@@ -1335,7 +1340,22 @@ internal sealed class DownloadPipeline
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var track = await db.Tracks.FindAsync(new object[] { trackId }, ct);
-        if (track is null || track.DownloadStatus != "downloaded" || track.ReviewKind is null)
+        if (track is null) return false;
+
+        if (action == QualityReviewAction.Keep && track.DownloadStatus == "upgradeable")
+        {
+            track.DownloadStatus = "downloaded";
+            track.SpectrumAccepted = true;
+            if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
+                track.Warning = null;
+            track.ReviewKind = null;
+            track.ReviewText = null;
+            await db.SaveChangesAsync(ct);
+            _changes.Bump();
+            return true;
+        }
+
+        if (track.DownloadStatus != "downloaded" || track.ReviewKind is null)
             return false;
 
         if (action == QualityReviewAction.Keep)
@@ -1373,7 +1393,7 @@ internal sealed class DownloadPipeline
                 _logger.LogInformation(
                     "Quality review for '{Title}': the flagged file {Path} is shared with another track; retry refused",
                     track.Title, track.CurrentPath);
-                track.Warning = "the flagged file is shared with another track; use 'download new' to sidestep it";
+                track.Warning = "this file is shared with another track, so replacing it was skipped; keep the file or remove the duplicate first";
                 await db.SaveChangesAsync(ct);
                 return false;
             }

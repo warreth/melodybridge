@@ -508,24 +508,29 @@ public sealed class LikedSongsService
             .ToListAsync(ct);
         if (candidates.Count == 0) return;
         var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
+        var primaryFolders = await TrackLinker.ResolvePlaylistFoldersByIdAsync(db, ct);
         var requested = PlaylistRules.ParseQuality(
             string.IsNullOrWhiteSpace(playlist.PreferredFormat)
                 ? "auto"
                 : playlist.PreferredFormat);
+        static string FormatOf(TrackEntity candidate, string path)
+            => !string.IsNullOrWhiteSpace(candidate.MediaType)
+                ? candidate.MediaType.Trim().TrimStart('.').ToLowerInvariant()
+                : Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
         foreach (var row in pending)
         {
             var other = candidates.FirstOrDefault(candidate =>
                 RecordingMatches(row, candidate)
                 && candidate.CurrentPath is { Length: > 0 } path
                 && File.Exists(path)
-                && !TrackLinker.IsArchivePath(path, archiveRoots)
+                && !TrackLinker.IsSecondaryArchivePath(candidate, archiveRoots, primaryFolders)
                 && DedupQuality.Matches(
-                    Path.GetExtension(path).TrimStart('.').ToLowerInvariant(),
+                    FormatOf(candidate, path),
                     candidate.Bitrate, requested));
             if (other?.CurrentPath is not { Length: > 0 } existing) continue;
             var match = new DedupMatch(
                 existing,
-                Path.GetExtension(existing).TrimStart('.').ToLowerInvariant(),
+                FormatOf(other, existing),
                 other.Bitrate,
                 other.PlaylistEntityId,
                 QualityMatches: true);

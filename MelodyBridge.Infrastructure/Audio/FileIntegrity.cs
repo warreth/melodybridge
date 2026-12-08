@@ -68,7 +68,8 @@ public static class FileIntegrity
                 Math.Max(DefaultTolerance.TotalSeconds, expected.TotalSeconds * 0.1));
             if (Math.Abs(seconds.Value - expected.TotalSeconds) > allowed.TotalSeconds)
                 return new(false,
-                    $"duration mismatch: {seconds.Value:0.##}s vs expected {expected.TotalSeconds:0.##}s",
+                    FormattableString.Invariant(
+                        $"duration mismatch: {seconds.Value:0.##}s vs expected {expected.TotalSeconds:0.##}s"),
                     IntegrityIssue.DurationMismatch);
         }
 

@@ -91,19 +91,24 @@ public sealed class TrackLinker
         if (rows.Count == 0) return result;
 
         var archiveRoots = await ArchiveRootsAsync(db, ct);
+        var primaryFolders = await ResolvePlaylistFoldersByIdAsync(db, ct);
         var ownIds = tracks.Select(t => t.Id).ToHashSet();
-        foreach (var row in rows)
+        var grouped = rows
+            .Where(row => row.MelodyId is { Length: > 0 }
+                && !ownIds.Contains(row.Id)
+                && File.Exists(row.CurrentPath)
+                && !IsSecondaryArchivePath(row, archiveRoots, primaryFolders))
+            .Select(row => (Row: row, Match: ToMatch(row)))
+            .GroupBy(item => item.Row.MelodyId!, StringComparer.Ordinal);
+        foreach (var group in grouped)
         {
-            // The first row per id wins: the order above already put the
-            // original before the hardlink and the newest first.
-            if (row.MelodyId is not { Length: > 0 } || result.ContainsKey(row.MelodyId)) continue;
-            if (ownIds.Contains(row.Id)) continue;
-            if (!File.Exists(row.CurrentPath)) continue;
-            // A row whose "primary" actually sits in an archive folder is
-            // not a primary: linking it would turn an archive copy into
-            // another playlist's download.
-            if (PlaylistRules.PathIsUnder(row.CurrentPath, archiveRoots)) continue;
-            result[row.MelodyId] = ToMatch(row);
+            var best = group
+                .OrderByDescending(item => DedupQuality.QualityRank(
+                    item.Match.ExistingFormat, item.Match.ExistingBitrateKbps))
+                .ThenByDescending(item => item.Row.IsHardLink == false)
+                .ThenByDescending(item => item.Row.LastSeenAt ?? DateTime.MinValue)
+                .First();
+            result[group.Key] = best.Match;
         }
         return result;
     }
@@ -111,12 +116,15 @@ public sealed class TrackLinker
     /// <summary>
     /// Best existing file for the melody id: a downloaded row in another
     /// playlist (or another row of this one), whose file is still on disk.
-    /// Originals win over hardlinks so the link target is the primary copy,
+    /// Higher quality (or matching quality when <paramref name="requested"/>
+    /// is specified) wins over lower quality, originals win over hardlinks,
     /// and newer rows win over stale ones.
     /// </summary>
     public async Task<DedupMatch?> FindCandidateAsync(
-        string melodyId, int excludingTrackId, CancellationToken ct = default)
+        string melodyId, int excludingTrackId, CancellationToken ct = default,
+        DownloadQuality? requested = null)
     {
+        if (string.IsNullOrWhiteSpace(melodyId)) return null;
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var existing = await db.Tracks.AsNoTracking()
             .Where(t => t.MelodyId == melodyId
@@ -127,18 +135,91 @@ public sealed class TrackLinker
             .OrderByDescending(t => t.IsHardLink == false)
             .ThenByDescending(t => t.LastSeenAt ?? DateTime.MinValue)
             .ToListAsync(ct);
+        if (existing.Count == 0) return null;
 
         var archiveRoots = await ArchiveRootsAsync(db, ct);
-        foreach (var row in existing)
+        var primaryFolders = await ResolvePlaylistFoldersByIdAsync(db, ct);
+        var best = existing
+            .Where(row => File.Exists(row.CurrentPath)
+                && !IsSecondaryArchivePath(row, archiveRoots, primaryFolders))
+            .Select(row => (Row: row, Match: ToMatch(row)))
+            .OrderByDescending(item => requested is { } req
+                && DedupQuality.Matches(item.Match.ExistingFormat, item.Match.ExistingBitrateKbps, req))
+            .ThenByDescending(item => DedupQuality.QualityRank(
+                item.Match.ExistingFormat, item.Match.ExistingBitrateKbps))
+            .ThenByDescending(item => item.Row.IsHardLink == false)
+            .ThenByDescending(item => item.Row.LastSeenAt ?? DateTime.MinValue)
+            .FirstOrDefault();
+        return best.Row is null ? null : best.Match;
+    }
+
+    /// <summary>Resolved primary download folder per playlist id.</summary>
+    public static async Task<Dictionary<string, string>> ResolvePlaylistFoldersByIdAsync(
+        MelodyBridgeDbContext db, CancellationToken ct)
+    {
+        var settings = await db.DownloaderSettings.AsNoTracking()
+            .Where(s => s.Key == "music_path" || s.Key == "playlist_folders")
+            .ToDictionaryAsync(s => s.Key, s => s.Value, StringComparer.Ordinal, ct);
+        var musicPath = settings.TryGetValue("music_path", out var mp) && !string.IsNullOrWhiteSpace(mp)
+            ? mp
+            : "/music";
+        var playlistFolders = !settings.TryGetValue("playlist_folders", out var pf)
+            || !string.Equals(pf, "false", StringComparison.OrdinalIgnoreCase);
+
+        var playlists = await db.Playlists.AsNoTracking()
+            .Select(p => new
+            {
+                p.Id,
+                p.Name,
+                p.TargetDirectory,
+                p.UsePlaylistSubfolder,
+                p.IsSystemDownloads,
+            })
+            .ToListAsync(ct);
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var p in playlists)
         {
-            if (!File.Exists(row.CurrentPath)) continue;
-            // A row whose "primary" actually sits in an archive folder is
-            // not a primary: linking it would turn an archive copy into
-            // another playlist's download.
-            if (PlaylistRules.PathIsUnder(row.CurrentPath, archiveRoots)) continue;
-            return ToMatch(row);
+            var stub = new PlaylistEntity
+            {
+                Id = p.Id,
+                Name = p.Name,
+                TargetDirectory = p.TargetDirectory,
+                UsePlaylistSubfolder = p.UsePlaylistSubfolder,
+                IsSystemDownloads = p.IsSystemDownloads,
+            };
+            var resolved = PlaylistRules.ResolvePlaylistFolder(stub, musicPath, playlistFolders);
+            if (!string.IsNullOrWhiteSpace(resolved))
+                map[p.Id] = resolved;
         }
-        return null;
+        return map;
+    }
+
+    /// <summary>
+    /// True when <paramref name="row"/> points at a secondary archive copy
+    /// rather than a playlist's own primary download folder (including when
+    /// that playlist's primary destination happens to live under an archive
+    /// root).
+    /// </summary>
+    public static bool IsSecondaryArchivePath(
+        TrackEntity row,
+        IReadOnlyList<string> archiveRoots,
+        IReadOnlyDictionary<string, string> primaryFolders)
+    {
+        if (string.IsNullOrWhiteSpace(row.CurrentPath))
+            return false;
+        if (!string.IsNullOrWhiteSpace(row.ArchivePath)
+            && PlaylistRules.PathEquals(row.CurrentPath, row.ArchivePath))
+        {
+            return true;
+        }
+        if (row.PlaylistEntityId is { Length: > 0 } playlistId
+            && primaryFolders.TryGetValue(playlistId, out var ownFolder)
+            && !string.IsNullOrWhiteSpace(ownFolder))
+        {
+            var secondary = PlaylistRules.SecondaryArchiveRoots(ownFolder, archiveRoots);
+            return PlaylistRules.PathIsUnder(row.CurrentPath, secondary);
+        }
+        return PlaylistRules.PathIsUnder(row.CurrentPath, archiveRoots);
     }
 
     /// <summary>Every configured archive root: the app-wide archive path
@@ -203,7 +284,7 @@ public sealed class TrackLinker
         if (!(dedupEnabled ?? await _settings.GetBoolAsync(PlaylistStore.DedupSettingKey, true, ct)))
             return TrackLinkOutcome.NoCandidate;
 
-        candidate ??= await FindCandidateAsync(track.MelodyId, track.Id, ct);
+        candidate ??= await FindCandidateAsync(track.MelodyId, track.Id, ct, requested);
         if (candidate is null) return TrackLinkOutcome.NoCandidate;
 
         // The candidate is fetched without a target profile (the UI can
@@ -216,6 +297,14 @@ public sealed class TrackLinker
 
         if (!acceptQualityDifference && !qualityMatches)
         {
+            if (DedupQuality.IsStrictUpgrade(
+                candidate.ExistingFormat, candidate.ExistingBitrateKbps, requested))
+            {
+                _logger.LogInformation(
+                    "Dedup upgrade for '{Title}': existing {Existing} vs requested {Requested}; downloading higher quality",
+                    track.Title, candidate.Describe(), PlaylistRules.DescribeQuality(requested));
+                return TrackLinkOutcome.UpgradeNeeded;
+            }
             if (pauseOnQualityMismatch)
             {
                 // Pause for a human: the requested quality differs from the
@@ -342,7 +431,7 @@ public sealed class TrackLinker
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var folder = PlaylistRules.ResolvePlaylistFolder(
-            playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+            playlist, musicPath, playlistFolders);
         if (string.IsNullOrWhiteSpace(folder)) return 0;
 
         var preferredFormat = playlist.PreferredFormat;
@@ -357,13 +446,14 @@ public sealed class TrackLinker
         // must not pay for reading every tag in its folder again.
         var needsFolder = pending.Any(track =>
             !byMelodyId.TryGetValue(track.MelodyId!, out var rows)
-            || PickFor(track, rows) is null);
+            || PickFor(track, rows, requested) is null);
         MelodyFileIndex? folderIndex = null;
         HashSet<string>? ownedIds = null;
         HashSet<string>? ownedPaths = null;
         if (needsFolder)
         {
-            var archiveRoots = await ArchiveRootsAsync(db, ct);
+            var archiveRoots = PlaylistRules.SecondaryArchiveRoots(
+                folder, await ArchiveRootsAsync(db, ct));
             var directIds = pending.Select(t => t.MelodyId!).ToHashSet(StringComparer.Ordinal);
             folderIndex = MelodyFileIndex.Build(folder, archiveRoots, directIds);
 
@@ -393,7 +483,7 @@ public sealed class TrackLinker
 
             DedupMatch? candidate = null;
             if (byMelodyId.TryGetValue(track.MelodyId!, out var rows))
-                candidate = PickFor(track, rows)?.Match;
+                candidate = PickFor(track, rows, requested)?.Match;
 
             var adoptedThisTrack = false;
             if (candidate is null && folderIndex is not null)
@@ -474,13 +564,22 @@ public sealed class TrackLinker
             : null;
 
     /// <summary>A candidate backed by one file on disk, with its measured facts.</summary>
-    private static DedupMatch MatchFor(string path) => new(
-        path,
-        Path.GetExtension(path).TrimStart('.').ToLowerInvariant(),
-        Audio.BitrateProbe.MeasureKbps(path),
-        SourcePlaylistId: null,
-        // TryLinkAsync replaces this with the real quality verdict.
-        QualityMatches: true);
+    private static DedupMatch MatchFor(string path)
+    {
+        var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        var facts = Audio.AudioFactsProbe.Probe(path);
+        var format = !string.IsNullOrWhiteSpace(facts.Codec)
+            ? facts.Codec.Trim().ToLowerInvariant()
+            : ext;
+        var bitrate = facts.BitrateKbps ?? Audio.BitrateProbe.MeasureKbps(path);
+        return new(
+            path,
+            format,
+            bitrate,
+            SourcePlaylistId: null,
+            // TryLinkAsync replaces this with the real quality verdict.
+            QualityMatches: true);
+    }
 
     /// <summary>The claim release: back to the status the row had before.</summary>
     private static async Task RestoreStatusAsync(
@@ -517,10 +616,11 @@ public sealed class TrackLinker
         // like FindCandidateAsync does, or an archive copy becomes the
         // linked primary before the next reconcile can clear the pointer.
         var archiveRoots = await ArchiveRootsAsync(db, ct);
+        var primaryFolders = await ResolvePlaylistFoldersByIdAsync(db, ct);
         var map = new Dictionary<string, List<CandidateRow>>(StringComparer.Ordinal);
         foreach (var row in rows)
         {
-            if (PlaylistRules.PathIsUnder(row.CurrentPath, archiveRoots)) continue;
+            if (IsSecondaryArchivePath(row, archiveRoots, primaryFolders)) continue;
             if (!map.TryGetValue(row.MelodyId!, out var list))
                 map[row.MelodyId!] = list = new List<CandidateRow>();
             list.Add(new CandidateRow(row.Id, ToMatch(row)));
@@ -532,26 +632,31 @@ public sealed class TrackLinker
     private sealed record CandidateRow(int TrackId, DedupMatch Match);
 
     /// <summary>
-    /// The first candidate that is not this row and whose file still
-    /// exists. Candidates are ordered originals-first by the query.
+    /// The highest-quality (or matching-quality when requested is given)
+    /// candidate that is not this row and whose file still exists.
+    /// Candidates already preserve original-over-hardlink and newest-first ordering.
     /// </summary>
-    private static CandidateRow? PickFor(TrackEntity track, List<CandidateRow> candidates)
+    private static CandidateRow? PickFor(
+        TrackEntity track, List<CandidateRow> candidates, DownloadQuality? requested = null)
     {
-        foreach (var candidate in candidates)
-        {
-            if (candidate.TrackId == track.Id) continue;
-            if (!File.Exists(candidate.Match.ExistingPath)) continue;
-            return candidate;
-        }
-        return null;
+        return candidates
+            .Where(candidate => candidate.TrackId != track.Id && File.Exists(candidate.Match.ExistingPath))
+            .OrderByDescending(candidate => requested is { } req
+                && DedupQuality.Matches(candidate.Match.ExistingFormat, candidate.Match.ExistingBitrateKbps, req))
+            .ThenByDescending(candidate => DedupQuality.QualityRank(
+                candidate.Match.ExistingFormat, candidate.Match.ExistingBitrateKbps))
+            .FirstOrDefault();
     }
 
     private static DedupMatch ToMatch(TrackEntity row)
     {
         var path = row.CurrentPath!;
+        var format = !string.IsNullOrWhiteSpace(row.MediaType)
+            ? row.MediaType.Trim().TrimStart('.').ToLowerInvariant()
+            : Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
         return new(
             path,
-            Path.GetExtension(path).TrimStart('.').ToLowerInvariant(),
+            format,
             row.Bitrate,
             row.PlaylistEntityId,
             // Placeholder: TryLinkAsync knows the target and replaces this with
@@ -572,7 +677,7 @@ public sealed class TrackLinker
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         return PlaylistRules.ResolvePlaylistFolder(
-            playlist?.TargetDirectory, musicPath, playlist?.Name, playlistFolders);
+            playlist, musicPath, playlistFolders);
     }
 
     /// <summary>
@@ -738,7 +843,11 @@ public sealed class TrackLinker
             expectedDuration: track.DurationMs is > 0
                 ? TimeSpan.FromMilliseconds(track.DurationMs.Value)
                 : null,
-            targetPath: targetPath);
+            targetPath: targetPath,
+            albumArtist: track.AlbumArtist,
+            lyrics: track.Lyrics,
+            isrc: track.Isrc,
+            recordingMbid: track.RecordingMbid);
 
         if (result.Ok)
         {
@@ -846,17 +955,10 @@ public sealed class TrackLinker
         if (playlist is { IsSystemDownloads: true })
             return new ArchiveTarget(false, null, null);
 
-        // A playlist that downloads into an archive root is already writing
-        // the library copy. A second copy there would duplicate bytes or
-        // transcode a file that is meant to stay as it is, so the default
-        // archive pauses. The saved profile selection is left untouched.
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var downloadFolder = PlaylistRules.ResolvePlaylistFolder(
-            playlist?.TargetDirectory, musicPath, playlist?.Name, playlistFolders);
-        var archiveRoots = await ArchiveRootsAsync(db, ct);
-        if (PlaylistRules.PathIsUnder(downloadFolder, archiveRoots))
-            return new ArchiveTarget(false, null, null);
+            playlist, musicPath, playlistFolders);
 
         var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
         if (selection is null && playlist is { ArchiveEnabled: false })
@@ -879,6 +981,17 @@ public sealed class TrackLinker
         var folder = PlaylistRules.ResolveArchiveFolder(
             useLegacy ? playlist?.ArchiveDirectory : null,
             globalPath, playlist?.Name, playlistFolders);
+        if (!string.IsNullOrWhiteSpace(downloadFolder))
+        {
+            var selfRoot = useLegacy && !string.IsNullOrWhiteSpace(playlist?.ArchiveDirectory)
+                ? playlist!.ArchiveDirectory!
+                : globalPath;
+            if (!string.IsNullOrWhiteSpace(selfRoot)
+                && PlaylistRules.PathIsUnder(downloadFolder, new[] { selfRoot }))
+            {
+                return new ArchiveTarget(false, null, null);
+            }
+        }
         var format = useLegacy && !string.IsNullOrWhiteSpace(playlist?.ArchiveFormat)
             ? playlist!.ArchiveFormat!
             : await _settings.GetAsync("archive_format", "auto", ct);
@@ -1015,6 +1128,8 @@ public enum TrackLinkOutcome
     NoCandidate,
     /// <summary>A copy exists, but its quality does not satisfy the request.</summary>
     QualityMismatch,
+    /// <summary>A lower-quality copy exists, so the playlist should automatically download a higher-quality upgrade.</summary>
+    UpgradeNeeded,
     /// <summary>A copy exists, but its bytes could not be linked here.</summary>
     LinkFailed,
 }

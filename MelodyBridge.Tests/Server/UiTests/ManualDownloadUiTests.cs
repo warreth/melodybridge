@@ -288,8 +288,8 @@ public class ManualDownloadUiTests
             Assert.That(details.HasAttribute("open"), Is.False,
                 "Advanced options starts collapsed by default");
             Assert.That(details.TextContent, Does.Contain("Custom folder"));
-            Assert.That(details.TextContent, Does.Contain("Playlist"));
-            Assert.That(details.TextContent, Does.Contain("Quality"));
+            Assert.That(cut.Markup, Does.Contain("Playlist"));
+            Assert.That(cut.Markup, Does.Contain("Quality"));
         });
     }
 

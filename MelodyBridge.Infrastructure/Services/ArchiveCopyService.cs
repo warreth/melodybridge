@@ -63,9 +63,14 @@ public sealed class ArchiveCopyService
     /// Same as <see cref="ArchiveExtraCopiesAsync"/>, additionally reporting whether
     /// any file or hardlink on disk was actually written or removed.
     /// </summary>
-    public async Task<ArchiveCopyResult> ArchiveExtraCopiesDetailedAsync(
+    public Task<ArchiveCopyResult> ArchiveExtraCopiesDetailedAsync(
         TrackEntity track, MelodyBridgeDbContext db,
         string? onlyProfileId = null, CancellationToken ct = default)
+        => ArchiveExtraCopiesCoreAsync(track, db, onlyProfileId, reconcileManaged: true, ct);
+
+    private async Task<ArchiveCopyResult> ArchiveExtraCopiesCoreAsync(
+        TrackEntity track, MelodyBridgeDbContext db,
+        string? onlyProfileId, bool reconcileManaged, CancellationToken ct)
     {
         var playlist = track.PlaylistEntityId is { Length: > 0 } playlistId
             ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == playlistId, ct)
@@ -73,29 +78,18 @@ public sealed class ArchiveCopyService
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var downloadFolder = PlaylistRules.ResolvePlaylistFolder(
-            playlist?.TargetDirectory, musicPath, playlist?.Name, playlistFolders);
-        var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
-        // The download folder is already inside an archive root: the primary
-        // file is the archive copy. Regular copies pause without touching
-        // the saved selection or the copy rows that already exist. A managed
-        // Jellyfin link still runs unless it would write into that same tree.
-        var archivePaused = PlaylistRules.PathIsUnder(downloadFolder, archiveRoots);
+            playlist, musicPath, playlistFolders);
         var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
         var archivesOff = selection is null && playlist is { ArchiveEnabled: false };
+        var publishEnabled = playlist?.PublishToMediaServer ?? true;
         if (archivesOff && onlyProfileId is not null)
         {
-            // A one-profile backfill only owns that profile's row, and this
-            // playlist writes no archive copies. The managed Jellyfin
-            // library is the exception: it is not a playlist choice.
             var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
                 .AnyAsync(profile => profile.Id == onlyProfileId
                     && profile.AlwaysInclude, ct);
             if (!alwaysInclude) return new ArchiveCopyResult(false, false);
         }
 
-        // A one-profile backfill for a profile this playlist does not use
-        // must be a no-op. Otherwise the empty profile list below would be
-        // mistaken for "no profiles at all" and wipe the selected rows.
         if (onlyProfileId is not null
             && selection is not null
             && !selection.Contains(onlyProfileId, StringComparer.Ordinal))
@@ -110,9 +104,6 @@ public sealed class ArchiveCopyService
             .OrderBy(profile => profile.Priority)
             .ThenBy(profile => profile.Name)
             .ToListAsync(ct);
-        // Downloads is a temporary holding folder: user archive profiles are
-        // disabled on it. Only the managed Jellyfin library of its chosen
-        // connection receives links.
         if (playlist is { IsSystemDownloads: true })
         {
             var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
@@ -134,9 +125,13 @@ public sealed class ArchiveCopyService
         else if (archivesOff)
             profiles = profiles.Where(profile => profile.AlwaysInclude).ToList();
 
-        // A managed source is a dependency even when the playlist does not
-        // tick that archive. Build it in the same pass so the managed copy
-        // has bytes to link.
+        if (playlist is { IsSystemDownloads: false } && !publishEnabled)
+        {
+            profiles = profiles
+                .Where(profile => !profile.AlwaysInclude && profile.ManagedBy is null)
+                .ToList();
+        }
+
         var sourceIds = profiles
             .Select(profile => profile.SourceProfileId?.Trim())
             .Where(id => !string.IsNullOrWhiteSpace(id)
@@ -153,27 +148,28 @@ public sealed class ArchiveCopyService
             if (source is not null) profiles.Add(source);
         }
 
-        if (archivePaused)
-        {
-            // Regular destinations add nothing here: the bytes are already
-            // archive bytes. Only an always-included managed library may
-            // still receive a link, and not when its target sits inside the
-            // same tree the playlist already writes to.
-            profiles = profiles
-                .Where(profile => profile.AlwaysInclude
-                    && profile.ManagedBy is not null)
-                .Where(profile =>
+        var skippedSelfProfileIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        profiles = profiles
+            .Where(profile =>
+            {
+                var folder = PlaylistRules.ResolveProfileFolder(
+                    profile.RootPath, profile.Layout, playlist?.Name, playlistFolders,
+                    track.AlbumArtist, track.Artist, track.Album);
+                var isSelf = !string.IsNullOrWhiteSpace(downloadFolder)
+                    && ((!string.IsNullOrWhiteSpace(profile.RootPath)
+                            && PlaylistRules.PathIsUnder(downloadFolder, new[] { profile.RootPath }))
+                        || (!string.IsNullOrWhiteSpace(folder)
+                            && PlaylistRules.PathIsUnder(folder, new[] { downloadFolder })));
+                if (isSelf)
                 {
-                    var folder = PlaylistRules.ResolveProfileFolder(
-                        profile.RootPath, profile.Layout, playlist?.Name, playlistFolders,
-                        track.AlbumArtist, track.Artist, track.Album);
-                    if (folder.Length == 0) return false;
-                    if (PlaylistRules.PathIsUnder(folder, new[] { downloadFolder })) return false;
-                    return string.IsNullOrWhiteSpace(profile.RootPath)
-                        || !PlaylistRules.PathIsUnder(downloadFolder, new[] { profile.RootPath });
-                })
-                .ToList();
-        }
+                    skippedSelfProfileIds.Add(profile.Id);
+                    return false;
+                }
+                if (profile.AlwaysInclude && profile.ManagedBy is not null && folder.Length == 0)
+                    return false;
+                return true;
+            })
+            .ToList();
 
         // A source archive must be written before the profile that links
         // from it, regardless of the order the user created them in.
@@ -211,31 +207,27 @@ public sealed class ArchiveCopyService
         // changing the configuration must not delete a library. The same
         // applies when the playlist turned archive copies off, except for
         // the always-included managed Jellyfin library.
-        if ((selection is not null || archivesOff) && onlyProfileId is null
-            && !archivePaused)
+        if ((selection is not null || archivesOff || !publishEnabled) && onlyProfileId is null)
         {
             var allowed = profiles.Select(profile => profile.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var stale = existingRows
-                .Where(row => !allowed.Contains(row.ProfileId))
+                .Where(row => !allowed.Contains(row.ProfileId)
+                    && !skippedSelfProfileIds.Contains(row.ProfileId))
                 .ToList();
             if (stale.Count > 0)
             {
                 await ClearWarningsForProfilesAsync(
                     db, track, stale.Select(row => row.ProfileId), ct);
                 db.TrackArchiveCopies.RemoveRange(stale);
-                existingRows.RemoveAll(row => !allowed.Contains(row.ProfileId));
+                existingRows.RemoveAll(row => !allowed.Contains(row.ProfileId)
+                    && !skippedSelfProfileIds.Contains(row.ProfileId));
             }
         }
 
         if (profiles.Count == 0)
         {
-            // While a playlist downloads into an archive root, its copy rows
-            // are left exactly as they are. Rebuilding happens when the
-            // playlist moves back to a normal library folder.
-            if (archivePaused) return new ArchiveCopyResult(false, false);
-            // A deleted profile must not leave dead rows behind. A
-            // one-profile backfill only touches that profile's row.
+            if (skippedSelfProfileIds.Count > 0) return new ArchiveCopyResult(false, false);
             var stale = onlyProfileId is null
                 ? existingRows
                 : existingRows.Where(row => string.Equals(
@@ -270,14 +262,16 @@ public sealed class ArchiveCopyService
             }
 
             var sourcePath = ResolveSourcePath(track, profile, sourcePaths);
-            if (archivePaused && profile.AlwaysInclude && profile.ManagedBy is not null
+            if (profile.AlwaysInclude && profile.ManagedBy is not null
                 && (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath)))
             {
-                // The regular profile that would have fed this managed link
-                // is paused because the primary already sits in an archive
-                // root. Use those archive bytes as the source instead of
-                // writing the duplicate copy the pause policy forbids.
-                sourcePath = track.CurrentPath;
+                if (!string.IsNullOrWhiteSpace(profile.SourceProfileId)
+                    && (skippedSelfProfileIds.Contains(profile.SourceProfileId)
+                        || (string.Equals(profile.SourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal)
+                            && !string.IsNullOrWhiteSpace(downloadFolder))))
+                {
+                    sourcePath = track.CurrentPath;
+                }
             }
             if (string.IsNullOrWhiteSpace(sourcePath)
                 && !string.IsNullOrWhiteSpace(profile.SourceProfileId)
@@ -418,6 +412,24 @@ public sealed class ArchiveCopyService
 
                     if (!adopted)
                     {
+                        var crossDiskDenied = false;
+                        if (profile.ManagedBy is not null
+                            && profile.HardLink
+                            && ArchiveCopier.NormalizeFormat(profile.Format) == "auto"
+                            && !HardLinks.SameFileSystem(sourcePath, folder)
+                            && !await IsCrossDiskCopyAllowedAsync(profile, playlist, ct))
+                        {
+                            crossDiskDenied = true;
+                        }
+
+                        if (crossDiskDenied)
+                        {
+                            Fail(row, track, profile,
+                                "different disk than managed Jellyfin library; allow cross-disk copies on this playlist or point Jellyfin directly at its folder");
+                            await db.SaveChangesAsync(ct);
+                            continue;
+                        }
+
                         if (isSourceSwitch
                             && PlaylistRules.PathEquals(target, previousPath)
                             && File.Exists(target)
@@ -437,7 +449,11 @@ public sealed class ArchiveCopyService
                             expectedDuration: track.DurationMs is > 0
                                 ? TimeSpan.FromMilliseconds(track.DurationMs.Value)
                                 : null,
-                            targetPath: target);
+                            targetPath: target,
+                            albumArtist: track.AlbumArtist,
+                            lyrics: track.Lyrics,
+                            isrc: track.Isrc,
+                            recordingMbid: track.RecordingMbid);
 
                         if (result.Ok)
                         {
@@ -449,10 +465,6 @@ public sealed class ArchiveCopyService
                             row.UpdatedAt = DateTime.UtcNow;
                             if (result.Unverified)
                             {
-                                // The file is there but ffprobe could not
-                                // check it. Keep the row and name the state,
-                                // so the next backfill checks it again
-                                // instead of trusting it.
                                 row.Warning = result.Reason ?? "could not verify the copy";
                                 WarnUnverified(track, profile.Name, row.Warning);
                             }
@@ -511,7 +523,259 @@ public sealed class ArchiveCopyService
                 fileSystemChanged = true;
             }
         }
+        if (reconcileManaged && track.MelodyId is { Length: > 0 } melodyId)
+        {
+            if (await ReconcileCanonicalManagedLinksCoreAsync(db, [melodyId], ct))
+                fileSystemChanged = true;
+        }
         return new ArchiveCopyResult(true, fileSystemChanged);
+    }
+
+    /// <summary>
+    /// Ensures each active managed media server library holds at most one
+    /// canonical link/copy per recording (<c>MelodyId</c>), choosing the
+    /// highest-quality surviving published track and restoring the best
+    /// surviving lower-quality copy if a higher-quality file was removed.
+    /// </summary>
+    public async Task<bool> ReconcileCanonicalManagedLinksAsync(
+        IEnumerable<string> melodyIds, CancellationToken ct = default)
+    {
+        var ids = melodyIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (ids.Count == 0) return false;
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await ReconcileCanonicalManagedLinksCoreAsync(db, ids, ct);
+    }
+
+    private async Task<bool> ReconcileCanonicalManagedLinksCoreAsync(
+        MelodyBridgeDbContext db, IReadOnlyList<string> melodyIds, CancellationToken ct)
+    {
+        var ids = melodyIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (ids.Count == 0) return false;
+
+        var managedProfiles = await db.ArchiveProfiles.AsNoTracking()
+            .Where(profile => profile.Enabled && profile.ManagedBy != null && profile.RootPath != "")
+            .OrderBy(profile => profile.Priority)
+            .ThenBy(profile => profile.Name)
+            .ToListAsync(ct);
+        if (managedProfiles.Count == 0) return false;
+
+        var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+        var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+        var changed = false;
+
+        foreach (var melodyId in ids)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var tracks = await db.Tracks
+                .Where(t => t.MelodyId == melodyId)
+                .ToListAsync(ct);
+            if (tracks.Count == 0) continue;
+
+            var playlistIds = tracks
+                .Where(t => !string.IsNullOrWhiteSpace(t.PlaylistEntityId))
+                .Select(t => t.PlaylistEntityId!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            var playlists = playlistIds.Count == 0
+                ? new Dictionary<string, PlaylistEntity>(StringComparer.Ordinal)
+                : await db.Playlists.AsNoTracking()
+                    .Where(p => playlistIds.Contains(p.Id))
+                    .ToDictionaryAsync(p => p.Id, StringComparer.Ordinal, ct);
+
+            var trackIds = tracks.Select(t => t.Id).ToList();
+            var managedIds = managedProfiles.Select(p => p.Id).ToList();
+
+            foreach (var profile in managedProfiles)
+            {
+                var eligible = tracks
+                    .Where(track => track.DownloadStatus == "downloaded"
+                        && track.ReviewKind == null
+                        && !string.IsNullOrWhiteSpace(track.CurrentPath)
+                        && File.Exists(track.CurrentPath))
+                    .Select(track =>
+                    {
+                        playlists.TryGetValue(track.PlaylistEntityId ?? string.Empty, out var playlist);
+                        return (Track: track, Playlist: playlist);
+                    })
+                    .Where(item => IsEligibleForManagedProfile(
+                        item.Playlist, profile, musicPath, playlistFolders))
+                    .OrderByDescending(item => DedupQuality.QualityRank(
+                        FormatOf(item.Track), item.Track.Bitrate))
+                    .ThenByDescending(item => item.Track.IsHardLink == false)
+                    .ThenByDescending(item => item.Track.LastSeenAt ?? DateTime.MinValue)
+                    .ToList();
+
+                var winner = eligible.FirstOrDefault().Track;
+                if (winner is null) continue;
+
+                var existingCopies = await db.TrackArchiveCopies
+                    .Where(copy => trackIds.Contains(copy.TrackId)
+                        && copy.ProfileId == profile.Id)
+                    .ToListAsync(ct);
+
+                var winnerCopy = existingCopies.FirstOrDefault(copy => copy.TrackId == winner.Id);
+                var winnerReady = winnerCopy is not null
+                    && !string.IsNullOrWhiteSpace(winnerCopy.Path)
+                    && string.IsNullOrEmpty(winnerCopy.Warning)
+                    && File.Exists(winnerCopy.Path)
+                    && new FileInfo(winnerCopy.Path).Length > 0;
+
+                if (!winnerReady)
+                {
+                    var result = await ArchiveExtraCopiesCoreAsync(
+                        winner, db, onlyProfileId: profile.Id, reconcileManaged: false, ct);
+                    changed |= result.FileSystemChanged;
+
+                    winnerCopy = await db.TrackArchiveCopies
+                        .FirstOrDefaultAsync(copy => copy.TrackId == winner.Id
+                            && copy.ProfileId == profile.Id, ct);
+                }
+
+                var winnerPath = winnerCopy?.Path;
+                if (string.IsNullOrWhiteSpace(winnerPath)
+                    || !string.IsNullOrEmpty(winnerCopy?.Warning)
+                    || !File.Exists(winnerPath))
+                {
+                    continue;
+                }
+
+                var staleCopies = existingCopies
+                    .Where(copy => copy.TrackId != winner.Id
+                        && !PlaylistRules.PathEquals(copy.Path, winnerPath))
+                    .ToList();
+                if (staleCopies.Count == 0) continue;
+
+                var staleTrackIds = staleCopies.Select(copy => copy.TrackId).ToHashSet();
+                foreach (var stale in staleCopies)
+                {
+                    db.TrackArchiveCopies.Remove(stale);
+                }
+                await db.SaveChangesAsync(ct);
+
+                var tracksById = tracks.ToDictionary(t => t.Id);
+                foreach (var stale in staleCopies)
+                {
+                    var oldPath = stale.Path;
+                    if (string.IsNullOrWhiteSpace(oldPath)
+                        || PlaylistRules.PathEquals(oldPath, winnerPath)
+                        || !File.Exists(oldPath))
+                    {
+                        continue;
+                    }
+
+                    string? fullOld = null;
+                    string? fullRoot = null;
+                    try
+                    {
+                        fullOld = Path.GetFullPath(oldPath);
+                        fullRoot = Path.GetFullPath(profile.RootPath);
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    if (!IsUnder(fullOld, fullRoot)) continue;
+
+                    if (tracksById.TryGetValue(stale.TrackId, out var ownerTrack)
+                        && (PlaylistRules.PathEquals(oldPath, ownerTrack.CurrentPath)
+                            || PlaylistRules.PathEquals(oldPath, ownerTrack.ArchivePath)))
+                    {
+                        continue;
+                    }
+
+                    if (await OwnedElsewhereAsync(db, stale.TrackId, oldPath, ct))
+                        continue;
+
+                    using var oldLock = await PathLockTable.Shared.AcquireAsync(oldPath, ct);
+                    try
+                    {
+                        File.Delete(oldPath);
+                        changed = true;
+                        PruneManagedEmptyParents(oldPath, profile.RootPath);
+                        _logger.LogInformation(
+                            "Canonical managed library removed lower-quality link {OldPath} (superseded by {WinnerPath})",
+                            oldPath, winnerPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex,
+                            "Could not remove superseded managed library link {Path}", oldPath);
+                    }
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    private static string FormatOf(TrackEntity track)
+        => !string.IsNullOrWhiteSpace(track.MediaType)
+            ? track.MediaType.Trim().TrimStart('.').ToLowerInvariant()
+            : Path.GetExtension(track.CurrentPath ?? string.Empty).TrimStart('.').ToLowerInvariant();
+
+    private static bool IsEligibleForManagedProfile(
+        PlaylistEntity? playlist, ArchiveProfileEntity profile,
+        string musicPath, bool playlistFolders)
+    {
+        if (playlist is { IsSystemDownloads: true })
+        {
+            var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } cid
+                ? "jellyfin:" + cid
+                : null;
+            return wantedOwner is not null
+                && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal);
+        }
+
+        if (playlist is not null && !playlist.PublishToMediaServer)
+            return false;
+
+        var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
+        if (selection is not null && !profile.AlwaysInclude
+            && !selection.Contains(profile.Id, StringComparer.Ordinal))
+        {
+            return false;
+        }
+        if (selection is null && playlist is { ArchiveEnabled: false } && !profile.AlwaysInclude)
+            return false;
+
+        var downloadFolder = PlaylistRules.ResolvePlaylistFolder(
+            playlist, musicPath, playlistFolders);
+        if (!string.IsNullOrWhiteSpace(downloadFolder)
+            && !string.IsNullOrWhiteSpace(profile.RootPath)
+            && PlaylistRules.PathIsUnder(downloadFolder, new[] { profile.RootPath }))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private static void PruneManagedEmptyParents(string filePath, string rootPath)
+    {
+        try
+        {
+            var fullRoot = Path.GetFullPath(rootPath);
+            var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+            while (!string.IsNullOrEmpty(dir)
+                && !PlaylistRules.PathEquals(dir, fullRoot)
+                && IsUnder(dir, fullRoot))
+            {
+                if (Directory.EnumerateFileSystemEntries(dir).Any())
+                    break;
+                Directory.Delete(dir);
+                dir = Path.GetDirectoryName(dir);
+            }
+        }
+        catch
+        {
+            // Best effort.
+        }
     }
 
     /// <summary>
@@ -625,7 +889,7 @@ public sealed class ArchiveCopyService
                 {
                     if (File.Exists(target))
                         target = FileMove.UniqueTarget(Path.GetDirectoryName(target)!, Path.GetFileName(target));
-                    FileMove.MoveAcrossDevices(full, target);
+                    FileMove.MoveVerifiedAcrossDevices(full, target);
                     copy.SizeBytes = new FileInfo(target).Length;
                     moved++;
                 }
@@ -805,6 +1069,9 @@ public sealed class ArchiveCopyService
             {
                 playlist.Id,
                 playlist.Name,
+                playlist.TargetDirectory,
+                playlist.UsePlaylistSubfolder,
+                playlist.PublishToMediaServer,
                 playlist.ArchiveProfileIds,
                 playlist.ArchiveEnabled,
                 playlist.IsSystemDownloads,
@@ -812,6 +1079,7 @@ public sealed class ArchiveCopyService
             })
             .ToListAsync(ct);
         var playlists = playlistRows.ToDictionary(playlist => playlist.Id, StringComparer.Ordinal);
+        var musicPath = await _settings.GetAsync("music_path", "/music", ct);
 
         var copyRows = await db.TrackArchiveCopies.AsNoTracking()
             .Where(copy => copy.ProfileId == profile.Id)
@@ -837,6 +1105,26 @@ public sealed class ArchiveCopyService
         foreach (var track in tracks)
         {
             playlists.TryGetValue(track.PlaylistEntityId ?? "", out var playlist);
+            if (playlist is { IsSystemDownloads: false, PublishToMediaServer: false }
+                && (profile.AlwaysInclude || profile.ManagedBy is not null))
+            {
+                continue;
+            }
+            var downloadFolder = playlist is null
+                ? string.Empty
+                : playlist.IsSystemDownloads
+                    ? (!string.IsNullOrWhiteSpace(playlist.TargetDirectory)
+                        ? PlaylistRules.TrimTrailingSeparators(playlist.TargetDirectory)
+                        : Path.Combine(PlaylistRules.TrimTrailingSeparators(musicPath),
+                            PlaylistRules.FolderNameFor(playlist.Name)))
+                    : PlaylistRules.ResolvePlaylistFolderWithSubfolder(
+                        playlist.TargetDirectory, musicPath, playlist.Name, playlist.UsePlaylistSubfolder);
+            if (!string.IsNullOrWhiteSpace(downloadFolder)
+                && !string.IsNullOrWhiteSpace(profile.RootPath)
+                && PlaylistRules.PathIsUnder(downloadFolder, new[] { profile.RootPath }))
+            {
+                continue;
+            }
             // The managed library of a connection other than Downloads'
             // target is not this playlist's destination.
             if (playlist is { IsSystemDownloads: true } && profile.ManagedBy is not null)
@@ -886,10 +1174,11 @@ public sealed class ArchiveCopyService
                 ? track.CurrentPath
                 : string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive,
                     StringComparison.Ordinal)
-                    ? track.ArchivePath
+                    ? (string.IsNullOrWhiteSpace(track.ArchivePath) && profile.AlwaysInclude && profile.ManagedBy is not null
+                        ? track.CurrentPath : track.ArchivePath)
                     : sourcePaths.TryGetValue(track.Id, out var namedSource)
                         ? namedSource
-                        : null;
+                        : (profile.AlwaysInclude && profile.ManagedBy is not null ? track.CurrentPath : null);
             if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
             {
                 if (string.IsNullOrWhiteSpace(sourceProfileId)) continue;
@@ -1169,6 +1458,22 @@ public sealed class ArchiveCopyService
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(existing => !existing.StartsWith(failed, StringComparison.Ordinal)
                 && !existing.StartsWith(unverified, StringComparison.Ordinal));
+    }
+
+    private async Task<bool> IsCrossDiskCopyAllowedAsync(
+        ArchiveProfileEntity profile, PlaylistEntity? playlist, CancellationToken ct)
+    {
+        if (playlist?.AllowCrossDiskPublishCopy == true)
+            return true;
+        if (profile.ManagedBy is { Length: > 0 } managedBy
+            && managedBy.StartsWith("jellyfin:", StringComparison.Ordinal))
+        {
+            var connectionId = managedBy["jellyfin:".Length..];
+            var server = await new MediaServerProfileStore(_settings).FindAsync(connectionId, ct);
+            if (server?.JellyfinLibraryAllowCopies == true)
+                return true;
+        }
+        return false;
     }
 
     private static bool IsUnder(string path, string root)

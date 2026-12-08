@@ -366,9 +366,15 @@ public class DownloadManager : IDownloadManager
         => _lastAttemptedPlugin.TryGetValue(melodyId, out var id) ? id : null;
 
     /// <inheritdoc />
-    public async Task<string?> DownloadAsync(string sourceUrl, string outputDirectory, string melodyId, CancellationToken ct = default)
+    public Task<string?> DownloadAsync(string sourceUrl, string outputDirectory, string melodyId, CancellationToken ct = default)
+        => DownloadAsync(sourceUrl, outputDirectory, melodyId, quality: null, ct);
+
+    /// <inheritdoc />
+    public async Task<string?> DownloadAsync(
+        string sourceUrl, string outputDirectory, string melodyId,
+        DownloadQuality? quality, CancellationToken ct = default)
     {
-        // Direct URL case: let plugins download the URL as-is.
+        // Direct URL case: let plugins download the URL as-is (with optional quality filter).
         string? lastError = null;
         foreach (var downloader in _registry.GetEnabled())
         {
@@ -379,7 +385,7 @@ public class DownloadManager : IDownloadManager
 
             try
             {
-                var result = await downloader.DownloadAsync(sourceUrl, outputDirectory, melodyId, null, ct);
+                var result = await downloader.DownloadAsync(sourceUrl, outputDirectory, melodyId, quality, ct);
                 _auth?.Observe(downloader);
                 if (result.Success && result.FilePath is not null)
                 {

@@ -87,6 +87,7 @@ public class PlaylistStoreDedupTests
             Name = "Playlist A",
             SourceUrl = "https://example.com/a",
             TargetDirectory = dirA,
+            UsePlaylistSubfolder = false,
             PreferredFormat = "mp3:320",
             Tracks = new List<TrackEntity>
             {
@@ -110,6 +111,7 @@ public class PlaylistStoreDedupTests
             Name = "Playlist B",
             SourceUrl = "https://example.com/b",
             TargetDirectory = dirB,
+            UsePlaylistSubfolder = false,
             PreferredFormat = preferredB,
             Tracks = new List<TrackEntity>
             {
@@ -266,29 +268,31 @@ public class PlaylistStoreDedupTests
     [Test]
     public async Task Dedup_DifferentArchiveFormat_MakesThisPlaylistsOwnCopy()
     {
-        // The original's archive is an mp3; this playlist wants flac. The
-        // bytes must not be linked in, or the green archive check would be
-        // green for the wrong format.
+        // The original's archive is a FLAC; this playlist wants mp3 (valid
+        // downsample). The bytes must not be linked in, or the green archive
+        // check would be green for the wrong format.
         var ffmpeg = MelodyBridge.Infrastructure.Audio.SpectrumAnalyzer.FindBinary("ffmpeg");
         if (ffmpeg is null) Assert.Ignore("ffmpeg is not installed on this machine");
 
         var (dirA, dirB, _) = SetupTwoPlaylists();
-        var sourceFile = Path.Combine(dirA, "song.mp3");
-        File.WriteAllBytes(sourceFile, TestAudio.MinimalMp3());
+        var sourceFile = Path.Combine(dirA, "song.flac");
+        if (!MakeFlac(sourceFile))
+            Assert.Ignore("ffmpeg could not produce a FLAC fixture");
 
         var archiveDir = Path.Combine(_root, "archive");
         Directory.CreateDirectory(archiveDir);
-        var aArchive = Path.Combine(archiveDir, "Shared Song.mp3");
+        var aArchive = Path.Combine(archiveDir, "Shared Song.flac");
         File.Copy(sourceFile, aArchive);
 
-        var (trackAId, trackBId) = await SeedSharedTrack(dirA, dirB, sourceFile);
+        var (trackAId, trackBId) = await SeedSharedTrack(dirA, dirB, sourceFile,
+            formatA: "flac", bitrateA: 900, preferredB: "flac");
         await using (var db = _factory.CreateDbContext())
         {
             var a = await db.Tracks.FirstAsync(t => t.Id == trackAId);
             a.ArchivePath = aArchive;
             var b = await db.Playlists.FirstAsync(p => p.Id == "pl-b");
             b.ArchiveDirectory = archiveDir;
-            b.ArchiveFormat = "flac";
+            b.ArchiveFormat = "mp3";
             await db.SaveChangesAsync();
         }
 
@@ -299,7 +303,7 @@ public class PlaylistStoreDedupTests
         var row = ReadTrack(_factory, trackBId);
         Assert.That(row!.ArchivePath, Is.Not.EqualTo(aArchive),
             "a differently formatted archive is not linked in silently");
-        Assert.That(row.ArchivePath, Does.EndWith(".flac"),
+        Assert.That(row.ArchivePath, Does.EndWith(".mp3"),
             "this playlist gets its own copy in its configured format");
         Assert.That(File.Exists(row.ArchivePath), Is.True);
         Assert.That(new HardLinkService().LinkCount(aArchive), Is.EqualTo(1),
@@ -350,9 +354,10 @@ public class PlaylistStoreDedupTests
     [Test]
     public async Task QualityMismatch_PausesForReviewInsteadOfGuessing()
     {
-        // Playlist A holds an mp3 at 320; playlist B wants flac.
-        var (dirA, dirB, sourceFile) = SetupTwoPlaylists(format: "mp3");
-        var (_, trackBId) = await SeedSharedTrack(dirA, dirB, sourceFile, preferredB: "flac");
+        // Downgrade/sidegrade review: Playlist A holds a FLAC; playlist B wants mp3:320.
+        var (dirA, dirB, sourceFile) = SetupTwoPlaylists(format: "flac", bitrate: 900);
+        var (_, trackBId) = await SeedSharedTrack(dirA, dirB, sourceFile,
+            formatA: "flac", bitrateA: 900, preferredB: "mp3:320");
 
         var store = NewStore(new ThrowingDownloader());
 
@@ -405,8 +410,9 @@ public class PlaylistStoreDedupTests
     [Test]
     public async Task ResolveReview_HardlinkExisting_LinksAndMarksTheRow()
     {
-        var (dirA, dirB, sourceFile) = SetupTwoPlaylists();
-        var (_, trackBId) = await SeedSharedTrack(dirA, dirB, sourceFile, preferredB: "flac");
+        var (dirA, dirB, sourceFile) = SetupTwoPlaylists(format: "flac", bitrate: 900);
+        var (_, trackBId) = await SeedSharedTrack(dirA, dirB, sourceFile,
+            formatA: "flac", bitrateA: 900, preferredB: "mp3:320");
         var store = NewStore(new ThrowingDownloader());
         await store.DownloadMissingAsync("pl-b");
 
@@ -428,10 +434,11 @@ public class PlaylistStoreDedupTests
     [Test]
     public async Task ResolveReview_DownloadNew_LeavesTheLinkAloneAndDownloads()
     {
-        var (dirA, dirB, sourceFile) = SetupTwoPlaylists();
-        var (_, trackBId) = await SeedSharedTrack(dirA, dirB, sourceFile, preferredB: "flac");
+        var (dirA, dirB, sourceFile) = SetupTwoPlaylists(format: "flac", bitrate: 900);
+        var (_, trackBId) = await SeedSharedTrack(dirA, dirB, sourceFile,
+            formatA: "flac", bitrateA: 900, preferredB: "mp3:320");
         var store = NewStore(new ThrowingDownloader());
-        await store.DownloadMissingAsync("pl-b"); // pauses as flac-vs-mp3
+        await store.DownloadMissingAsync("pl-b"); // pauses as mp3-vs-flac
 
         var resolved = await store.ResolveReviewAsync(trackBId, hardlinkExisting: false);
 
@@ -448,8 +455,8 @@ public class PlaylistStoreDedupTests
 
         // The download the UI triggers right after the resolve must now
         // actually run: the decision skips the dedup check once.
-        var fileToServe = Path.Combine(_root, "serve.flac");
-        if (!MakeFlac(fileToServe) || MelodyBridge.Infrastructure.Audio.SpectrumAnalyzer.FindFfprobe() is null)
+        var fileToServe = Path.Combine(_root, "serve.mp3");
+        if (!MakeMp3_320(fileToServe) || MelodyBridge.Infrastructure.Audio.SpectrumAnalyzer.FindFfprobe() is null)
             Assert.Ignore("ffmpeg or ffprobe is not installed on this machine");
         var downloadStore = NewStore(new ServingDownloader(fileToServe));
 
@@ -461,6 +468,31 @@ public class PlaylistStoreDedupTests
         Assert.That(row!.DownloadStatus, Is.EqualTo("downloaded"));
         Assert.That(row.SkipDedup, Is.False, "the one-shot decision is consumed");
         Assert.That(row.IsHardLink, Is.False, "a freshly downloaded file is not a link");
+    }
+
+    /// <summary>A real 320 kbps MP3 for the fresh-download path; false without ffmpeg.</summary>
+    private static bool MakeMp3_320(string path)
+    {
+        var ffmpeg = MelodyBridge.Infrastructure.Audio.SpectrumAnalyzer.FindBinary("ffmpeg");
+        if (ffmpeg is null) return false;
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = ffmpeg,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in new[]
+        {
+            "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-c:a", "libmp3lame", "-b:a", "320k", path,
+        })
+            psi.ArgumentList.Add(arg);
+        using var proc = System.Diagnostics.Process.Start(psi);
+        if (proc is null) return false;
+        proc.StandardError.ReadToEnd();
+        proc.WaitForExit(30000);
+        return proc.ExitCode == 0 && File.Exists(path);
     }
 
     /// <summary>A real FLAC for the fresh-download path; false without ffmpeg.</summary>
@@ -619,6 +651,7 @@ public class PlaylistStoreDedupTests
         public Task<DownloaderDownloadResult> DownloadAsync(string sourceUrl, string outputDirectory, string? melodyId, DownloadQuality? quality = null, CancellationToken ct = default)
         {
             Calls++;
+            Directory.CreateDirectory(outputDirectory);
             var path = Path.Combine(outputDirectory, Path.GetFileName(file));
             File.Copy(file, path, overwrite: true);
             return Task.FromResult(new DownloaderDownloadResult(true, path, null));

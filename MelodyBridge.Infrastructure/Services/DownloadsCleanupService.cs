@@ -33,6 +33,7 @@ public sealed class DownloadsCleanupService
     private readonly LiveTrackClaims _claims;
     private readonly DataChangeTracker? _changes;
     private readonly ILogger<DownloadsCleanupService> _logger;
+    private readonly ArchiveCopyService? _archiveCopies;
 
     public DownloadsCleanupService(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -43,7 +44,8 @@ public sealed class DownloadsCleanupService
         SettingsStore settings,
         ILogger<DownloadsCleanupService> logger,
         LiveTrackClaims? claims = null,
-        DataChangeTracker? changes = null)
+        DataChangeTracker? changes = null,
+        ArchiveCopyService? archiveCopies = null)
     {
         _dbFactory = dbFactory;
         _downloads = downloads;
@@ -54,6 +56,7 @@ public sealed class DownloadsCleanupService
         _claims = claims ?? new LiveTrackClaims();
         _changes = changes;
         _logger = logger;
+        _archiveCopies = archiveCopies;
     }
 
     public async Task<DownloadsCleanupResult> RunAsync(CancellationToken ct = default)
@@ -68,7 +71,7 @@ public sealed class DownloadsCleanupService
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var downloadsFolder = PlaylistRules.ResolvePlaylistFolder(
-            playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+            playlist, musicPath, playlistFolders);
         var managed = await _downloads.GetManagedConnectionAsync(ct);
         var managedProfile = managed is null
             ? null
@@ -135,6 +138,7 @@ public sealed class DownloadsCleanupService
         var removedFiles = 0;
         var keptUsedElsewhere = 0;
         long bytesFreed = 0;
+        var affectedMelodyIds = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var candidate in rows.Where(row => candidates.Contains(row.Id)))
         {
@@ -152,9 +156,17 @@ public sealed class DownloadsCleanupService
                 removedFiles += outcome.FilesRemoved;
                 bytesFreed += outcome.BytesFreed;
                 scanNeeded |= outcome.ManagedFileDeleted;
+                if (!string.IsNullOrWhiteSpace(candidate.MelodyId))
+                    affectedMelodyIds.Add(candidate.MelodyId);
                 otherTracks.RemoveAll(track => track.Id == candidate.Id);
                 otherCopies.RemoveAll(copy => copy.TrackId == candidate.Id);
             }
+        }
+
+        if (_archiveCopies is not null && affectedMelodyIds.Count > 0)
+        {
+            if (await _archiveCopies.ReconcileCanonicalManagedLinksAsync(affectedMelodyIds, ct))
+                scanNeeded = true;
         }
 
         if (removedTracks > 0)

@@ -145,7 +145,7 @@ public sealed class ManualDownloadService
     /// </summary>
     public async Task<ManualDownloadResult> DownloadUrlAsync(
         string url, string? artist, string? title, string? targetDirectory,
-        string? playlistId = null, CancellationToken ct = default)
+        string? playlistId = null, DownloadQuality? quality = null, CancellationToken ct = default)
     {
         using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
         if (!TryParseLink(url, out var uri))
@@ -174,7 +174,7 @@ public sealed class ManualDownloadService
         string? path;
         try
         {
-            path = await _downloads.DownloadAsync(uri.ToString(), directory.Path!, melodyId, ct);
+            path = await _downloads.DownloadAsync(uri.ToString(), directory.Path!, melodyId, quality, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

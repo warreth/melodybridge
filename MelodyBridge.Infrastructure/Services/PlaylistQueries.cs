@@ -23,6 +23,7 @@ internal sealed class PlaylistQueries
     /// spectrum verdict with them so a check that was skipped or ran with
     /// older rules can be settled from the UI.</summary>
     private readonly Func<Audio.VerificationOptions> _verification;
+    private readonly ArchiveCopyService? _archiveCopies;
 
     public PlaylistQueries(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -31,7 +32,8 @@ internal sealed class PlaylistQueries
         LyricsResolver? lyrics,
         ILogger logger,
         DataChangeTracker? changes = null,
-        Func<Audio.VerificationOptions>? verification = null)
+        Func<Audio.VerificationOptions>? verification = null,
+        ArchiveCopyService? archiveCopies = null)
     {
         _dbFactory = dbFactory;
         _settings = settings;
@@ -40,6 +42,7 @@ internal sealed class PlaylistQueries
         _logger = logger;
         _changes = changes ?? new DataChangeTracker();
         _verification = verification ?? (() => new Audio.VerificationOptions(Audio.SpectrumMode.Off));
+        _archiveCopies = archiveCopies;
     }
 
     /// <summary>All persisted playlists (without tracks), newest sync first.
@@ -198,8 +201,11 @@ internal sealed class PlaylistQueries
             playlist.TrackCount = await db.Tracks.CountAsync(
                 t => t.PlaylistEntityId == playlistId && t.Id != trackId, ct);
         }
+        var melodyId = track.MelodyId;
         db.Tracks.Remove(track);
         await db.SaveChangesAsync(ct);
+        if (_archiveCopies is not null && !string.IsNullOrWhiteSpace(melodyId))
+            await _archiveCopies.ReconcileCanonicalManagedLinksAsync([melodyId], ct);
         _changes.Bump();
         return true;
     }
@@ -277,6 +283,7 @@ internal sealed class PlaylistQueries
             }
         }
 
+        var melodyId = track.MelodyId;
         db.TrackArchiveCopies.RemoveRange(extraCopies);
         track.CurrentPath = null;
         track.ArchivePath = null;
@@ -297,6 +304,8 @@ internal sealed class PlaylistQueries
         track.MediaType = null;
         track.LastSeenAt = null;
         await db.SaveChangesAsync(ct);
+        if (_archiveCopies is not null && !string.IsNullOrWhiteSpace(melodyId))
+            await _archiveCopies.ReconcileCanonicalManagedLinksAsync([melodyId], ct);
         _changes.Bump();
         return new TrackFileDeleteResult(hadFiles, null);
     }
@@ -306,8 +315,10 @@ internal sealed class PlaylistQueries
     private static async Task<bool> PathReferencedByOthersAsync(
         MelodyBridgeDbContext db, int trackId, string path, CancellationToken ct)
         => await db.Tracks.AsNoTracking()
-            .AnyAsync(t => t.Id != trackId
-                && (t.CurrentPath == path || t.ArchivePath == path), ct);
+               .AnyAsync(t => t.Id != trackId
+                   && (t.CurrentPath == path || t.ArchivePath == path), ct)
+           || await db.TrackArchiveCopies.AsNoTracking()
+               .AnyAsync(copy => copy.TrackId != trackId && copy.Path == path, ct);
 
     /// <summary>
     /// What deleting a playlist with its files touches: the distinct
@@ -398,6 +409,10 @@ internal sealed class PlaylistQueries
                 LastSyncStatus = p.LastSyncStatus,
                 SyncWarning = p.SyncWarning,
                 TargetDirectory = p.TargetDirectory,
+                UsePlaylistSubfolder = p.UsePlaylistSubfolder,
+                PublishToMediaServer = p.PublishToMediaServer,
+                AllowCrossDiskPublishCopy = p.AllowCrossDiskPublishCopy,
+                CachedSourceCoverUrl = p.CachedSourceCoverUrl,
                 ArchiveDirectory = p.ArchiveDirectory,
                 ArchiveFormat = p.ArchiveFormat,
                 PreferredFormat = p.PreferredFormat,
@@ -584,26 +599,62 @@ internal sealed class PlaylistQueries
                 db, globalArchivePath, playlistId, ct);
         }
 
-        // A normal library folder is where downloads land and a scan sees
-        // them, so it joins the scan locations. A tokenized template
-        // registers its stable part before the token, so a rename cannot
-        // leave a stale child behind. An archive root is storage, not a
-        // library: never register it. The check runs on a real change
-        // only, so an auto-saved schedule does not write on every tick.
+        // A normal library or archive destination folder where downloads land
+        // joins ScanLocations so local scans and reconcilers find its tracks.
         var folderChanged = !PlaylistRules.PathEquals(previousTarget, entity.TargetDirectory)
             || !string.Equals(previousName, entity.Name, StringComparison.Ordinal);
         if (folderChanged && !entity.IsSystem)
         {
             var musicPath = await _settings.GetAsync("music_path", "/music", ct);
             var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
-            var scanLocation = PlaylistRules.ResolveScanLocation(
-                entity.TargetDirectory, musicPath, entity.Name, playlistFolders);
+            var scanLocation = PlaylistRules.ResolveScanLocation(entity, musicPath, playlistFolders);
             if (!string.IsNullOrWhiteSpace(scanLocation) && Path.IsPathFullyQualified(scanLocation))
-            {
-                var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
-                if (!TrackLinker.IsArchivePath(scanLocation, archiveRoots))
-                    await EnsureScanLocationAsync(db, scanLocation, ct);
-            }
+                await EnsureScanLocationAsync(db, scanLocation, ct);
+        }
+
+        await db.SaveChangesAsync(ct);
+        _changes.Bump();
+    }
+
+    public async Task UpdateStoragePolicyAsync(
+        string playlistId, bool? usePlaylistSubfolder,
+        bool? publishToMediaServer, bool? allowCrossDiskPublishCopy,
+        CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var entity = await db.Playlists.FindAsync(new object[] { playlistId }, ct)
+            ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
+
+        if (!entity.IsSystem)
+        {
+            if (usePlaylistSubfolder is { } sub)
+                entity.UsePlaylistSubfolder = sub;
+            if (publishToMediaServer is { } pub)
+                entity.PublishToMediaServer = pub;
+            if (allowCrossDiskPublishCopy is { } copy)
+                entity.AllowCrossDiskPublishCopy = copy;
+
+            var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+            var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+            var scanLocation = PlaylistRules.ResolveScanLocation(entity, musicPath, playlistFolders);
+            if (!string.IsNullOrWhiteSpace(scanLocation) && Path.IsPathFullyQualified(scanLocation))
+                await EnsureScanLocationAsync(db, scanLocation, ct);
+        }
+        else if (entity.IsSystemLiked)
+        {
+            if (usePlaylistSubfolder is { } sub)
+                entity.UsePlaylistSubfolder = sub;
+            if (publishToMediaServer is { } pub)
+                entity.PublishToMediaServer = pub;
+            if (allowCrossDiskPublishCopy is { } copy)
+                entity.AllowCrossDiskPublishCopy = copy;
+        }
+        else if (entity.IsSystemDownloads)
+        {
+            entity.UsePlaylistSubfolder = false;
+            entity.PublishToMediaServer = false;
+            if (allowCrossDiskPublishCopy is { } copy)
+                entity.AllowCrossDiskPublishCopy = copy;
         }
 
         await db.SaveChangesAsync(ct);

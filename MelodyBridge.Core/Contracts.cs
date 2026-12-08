@@ -162,6 +162,9 @@ public record DownloadFallback(bool AllowContainerChange);
 public interface IDownloadManager
 {
     Task<string?> DownloadAsync(string sourceUrl, string outputDirectory, string melodyId, CancellationToken ct = default);
+
+    Task<string?> DownloadAsync(string sourceUrl, string outputDirectory, string melodyId, DownloadQuality? quality, CancellationToken ct = default)
+        => DownloadAsync(sourceUrl, outputDirectory, melodyId, ct);
     /// <summary>
     /// Replaces the live progress entry for a manual download after the file
     /// is renamed and tagged, so the overview shows the path that exists and
@@ -475,22 +478,127 @@ public static class DedupQuality
         var tolerance = FormatEquals(existingFormat, "opus")
             ? DownloadQuality.OpusFloorToleranceKbps
             : 0;
-        return quality.IsWithinBand(existingBitrateKbps, tolerance);
+        if (!quality.IsWithinBand(existingBitrateKbps, tolerance))
+            return false;
+
+        // "High Quality" preset caps at 320 kbps while setting a codec-aware
+        // lossy floor so low-bitrate rips trigger an upgrade instead of linking.
+        if (quality.Format == AudioFormat.Auto && quality.MinKbps is null && quality.MaxKbps == 320
+            && !IsLosslessFormat(existingFormat))
+        {
+            var floor = HighQualityFloorKbps(existingFormat) - tolerance;
+            if (existingBitrateKbps.Value < floor)
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
     /// Container comparison forgiving about codec/container spelling:
-    /// m4a vs aac, ogg vs opus, any casing.
+    /// m4a vs aac, ogg vs opus (preserving explicit vorbis), any casing.
     /// </summary>
     public static bool FormatEquals(string existing, string requested)
     {
         static string Canonical(string f) => f.Trim().TrimStart('.').ToLowerInvariant() switch
         {
             "m4a" or "aac" or "mp4a" => "aac",
+            "ogg vorbis" or "vorbis" => "vorbis",
             "ogg" or "opus" => "opus",
             "mpeg3" or "mpeg" => "mp3",
             var other => other,
         };
         return Canonical(existing) == Canonical(requested);
+    }
+
+    public static bool IsLosslessFormat(string? format)
+    {
+        if (string.IsNullOrWhiteSpace(format))
+            return false;
+        return format.Trim().TrimStart('.').ToLowerInvariant() switch
+        {
+            "flac" or "alac" or "wav" or "aiff" or "aif" or "ape" or "wv" or "dsf" or "dff" => true,
+            _ => false,
+        };
+    }
+
+    public static int HighQualityFloorKbps(string? format)
+    {
+        if (string.IsNullOrWhiteSpace(format))
+            return 192;
+        return format.Trim().TrimStart('.').ToLowerInvariant() switch
+        {
+            "opus" or "ogg" => 128,
+            "m4a" or "aac" or "mp4a" or "vorbis" or "ogg vorbis" => 192,
+            "mp3" or "mpeg" or "mpeg3" => 256,
+            _ => 192,
+        };
+    }
+
+    /// <summary>
+    /// True when the target quality is strictly higher than the existing
+    /// file (for example Opus/MP3 -> FLAC, or low-bitrate lossy -> higher
+    /// lossy tier), so dedup should download an upgrade instead of pausing.
+    /// Downgrades and cross-container sidegrades stay false so quality
+    /// review can ask the user.
+    /// </summary>
+    public static bool IsStrictUpgrade(
+        string? existingFormat, int? existingBitrateKbps, DownloadQuality requested)
+    {
+        if (Matches(existingFormat, existingBitrateKbps, requested))
+            return false;
+
+        if (IsLosslessFormat(existingFormat))
+            return false;
+
+        if (requested.Format == AudioFormat.Flac)
+            return true;
+
+        var tolerance = !string.IsNullOrWhiteSpace(existingFormat) && FormatEquals(existingFormat, "opus")
+            ? DownloadQuality.OpusFloorToleranceKbps
+            : 0;
+
+        if (requested.MinKbps is int min && min > 0)
+        {
+            return existingBitrateKbps is not > 0
+                || existingBitrateKbps.Value < min - tolerance;
+        }
+
+        // High Quality preset ("preset:high"): Auto format with 320 kbps cap.
+        if (requested.Format == AudioFormat.Auto && requested.MinKbps is null && requested.MaxKbps == 320)
+        {
+            if (existingBitrateKbps is not int kbps || kbps <= 0)
+                return false;
+            var floor = HighQualityFloorKbps(existingFormat) - tolerance;
+            return kbps < floor;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Comparable quality score where lossless outranks any lossy file, and
+    /// lossy formats rank by efficiency-adjusted effective bitrate.
+    /// </summary>
+    public static (int Tier, int EffectiveBitrate) QualityRank(
+        string? format, int? bitrateKbps)
+    {
+        if (string.IsNullOrWhiteSpace(format) && bitrateKbps is not > 0)
+            return (0, 0);
+
+        if (IsLosslessFormat(format))
+            return (2, bitrateKbps ?? 1000);
+
+        var raw = bitrateKbps ?? 0;
+        var canonical = string.IsNullOrWhiteSpace(format)
+            ? ""
+            : format.Trim().TrimStart('.').ToLowerInvariant();
+        var bonus = canonical switch
+        {
+            "opus" => 64,
+            "m4a" or "aac" or "mp4a" or "vorbis" or "ogg vorbis" => 32,
+            _ => 0,
+        };
+        return (1, raw > 0 ? raw + bonus : bonus);
     }
 }
