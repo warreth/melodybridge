@@ -190,7 +190,7 @@ public class LibraryScanner : ILibraryScanner
                 TryStageNewRow(filePath, id, counters, existing);
                 continue;
             }
-            await StageOneFileAsync(filePath, id, counters, existing, ct);
+            StageOneFile(filePath, id, counters, existing);
         }
 
         try
@@ -252,7 +252,7 @@ public class LibraryScanner : ILibraryScanner
         {
             try
             {
-                var changed = await StageOneFileAsync(filePath, id, counters, existing, ct);
+                var changed = StageOneFile(filePath, id, counters, existing);
                 if (changed) await _db.SaveChangesAsync(ct);
             }
             catch (Exception ex)
@@ -268,9 +268,9 @@ public class LibraryScanner : ILibraryScanner
 
     /// <summary>One file's scan decision and tracking. True when it staged a
     /// change worth saving.</summary>
-    private async Task<bool> StageOneFileAsync(
+    private bool StageOneFile(
         string filePath, string id, ScanRowChanges counters,
-        Dictionary<string, TrackEntity> existing, CancellationToken ct)
+        Dictionary<string, TrackEntity> existing)
     {
         if (!existing.TryGetValue(id, out var row))
         {
