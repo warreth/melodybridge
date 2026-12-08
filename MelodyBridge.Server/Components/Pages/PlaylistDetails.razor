@@ -170,7 +170,7 @@ else
                 <label>
                     Name
                     <input value="@editName" @oninput="OnNameInput"
-                           readonly="@playlist.IsSystem" />
+                           readonly="@(playlist?.IsSystem == true)" />
                 </label>
             </div>
         </div>
@@ -183,8 +183,8 @@ else
                                    ArchiveRoot="@StorageArchiveRoot"
                                    PlaylistFolders="@playlistFolders"
                                    ArchiveRoots="@archiveRootOptions"
-                                   AllowToken="@(!playlist.IsSystemDownloads)"
-                                   Disabled="@(playlist.IsSystem && !playlist.IsSystemDownloads)"
+                                   AllowToken="@(playlist?.IsSystemDownloads != true)"
+                                   Disabled="@(playlist?.IsSystem == true && playlist?.IsSystemDownloads != true)"
                                    Error="@folderError"
                                    QualityWarning="@StorageQualityWarning" />
             @foreach (var hint in downloadsFolderHints)
@@ -226,7 +226,7 @@ else
             </div>
         </div>
 
-        @if (playlist.IsSystemDownloads)
+        @if (playlist?.IsSystemDownloads == true)
         {
             <div class="settings-section">
                 <span class="eyebrow">Downloads policy</span>
@@ -265,7 +265,7 @@ else
 
         </div>
         <div class="playlist-settings-column">
-        @if (playlist.IsSystemDownloads)
+        @if (playlist?.IsSystemDownloads == true)
         {
             <div class="settings-section archive-section">
                 <div class="section-line">
@@ -366,12 +366,12 @@ else
         </div>
         }
 
-        @if (!playlist.IsSystem)
+        @if (playlist?.IsSystem != true)
         {
             <div class="settings-section">
                 <span class="eyebrow">Sync</span>
                 <div class="form-grid single">
-                    @if (!playlist.IsManualImport)
+                    @if (playlist?.IsManualImport != true)
                     {
                         <SchedulePicker Label="Auto-sync schedule" @bind-Value="editSchedule" @bind-Value:after="SaveNow" />
                     }
@@ -383,7 +383,7 @@ else
                         </select>
                     </label>
                 </div>
-                @if (!playlist.IsManualImport)
+                @if (playlist?.IsManualImport != true)
                 {
                     <div class="toggle-with-help">
                         <label class="toggle-switch wide">
@@ -394,7 +394,7 @@ else
                         <HelpTip Path="guide.html#downloads" Text="After the scheduled refresh, start a download run when there is pending work; failed tracks are retried every interval." />
                     </div>
                 }
-                @if (!playlist.IsManualImport)
+                @if (playlist?.IsManualImport != true)
                 {
                     <div class="toggle-with-help">
                         <label class="toggle-switch wide">
@@ -405,11 +405,11 @@ else
                         <HelpTip Path="guide.html#two-way-sync" Text="Polls the connected server for this playlist. A new item is linked when its file fits, or upgraded once when it does not." />
                     </div>
                 }
-                @if (playlist.IsMigratedCopy)
+                @if (playlist?.IsMigratedCopy == true)
                 {
                     <span class="text-muted">Static copy from the Liked Songs migration. It has no source to refresh.</span>
                 }
-                else if (playlist.IsManualImport)
+                else if (playlist?.IsManualImport == true)
                 {
                     <span class="text-muted">Imported snapshot: re-import the file to update the track list.</span>
                 }
@@ -417,7 +417,7 @@ else
         }
         </div>
         </div>
-        @if (!playlist.IsSystem)
+        @if (playlist?.IsSystem != true)
         {
             <div class="settings-section playlist-danger-zone">
                 <div>
@@ -435,7 +435,7 @@ else
         <div class="panel-header">
             <div>
                 <span class="eyebrow">Tracks</span>
-                <h2>Tracks (@playlist.Tracks.Count)</h2>
+                <h2>Tracks (@(playlist?.Tracks.Count ?? 0))</h2>
             </div>
             <div class="track-filters">
                 <input type="search" class="search-input" placeholder="Filter tracks…"
@@ -461,7 +461,7 @@ else
                 <a href="/attention?kind=review">Review all</a>
             </div>
         }
-        @if (playlist.Tracks.Count == 0)
+        @if ((playlist?.Tracks.Count ?? 0) == 0)
         {
             <div class="empty-state">No tracks in this snapshot. Refresh the playlist.</div>
         }
