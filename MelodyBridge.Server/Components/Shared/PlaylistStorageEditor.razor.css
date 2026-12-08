@@ -1,0 +1,135 @@
+/* Storage editor: the folder modes and the token live inside the existing
+   settings card. The mode cards are radio labels, so the whole card is the
+   hit area and the browser keeps the keyboard behavior. */
+
+.storage-editor { display: grid; gap: .8rem; align-content: start; }
+.storage-head { display: grid; gap: .2rem; }
+.storage-head .eyebrow { margin: 0; }
+.storage-head h3 { margin: 0; font-size: 1.02rem; }
+.storage-head p {
+    margin: 0;
+    color: var(--muted);
+    font-size: .84rem;
+    line-height: 1.45;
+}
+
+.storage-modes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .55rem;
+}
+.storage-mode {
+    display: flex;
+    align-items: flex-start;
+    gap: .55rem;
+    padding: .7rem .75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    cursor: pointer;
+    transition: border-color .15s ease, background-color .15s ease;
+}
+.storage-mode:hover { border-color: var(--border-strong, var(--border)); }
+.storage-mode.is-on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+.storage-mode.is-disabled { opacity: .6; cursor: not-allowed; }
+.storage-mode input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+}
+.storage-mode-mark {
+    flex: 0 0 auto;
+    width: 15px;
+    height: 15px;
+    margin-top: .15rem;
+    border: 1.5px solid var(--muted-2);
+    border-radius: 50%;
+    background: transparent;
+}
+.storage-mode.is-on .storage-mode-mark {
+    border-color: var(--accent-strong);
+    background:
+        radial-gradient(circle at center,
+            var(--accent-strong) 0 3.5px,
+            transparent 4px);
+}
+.storage-mode input:focus-visible + .storage-mode-mark {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+}
+.storage-mode-copy { display: grid; gap: .15rem; min-width: 0; }
+.storage-mode-copy strong { font-size: .84rem; line-height: 1.3; }
+.storage-mode-copy small {
+    color: var(--muted);
+    font-size: .74rem;
+    line-height: 1.35;
+}
+
+.storage-folder { display: grid; gap: .35rem; }
+.storage-path { flex-wrap: wrap; }
+.storage-path input { min-width: 10rem; }
+.storage-token {
+    padding: .18rem .4rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-3);
+    color: var(--text);
+    font-size: .78rem;
+}
+.storage-token-remove,
+.storage-token-restore {
+    padding: .15rem 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent-text);
+    font: inherit;
+    font-size: .76rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.storage-token-remove:hover,
+.storage-token-restore:hover { text-decoration: underline; }
+.storage-token-remove:disabled,
+.storage-token-restore:disabled { color: var(--muted-2); cursor: not-allowed; text-decoration: none; }
+
+.storage-preview {
+    padding: .5rem .65rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm, var(--radius));
+    background: var(--surface-3);
+    color: var(--muted);
+    font-size: .8rem;
+    overflow-wrap: anywhere;
+}
+.storage-preview strong { color: var(--text); font-weight: 600; }
+
+.storage-existing {
+    display: grid;
+    gap: .25rem;
+    padding: .65rem .7rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+}
+.storage-existing strong { font-size: .82rem; }
+.storage-existing p {
+    margin: 0;
+    color: var(--muted);
+    font-size: .78rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+    .storage-modes { grid-template-columns: 1fr; }
+}
+@media (pointer: coarse) {
+    .storage-mode { min-height: 44px; }
+    .storage-token-remove,
+    .storage-token-restore { min-height: 44px; }
+}

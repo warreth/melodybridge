@@ -1,0 +1,169 @@
+/* Playlist delete dialog: the impact strip, the two file choices and the
+   kept list are one calm column. The footer stays visible while the body
+   scrolls on a phone. */
+
+.delete-modal {
+    width: min(640px, 100%);
+    max-height: calc(100vh - 2rem);
+}
+.delete-lead {
+    margin: 0 0 .9rem;
+    color: var(--muted);
+    font-size: .9rem;
+    line-height: 1.5;
+}
+
+.delete-impact {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .5rem;
+    margin-bottom: 1.1rem;
+}
+.delete-impact > div {
+    display: grid;
+    gap: .1rem;
+    padding: .6rem .7rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    min-width: 0;
+}
+.delete-impact span {
+    color: var(--muted);
+    font-size: .74rem;
+}
+.delete-impact strong {
+    font-size: 1.15rem;
+    font-variant-numeric: tabular-nums;
+}
+.delete-impact small { color: var(--muted-2); font-size: .68rem; }
+
+.delete-section-label {
+    margin: 0 0 .45rem;
+    color: var(--muted);
+    font-size: .72rem;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+}
+
+.delete-choices {
+    display: grid;
+    gap: .45rem;
+    margin-bottom: 1.1rem;
+}
+.delete-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: .65rem;
+    padding: .7rem .75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    cursor: pointer;
+}
+.delete-choice.is-on {
+    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+    background: var(--danger-soft);
+}
+.delete-choice.is-disabled { cursor: not-allowed; opacity: .65; }
+.delete-choice input {
+    width: 16px;
+    height: 16px;
+    min-height: 0;
+    margin-top: .15rem;
+    flex: 0 0 auto;
+    accent-color: var(--danger);
+}
+.delete-choice-copy { display: grid; gap: .15rem; min-width: 0; }
+.delete-choice-copy strong { font-size: .88rem; }
+.delete-choice-copy small {
+    color: var(--muted);
+    font-size: .78rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+.delete-choice-meta {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: .72rem;
+    white-space: nowrap;
+}
+
+.delete-kept {
+    display: grid;
+    gap: .35rem;
+    margin-bottom: 1rem;
+    padding: .7rem .75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+}
+.delete-kept p {
+    display: flex;
+    align-items: flex-start;
+    gap: .45rem;
+    margin: 0;
+    color: var(--muted);
+    font-size: .8rem;
+    line-height: 1.45;
+}
+.delete-kept p > span:not(.delete-badge) { min-width: 0; }
+.kept-icon { flex: 0 0 auto; margin-top: .1rem; color: var(--success); }
+.delete-badge {
+    flex: 0 0 auto;
+    margin-left: auto;
+    padding: .1rem .4rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-3);
+    color: var(--muted);
+    font-size: .66rem;
+}
+.delete-badge.kept {
+    border-color: color-mix(in srgb, var(--success) 35%, var(--border));
+    background: color-mix(in srgb, var(--success) 12%, transparent);
+    color: var(--success);
+}
+
+.delete-note {
+    display: grid;
+    gap: .3rem;
+    margin-bottom: .55rem;
+    padding: .7rem .75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+}
+.delete-note-head {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+}
+.delete-note-head svg { color: var(--accent-text); flex: 0 0 auto; }
+.delete-note-head strong { font-size: .84rem; }
+.delete-note p {
+    margin: 0;
+    color: var(--muted);
+    font-size: .8rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+.delete-note a { color: var(--accent-text); font-weight: 600; text-decoration: none; }
+.delete-note a:hover { text-decoration: underline; }
+
+@media (max-width: 640px) {
+    .delete-modal {
+        width: 100%;
+        max-height: calc(100vh - .5rem);
+    }
+    .delete-impact { grid-template-columns: 1fr 1fr; }
+    .delete-impact > div:last-child { grid-column: 1 / -1; }
+    .delete-choice { flex-wrap: wrap; }
+    .delete-choice-meta { margin-left: 0; }
+    .delete-kept p { flex-wrap: wrap; }
+    .delete-badge { margin-left: 1.6rem; }
+}
+@media (pointer: coarse) {
+    .delete-choice { min-height: 44px; }
+}

@@ -2,6 +2,7 @@
 
 @using MelodyBridge.Infrastructure.Accounts
 @using MelodyBridge.Infrastructure.AppleMusic
+@using MelodyBridge.Infrastructure.Audio
 @using MelodyBridge.Core
 @using MelodyBridge.Infrastructure.Data
 @using MelodyBridge.Infrastructure.Services
@@ -17,6 +18,7 @@
 @inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
 @inject MediaServerProfileStore ServerProfiles
 @inject SyncRuleProfileStore RuleProfiles
+@inject ArchiveProfileStore ArchiveProfiles
 @inject IServiceProvider Services
 @inject MelodyBridge.Server.Services.NotificationService Notifications
 @implements IDisposable
@@ -444,14 +446,14 @@ else
                                @bind:after="ClearSourceHint" placeholder="@newUrlPlaceholder" />
                         <small class="text-muted">Pick an example, or paste any supported link. The source is detected from the link.</small>
                     </label>
-                    <label class="wide">
-                        Download folder (optional)
-                        <span class="path-field">
-                            <input @bind="newTargetDirectory" placeholder="@resolvedDefaultMusicPath" />
-                            <FolderBrowseButton Value="@newTargetDirectory" ValueChanged="@SetNewTargetDirectory" Label="the playlist download folder" />
-                        </span>
-                        <small class="text-muted">@newFolderHint</small>
-                    </label>
+                    <div class="wide">
+                        <PlaylistStorageEditor @bind-Value="newTargetDirectory"
+                                               PlaylistName="New Playlist"
+                                               MusicPath="@resolvedDefaultMusicPath"
+                                               ArchiveRoot="@StorageArchiveRoot"
+                                               PlaylistFolders="@playlistFolders"
+                                               ArchiveRoots="@archiveRootOptions" />
+                    </div>
                     <div class="quality-field wide">
                         <QualityPicker @bind-Value="newQuality" />
                     </div>
@@ -557,6 +559,80 @@ else
                 }
                 <TabStrip Tabs="ImportTabs" ActiveId="@importTab"
                            OnSelect="id => importTab = id" AriaLabel="Where the music comes from" />
+
+                <div class="hint-box import-storage-notice">
+                    <strong>These choices apply to new playlists only.</strong>
+                    Re-importing a saved playlist keeps its current folder and archive destinations.
+                </div>
+                <PlaylistStorageEditor @bind-Value="newTargetDirectory"
+                                       PlaylistName="Imported Playlist Name"
+                                       MusicPath="@resolvedDefaultMusicPath"
+                                       ArchiveRoot="@StorageArchiveRoot"
+                                       PlaylistFolders="@playlistFolders"
+                                       ArchiveRoots="@archiveRootOptions" />
+
+                <div class="import-archive">
+                    <div class="import-archive-head">
+                        <span class="eyebrow">Archive copies</span>
+                        <a href="/settings#paths">Manage profiles</a>
+                    </div>
+                    <p class="settings-hint">
+                        Every destination starts unchecked. Choose only the libraries that should receive a copy.
+                    </p>
+                    @if (importProfiles.Count == 0)
+                    {
+                        <div class="archive-empty">
+                            No archive destinations yet. <a href="/settings#paths">Create one in Settings</a>.
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="archive-choice-list">
+                            @foreach (var profile in importProfiles)
+                            {
+                                <label class="archive-choice">
+                                    <input type="checkbox"
+                                           checked="@importArchiveIds.Contains(profile.Id)"
+                                           @onchange="e => ToggleImportArchive(profile.Id, (bool)e.Value!)" />
+                                    <span class="archive-choice-copy">
+                                        <strong>@profile.Name</strong>
+                                        <small>@profile.RootPath</small>
+                                    </span>
+                                    @if (profile.HardLink)
+                                    {
+                                        <span class="archive-badge">Hardlink</span>
+                                    }
+                                    <span class="archive-choice-format">@ArchiveFormatLabel(profile.Format)</span>
+                                </label>
+                            }
+                        </div>
+                    }
+                    @if (importArchiveIds.Count == 0)
+                    {
+                        <div class="hint-box">
+                            <strong>None selected.</strong> No archive copies will be written for these new
+                            playlists. You can change this on each playlist later.
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="hint-box">
+                            <strong>@importArchiveIds.Count @(importArchiveIds.Count == 1 ? "destination" : "destinations") selected.</strong>
+                            Each new playlist gets these copies. You can change this on each playlist later.
+                        </div>
+                    }
+                    @if (archiveRootOptions.Any(root => root.Managed))
+                    {
+                        <div class="hint-box">
+                            The managed Jellyfin library is maintained automatically and is not
+                            part of this selection.
+                        </div>
+                    }
+                    <p class="settings-hint">
+                        If the download folder is the archive folder, MelodyBridge copies the files
+                        as they arrive and does not write a second archive copy.
+                    </p>
+                </div>
 
                 @if (importTab == "accounts")
                 {
@@ -946,23 +1022,11 @@ else
 
 @if (confirmDeleteId is { } id)
 {
-    <ConfirmDialog Show="true"
-                   Eyebrow="Remove playlist"
-                   Title=@($"Remove '{confirmDeleteName}'?")
-                   Message="The playlist and its track list leave MelodyBridge. Your account and other playlists are not touched."
-                   ConfirmLabel="Remove playlist"
-                   Busy="busy"
-                   OnConfirm="ConfirmDelete"
-                   OnCancel="CancelDelete">
-        @if (deleteFileCount > 0)
-        {
-            <label class="toggle-switch wide">
-                <input type="checkbox" @bind="deleteFilesWithPlaylist" />
-                <span class="toggle-slider"></span>
-                <span>Delete the downloaded music files too, archive copies included (@deleteFileCount @(deleteFileCount == 1 ? "file" : "files"), @(TrackDisplay.Size(deleteFileSizeBytes)))</span>
-            </label>
-        }
-    </ConfirmDialog>
+    <PlaylistDeleteDialog Show="true"
+                          PlaylistId="@id"
+                          Name="@confirmDeleteName"
+                          OnCancel="CancelDelete"
+                          OnDeleted="OnPlaylistDeleted" />
 }
 
 @if (bulkDeleteIds is { Count: > 0 })
@@ -1024,6 +1088,11 @@ else
     /// <summary>One folder per playlist under the music path (default on).</summary>
     private bool playlistFolders = true;
     private string resolvedDefaultMusicPath = "/music";
+    private string resolvedDefaultArchivePath = string.Empty;
+    private string resolvedDefaultArchiveFormat = "auto";
+    private List<PlaylistArchiveRoot> archiveRootOptions = new();
+    private List<ArchiveProfileEntity> importProfiles = new();
+    private readonly HashSet<string> importArchiveIds = new(StringComparer.Ordinal);
     private string newQuality = "auto";
     private ScanSchedule newSchedule = ScanSchedule.Manual;
     private bool addScheduleValid = true;
@@ -1311,12 +1380,9 @@ else
         }
     }
 
-    // Delete flow: the card asks, the dialog confirms.
+    // Delete flow: the card asks, the dedicated dialog plans and confirms.
     private string? confirmDeleteId;
     private string confirmDeleteName = string.Empty;
-    private bool deleteFilesWithPlaylist;
-    private int deleteFileCount;
-    private long deleteFileSizeBytes;
     private string? suppressMenuFocusForPlaylist;
 
     /// <summary>The Remove item opens a dialog that owns focus. Mark this
@@ -1330,17 +1396,13 @@ else
         return false;
     }
 
-    /// <summary>Offered as a card action: remove the list, files optional.
-    /// The dialog counts the existing primary and archive files.</summary>
-    private async Task AskDelete(PlaylistEntity playlist)
+    /// <summary>Offered as a card action: the dialog reads the real impact,
+    /// hardlinks and dependent rows included.</summary>
+    private void AskDelete(PlaylistEntity playlist)
     {
         suppressMenuFocusForPlaylist = playlist.Id;
         confirmDeleteId = playlist.Id;
         confirmDeleteName = playlist.Name;
-        deleteFilesWithPlaylist = false;
-        var impact = await Store.GetDeleteImpactAsync(playlist.Id);
-        deleteFileCount = impact.Files;
-        deleteFileSizeBytes = impact.Bytes;
     }
 
     private void CancelDelete()
@@ -1349,21 +1411,23 @@ else
         StateHasChanged();
     }
 
-    private async Task ConfirmDelete()
+    private async Task OnPlaylistDeleted(PlaylistDeleteResult result)
     {
-        if (confirmDeleteId is not { } id) return;
-        busy = true;
-        try
-        {
-            await Store.DeleteAsync(id, deleteFilesWithPlaylist);
-            message = deleteFilesWithPlaylist
-                ? $"Removed '{confirmDeleteName}' and its files."
-                : $"Removed '{confirmDeleteName}'. The music files stay on disk.";
-            messageIsError = false;
-            confirmDeleteId = null;
-            await Load(showSkeleton: false);
-        }
-        finally { busy = false; }
+        confirmDeleteId = null;
+        message = result.FailedPaths.Count > 0
+            ? $"Removed '{result.Name}'. {result.FailedPaths.Count} " +
+              $"{(result.FailedPaths.Count == 1 ? "file could" : "files could")} not be deleted and " +
+              $"{(result.FailedPaths.Count == 1 ? "is" : "are")} listed under Leftover files."
+            : result.DeletedFiles > 0
+                ? $"Removed '{result.Name}' and deleted {result.DeletedFiles} " +
+                  $"{(result.DeletedFiles == 1 ? "file" : "files")}."
+                : $"Removed '{result.Name}'. The music files stay on disk.";
+        messageIsError = result.FailedPaths.Count > 0;
+        if (result.FailedPaths.Count > 0)
+            Notifications.Warn(message);
+        else
+            Notifications.Success(message);
+        await Load(showSkeleton: false);
     }
 
     /// <summary>Quality presets shared with the settings page: one list, one truth.</summary>
@@ -1826,6 +1890,12 @@ else
         ? $"Leave empty to use the default music path; this playlist gets its own folder there ({resolvedDefaultMusicPath}/playlist name)."
         : $"Leave empty to drop the files directly in the default music path ({resolvedDefaultMusicPath}).";
 
+    /// <summary>The folder the Archive folder mode starts from.</summary>
+    private string StorageArchiveRoot => archiveRootOptions
+        .FirstOrDefault(root => !root.Managed)?.Root
+        ?? archiveRootOptions.FirstOrDefault()?.Root
+        ?? string.Empty;
+
     private async Task OnPlaylistsCardSizeChanged(ChangeEventArgs e)
     {
         var size = e.Value?.ToString() ?? "medium";
@@ -1859,7 +1929,7 @@ else
         var settingsTask = Settings.GetManyAsync(new[]
         {
             "default_quality", "music_path", "playlist_folders", "playlists_view", "playlists_sort",
-            "playlists_card_size",
+            "playlists_card_size", "archive_path", "archive_format",
         });
         await Load();
         var settings = await settingsTask;
@@ -1872,6 +1942,25 @@ else
         }
         resolvedDefaultMusicPath = settings.GetValueOrDefault("music_path", "/music");
         playlistFolders = SettingsStore.ParseBool(settings.GetValueOrDefault("playlist_folders"), true);
+        resolvedDefaultArchivePath = settings.GetValueOrDefault("archive_path", string.Empty);
+        resolvedDefaultArchiveFormat = settings.GetValueOrDefault("archive_format", "auto");
+        archiveRootOptions = new List<PlaylistArchiveRoot>();
+        if (!string.IsNullOrWhiteSpace(resolvedDefaultArchivePath))
+            archiveRootOptions.Add(new PlaylistArchiveRoot(
+                resolvedDefaultArchivePath, resolvedDefaultArchiveFormat, Managed: false));
+        var allArchiveProfiles = await ArchiveProfiles.GetAllIncludingManagedAsync();
+        importProfiles = allArchiveProfiles
+            .Where(profile => profile.Enabled && profile.ManagedBy is null)
+            .ToList();
+        foreach (var profile in allArchiveProfiles)
+        {
+            if (string.IsNullOrWhiteSpace(profile.RootPath)) continue;
+            if (archiveRootOptions.Any(root =>
+                    PlaylistStore.PathsEqual(root.Root, profile.RootPath)))
+                continue;
+            archiveRootOptions.Add(new PlaylistArchiveRoot(
+                profile.RootPath, profile.Format, profile.ManagedBy is not null));
+        }
         playlistsView = settings.GetValueOrDefault("playlists_view", "cards");
         if (playlistsView is not ("cards" or "rows")) playlistsView = "cards";
         playlistSort = settings.GetValueOrDefault("playlists_sort", "recent");
@@ -1912,7 +2001,8 @@ else
     private void ShowAddForm()
     {
         newUrl = string.Empty;
-        newTargetDirectory = string.Empty;
+        newTargetDirectory = DefaultNewTargetFolder;
+        importArchiveIds.Clear();
         newSchedule = ScanSchedule.Manual;
         addScheduleValid = true;
         newSyncMode = PlaylistSyncMode.Additive;
@@ -1942,6 +2032,8 @@ else
     private void ShowAccountPanel()
     {
         showAccountPanel = true;
+        newTargetDirectory = DefaultNewTargetFolder;
+        importArchiveIds.Clear();
         accountError = null;
         accountPlaylists = null;
         accountListLoading = false;
@@ -2103,7 +2195,8 @@ else
                 var wasSaved = existing is not null || LikedAlreadySaved(providerName);
                 UpdateImportDisplay();
                 var added = await Store.AddOrRefreshLikedAsync(
-                    providerName, TargetOrNull(), existing?.Id, importCts.Token, progress);
+                    providerName, TargetOrNull(), existing?.Id, importCts.Token, progress,
+                    NewPlaylistStorage());
                 importDone = added.TrackCount;
                 importTotal = added.TrackCount;
                 importPhase = "complete";
@@ -2322,7 +2415,8 @@ else
                     accountListProvider, playlist.Id, playlist.Storefront);
                 try
                 {
-                    var (added, newlySaved) = await Store.AddOrRefreshDetailedAsync(url, TargetOrNull());
+                    var (added, newlySaved) = await Store.AddOrRefreshDetailedAsync(
+                        url, TargetOrNull(), storage: NewPlaylistStorage());
                     importResults.Add(new ImportedPlaylistResult(
                         added.Id, added.Name, added.TrackCount, newlySaved));
                 }
@@ -2361,10 +2455,48 @@ else
         importFailures.Clear();
     }
 
-    private void SetNewTargetDirectory(string value) => newTargetDirectory = value;
-
     private string? TargetOrNull()
         => string.IsNullOrWhiteSpace(newTargetDirectory) ? null : newTargetDirectory;
+
+    /// <summary>The explicit playlist token a new playlist starts with.</summary>
+    private string DefaultNewTargetFolder
+    {
+        get
+        {
+            var music = resolvedDefaultMusicPath.TrimEnd('/', '\\');
+            return playlistFolders ? music + "/{playlist}" : music + "/";
+        }
+    }
+
+    private void ToggleImportArchive(string id, bool selected)
+    {
+        if (selected) importArchiveIds.Add(id);
+        else importArchiveIds.Remove(id);
+    }
+
+    private PlaylistStorageOptions NewPlaylistStorage()
+        => new(TargetOrNull(), importArchiveIds.ToList(), importArchiveIds.Count > 0);
+
+    private static string ArchiveFormatLabel(string? format)
+    {
+        var value = format?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(value) || value == "auto")
+            return "Copy as-is";
+
+        var spec = ArchiveCopier.ParseFormat(value);
+        var container = spec.Container switch
+        {
+            "opus" => "Opus",
+            "flac" => "FLAC",
+            "mp3" => "MP3",
+            "aac" => "AAC",
+            "m4a" => "M4A",
+            _ => spec.Container.ToUpperInvariant(),
+        };
+        return string.IsNullOrWhiteSpace(spec.Codec)
+            ? spec.BitrateKbps is { } kbps ? $"{container} {kbps}" : container
+            : $"{container} {spec.Codec}";
+    }
 
     /// <summary>Liked songs are saved under their own external id per provider.</summary>
     private bool LikedAlreadySaved(string providerName)
@@ -2422,7 +2554,16 @@ else
         try
         {
             var target = TargetOrNull();
-            var (playlist, newlySaved) = await Store.AddOrRefreshDetailedAsync(newUrl.Trim(), target);
+            if (target is not null
+                && PlaylistStore.ValidatePlaylistFolder(
+                    target, resolvedDefaultMusicPath, "New Playlist", playlistFolders,
+                    requireWritable: false) is { } error)
+            {
+                addError = error;
+                return;
+            }
+            var (playlist, newlySaved) = await Store.AddOrRefreshDetailedAsync(
+                newUrl.Trim(), target, storage: NewPlaylistStorage());
             await Store.UpdateScheduleAsync(playlist.Id, null, newSchedule, target, newSyncMode, newQuality,
                 strictQuality: newStrictQuality, allowContainerChange: newAllowContainerChange);
             showAddForm = false;
@@ -2458,7 +2599,23 @@ else
                 throw new InvalidOperationException(
                     "Could not read that file. Expected an Exportify CSV, a Spotify data export (YourLibrary.json / Playlist1.json), or a zip of either.");
 
-            var (playlists, tracks) = await Store.ImportFilesAsync(upload.Files, TargetOrNull());
+            var target = TargetOrNull();
+            var sampleName = upload.Files
+                .SelectMany(file => file.Playlists)
+                .Select(playlist => playlist.Name)
+                .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name))
+                ?? "Imported Playlist Name";
+            if (target is not null
+                && PlaylistStore.ValidatePlaylistFolder(
+                    target, resolvedDefaultMusicPath, sampleName, playlistFolders,
+                    requireWritable: false) is { } error)
+            {
+                fileImportError = error;
+                return;
+            }
+
+            var (playlists, tracks) = await Store.ImportFilesAsync(
+                upload.Files, target, storage: NewPlaylistStorage());
             message = playlists > 0
                 ? $"Imported {playlists} {(playlists == 1 ? "playlist" : "playlists")}, {tracks} {(tracks == 1 ? "track" : "tracks")}."
                 : "Nothing new to import.";

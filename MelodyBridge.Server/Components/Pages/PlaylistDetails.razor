@@ -48,8 +48,6 @@ else
                             OnResume="ResumeDownload"
                             OnCancel="CancelDownload"
                             OnExport="ExportCsv"
-                            OnDelete="AskDelete"
-                            ShowDelete="@(!playlist.IsSystem)"
                             FailedCount="@FailedCount"
                             Retrying="@retryingFailed"
                             OnRetryFailed="() => RetryAllFailedAsync(avoidLastProvider: false)"
@@ -115,23 +113,11 @@ else
 
     @if (confirmDelete)
     {
-        <ConfirmDialog Show="true"
-                       Eyebrow="Remove playlist"
-                       Title=@($"Remove '{playlist.Name}'?")
-                       Message="The playlist and its track list leave MelodyBridge. Your account and other playlists are not touched."
-                       ConfirmLabel="Remove playlist"
-                       Busy="busy"
-                       OnConfirm="ConfirmDelete"
-                       OnCancel="CancelDelete">
-            @if (deleteFileCount > 0)
-            {
-                <label class="toggle-switch wide">
-                    <input type="checkbox" @bind="deleteFilesWithPlaylist" />
-                    <span class="toggle-slider"></span>
-                    <span>Delete the downloaded music files too, archive copies included (@deleteFileCount @(deleteFileCount == 1 ? "file" : "files"), @TrackDisplay.Size(deleteFileSizeBytes))</span>
-                </label>
-            }
-        </ConfirmDialog>
+        <PlaylistDeleteDialog Show="true"
+                              PlaylistId="@PlaylistId"
+                              Name="@playlist?.Name"
+                              OnCancel="CancelDelete"
+                              OnDeleted="OnPlaylistDeleted" />
     }
 
     @if (run is { } active && active.State is not Application.Services.DownloadRunState.Finished)
@@ -152,8 +138,8 @@ else
                 <p class="panel-description">Only the parts that differ from the app defaults need a change here.</p>
             </div>
             <div class="playlist-status-strip">
-                <span class="status-chip"><strong>@playlist.Tracks.Count</strong> tracks</span>
-                <span class="status-chip"><strong>@downloadedCount / @playlist.Tracks.Count</strong> downloaded</span>
+                <span class="status-chip"><strong>@(playlist?.Tracks.Count ?? 0)</strong> tracks</span>
+                <span class="status-chip"><strong>@downloadedCount / @(playlist?.Tracks.Count ?? 0)</strong> downloaded</span>
                 @if (FailedCount > 0)
                 {
                     <span class="status-chip bad"><strong>@FailedCount</strong> failed</span>
@@ -186,32 +172,25 @@ else
                     <input value="@editName" @oninput="OnNameInput"
                            readonly="@playlist.IsSystem" />
                 </label>
-                <label>
-                    Download folder
-                    <span class="path-field">
-                        <input value="@editTargetDirectory" @oninput="OnFolderInput"
-                               readonly="@(playlist.IsSystem && !playlist.IsSystemDownloads)"
-                               placeholder="@resolvedDefaultMusicPath" />
-                        @if (playlistFolders && string.IsNullOrWhiteSpace(editTargetDirectory))
-                        {
-                            <span class="path-suffix" title="Added to the music path">{playlist name}</span>
-                        }
-                        @if (!playlist.IsSystem || playlist.IsSystemDownloads)
-                        {
-                            <FolderBrowseButton Value="@editTargetDirectory" ValueChanged="@SetTargetDirectory" Label="the playlist download folder" />
-                        }
-                    </span>
-                    <small class="text-muted">@DownloadFolderHint</small>
-                    @foreach (var hint in downloadsFolderHints)
-                    {
-                        <div class="hint-box">@hint</div>
-                    }
-                    @if (!string.IsNullOrWhiteSpace(folderError))
-                    {
-                        <div class="hint-box danger" role="alert">@folderError</div>
-                    }
-                </label>
             </div>
+        </div>
+
+        <div class="settings-section">
+            <PlaylistStorageEditor Value="@editTargetDirectory"
+                                   ValueChanged="OnFolderValueChanged"
+                                   PlaylistName="@editName"
+                                   MusicPath="@resolvedDefaultMusicPath"
+                                   ArchiveRoot="@StorageArchiveRoot"
+                                   PlaylistFolders="@playlistFolders"
+                                   ArchiveRoots="@archiveRootOptions"
+                                   AllowToken="@(!playlist.IsSystemDownloads)"
+                                   Disabled="@(playlist.IsSystem && !playlist.IsSystemDownloads)"
+                                   Error="@folderError"
+                                   QualityWarning="@StorageQualityWarning" />
+            @foreach (var hint in downloadsFolderHints)
+            {
+                <div class="hint-box">@hint</div>
+            }
         </div>
 
         <div class="settings-section">
@@ -315,6 +294,13 @@ else
                 Choose the destinations that get a copy after each download.
                 Nothing selected means no archive copies.
             </p>
+            @if (archiveSelectionIsLegacy)
+            {
+                <div class="hint-box">
+                    This playlist still uses the old archive default: the default archive
+                    and every enabled destination. Choose destinations to make this explicit.
+                </div>
+            }
             <div class="archive-choice-list">
                 @if (LegacyArchiveAvailable)
                 {
@@ -431,6 +417,18 @@ else
         }
         </div>
         </div>
+        @if (!playlist.IsSystem)
+        {
+            <div class="settings-section playlist-danger-zone">
+                <div>
+                    <strong>Remove this playlist</strong>
+                    <p>The playlist and its track rows leave MelodyBridge. You choose what happens to the files in the next step.</p>
+                </div>
+                <button type="button" class="btn-modern danger" @onclick="AskDelete">
+                    <Icon Name="trash" Size="14" /> Remove playlist
+                </button>
+            </div>
+        }
     </section>
 
     <section class="panel-card">
@@ -622,6 +620,8 @@ else
     /// includes <see cref="PlaylistArchiveSelection.DefaultId"/> when the
     /// global default archive is selected.</summary>
     private readonly HashSet<string> selectedArchiveProfileIds = new(StringComparer.Ordinal);
+    /// <summary>True when the row still uses the old all-destinations default.</summary>
+    private bool archiveSelectionIsLegacy;
     private ScanSchedule editSchedule = ScanSchedule.Manual;
     private PlaylistSyncMode editSyncMode = PlaylistSyncMode.Additive;
     /// <summary>Opt-in: download new tracks right after an auto-sync refresh.</summary>
@@ -653,10 +653,6 @@ else
 
     private int downloadedCount;
     private long downloadedSizeBytes;
-    /// <summary>What the delete dialog would remove: existing primary and
-    /// archive files, counted when the dialog opens.</summary>
-    private int deleteFileCount;
-    private long deleteFileSizeBytes;
     private readonly HashSet<int> retryingTrackIds = new();
     private bool retryingFailed;
     private int bulkRetryDone;
@@ -666,7 +662,6 @@ else
     private int failedCount;
     private int attentionCountValue;
     private bool confirmDelete;
-    private bool deleteFilesWithPlaylist;
     /// <summary>The track waiting in the remove/replace dialog.</summary>
     private TrackEntity? removeTrack;
 
@@ -681,6 +676,8 @@ else
     /// <summary>Global archive format default, shown in the format select.</summary>
     private string resolvedDefaultArchiveFormat = "auto";
     private List<ArchiveProfileEntity> allArchiveProfilesCache = new();
+    /// <summary>The archive roots the storage editor can resolve against.</summary>
+    private List<PlaylistArchiveRoot> archiveRootOptions = new();
     private Timer? refreshTimer;
     private Application.Services.DownloadRun? observedRun;
     /// <summary>The store's write stamp the last reload observed.</summary>
@@ -810,16 +807,16 @@ else
         if (playlist is not null)
         {
             editName = playlist.Name;
-            // A stored path equal to the app-wide default is not an explicit
-            // choice: show the field empty so the placeholder names the
-            // effective per-playlist folder (a later save normalizes the row).
-            editTargetDirectory = playlist.TargetDirectory is { } storedDir
-                && !PlaylistStore.PathsEqual(
-                    storedDir,
-                    PlaylistStore.EffectivePlaylistFolder(
-                        null, resolvedDefaultMusicPath, playlist.Name, playlistFolders))
-                    ? storedDir
-                    : string.Empty;
+            // An empty row or one that still points at the music root is the
+            // historical "playlist folder" default. Show the explicit token
+            // so a later save keeps the folder through a rename; an explicit
+            // path is never rewritten on load. Downloads keeps its folder
+            // verbatim: it is a holding area, not a playlist library.
+            editTargetDirectory = playlist.IsSystemDownloads
+                ? string.IsNullOrWhiteSpace(playlist.TargetDirectory)
+                    ? resolvedDefaultMusicPath
+                    : playlist.TargetDirectory!
+                : NormalizeStoredFolder(playlist.TargetDirectory);
             folderError = null;
             editQuality = PlaylistStore.IsValidFormat(playlist.PreferredFormat) ? playlist.PreferredFormat : "auto";
             var allArchiveProfiles = await ArchiveProfiles.GetAllIncludingManagedAsync();
@@ -827,10 +824,12 @@ else
             archiveProfiles = allArchiveProfiles
                 .Where(profile => profile.Enabled && profile.ManagedBy == null)
                 .ToList();
+            archiveRootOptions = BuildArchiveRoots(allArchiveProfiles);
             hasManagedJellyfin = allArchiveProfiles.Any(profile =>
                 profile.ManagedBy is not null
                 && profile.ManagedBy != ArchiveProfileStore.RetiredOwner);
             var storedSelection = PlaylistArchiveSelection.Parse(playlist.ArchiveProfileIds);
+            archiveSelectionIsLegacy = storedSelection is null;
             var visibleArchiveIds = archiveProfiles.Select(profile => profile.Id).ToList();
             if (LegacyArchiveAvailable)
                 visibleArchiveIds.Add(PlaylistArchiveSelection.LegacyId);
@@ -1041,19 +1040,112 @@ else
         MarkDirty();
     }
 
-    private void OnFolderInput(ChangeEventArgs e)
+    /// <summary>Storage choices save like any other field; the debounce keeps
+    /// a typed path from writing one row per keystroke.</summary>
+    private void OnFolderValueChanged(string? value)
     {
-        editTargetDirectory = e.Value?.ToString() ?? string.Empty;
+        editTargetDirectory = value ?? string.Empty;
         folderError = null;
         MarkDirty();
     }
 
-    private void SetTargetDirectory(string value)
+    /// <summary>
+    /// The editor works with the stored target. A legacy row that still
+    /// points at the music root had no token; it is shown as the explicit
+    /// playlist token so the next save does not need a second decision.
+    /// An explicit path is returned unchanged.
+    /// </summary>
+    private string NormalizeStoredFolder(string? stored)
     {
-        editTargetDirectory = value;
-        folderError = null;
-        MarkDirty();
+        var music = resolvedDefaultMusicPath.TrimEnd('/', '\\');
+        if (string.IsNullOrWhiteSpace(stored))
+            return playlistFolders ? music + "/{playlist}" : music;
+        if (PlaylistStore.HasPlaylistToken(stored)) return stored;
+        if (PlaylistStore.PathsEqual(stored, music))
+            return playlistFolders ? music + "/{playlist}" : music;
+        return stored;
     }
+
+    private List<PlaylistArchiveRoot> BuildArchiveRoots(IEnumerable<ArchiveProfileEntity> profiles)
+    {
+        var roots = new List<PlaylistArchiveRoot>();
+        if (!string.IsNullOrWhiteSpace(resolvedDefaultArchivePath))
+            roots.Add(new PlaylistArchiveRoot(
+                resolvedDefaultArchivePath, resolvedDefaultArchiveFormat, Managed: false));
+        foreach (var profile in profiles)
+        {
+            if (string.IsNullOrWhiteSpace(profile.RootPath)) continue;
+            if (roots.Any(root => PlaylistStore.PathsEqual(root.Root, profile.RootPath)))
+                continue;
+            roots.Add(new PlaylistArchiveRoot(
+                profile.RootPath, profile.Format, profile.ManagedBy is not null));
+        }
+        return roots;
+    }
+
+    /// <summary>The folder the Archive folder mode starts from.</summary>
+    private string StorageArchiveRoot => archiveRootOptions
+        .FirstOrDefault(root => !root.Managed)?.Root
+        ?? archiveRootOptions.FirstOrDefault()?.Root
+        ?? string.Empty;
+
+    /// <summary>
+    /// The honest warning when the download container differs from the
+    /// archive format. Nothing is transcoded to satisfy the archive profile.
+    /// </summary>
+    private string? StorageQualityWarning
+    {
+        get
+        {
+            if (playlist?.IsSystemDownloads == true) return null;
+            var requested = RequestedContainer(editQuality);
+            if (requested is null) return null;
+            var resolved = PlaylistStore.EffectivePlaylistFolder(
+                editTargetDirectory, resolvedDefaultMusicPath, editName, playlistFolders);
+            var root = archiveRootOptions.FirstOrDefault(candidate =>
+                PlaylistStore.PathIsUnder(resolved, new[] { candidate.Root }));
+            if (root is null) return null;
+            var archiveContainer = ArchiveContainer(root.Format);
+            if (archiveContainer is null
+                || string.Equals(archiveContainer, requested, StringComparison.OrdinalIgnoreCase))
+                return null;
+            return $"This playlist downloads {ContainerLabel(requested)} into an archive folder set to {ContainerLabel(archiveContainer)}. No transcode is made, so the archive will hold {ContainerLabel(requested)}.";
+        }
+    }
+
+    private static string? RequestedContainer(string quality)
+    {
+        if (string.IsNullOrWhiteSpace(quality) || quality == "auto") return null;
+        if (QualityPresets.TryParse(quality, out var preset))
+            return DedupQuality.RequestedContainer(QualityPresets.ToQuality(preset));
+        var container = quality.Split(':', 2)[0].Trim().ToLowerInvariant();
+        return container is "mp3" or "flac" or "opus" or "aac" or "m4a"
+            ? container == "m4a" ? "aac" : container
+            : null;
+    }
+
+    private static string? ArchiveContainer(string? format)
+    {
+        if (string.IsNullOrWhiteSpace(format) || format == "auto") return null;
+        var container = format.Split(':', 3)[0].Trim().ToLowerInvariant();
+        return container switch
+        {
+            "mp3" => "mp3",
+            "flac" => "flac",
+            "opus" => "opus",
+            "aac" or "m4a" => "aac",
+            _ => null,
+        };
+    }
+
+    private static string ContainerLabel(string container) => container switch
+    {
+        "mp3" => "MP3",
+        "flac" => "FLAC",
+        "opus" => "Opus",
+        "aac" => "AAC",
+        _ => container.ToUpperInvariant(),
+    };
 
     /// <summary>Adds or removes one archive destination and saves at once.</summary>
     private Task ToggleArchiveDestination(string id, bool selected)
@@ -1134,6 +1226,17 @@ else
             // Empty strings clear the overrides (the defaults take over);
             // the store keeps stored values when a parameter is null.
             var target = editTargetDirectory.Trim();
+            // A changed folder is checked before it is written. Absolute,
+            // writable and not a file; the save is the moment the path is
+            // about to matter, not every keystroke.
+            if (!string.Equals(target, persisted.dir, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(target))
+            {
+                var validation = PlaylistStore.ValidatePlaylistFolder(
+                    target, resolvedDefaultMusicPath, editName, playlistFolders);
+                if (validation is not null)
+                    throw new ArgumentException(validation);
+            }
             // Only an actual archive-selection change writes the new model
             // and clears the old per-playlist folder/format overrides. A
             // name or quality edit leaves a legacy row untouched.
@@ -1172,6 +1275,7 @@ else
                 var updatedIds = selectedArchiveProfileIds.ToList();
                 playlist.ArchiveProfileIds = PlaylistArchiveSelection.Serialize(updatedIds);
                 playlist.ArchiveEnabled = updatedIds.Count > 0;
+                archiveSelectionIsLegacy = false;
                 if (!updatedIds.Contains(PlaylistArchiveSelection.LegacyId))
                 {
                     // The save cleared the legacy columns in the database.
@@ -1843,14 +1947,11 @@ else
         filteredCache = null;
     }
 
-    // Delete flow: the topbar asks, the dialog confirms, files optional.
-    private async Task AskDelete()
+    // Delete flow: the danger zone asks, the dedicated dialog plans and
+    // confirms, and the result decides the toast.
+    private void AskDelete()
     {
         confirmDelete = true;
-        deleteFilesWithPlaylist = false;
-        var impact = await Store.GetDeleteImpactAsync(PlaylistId);
-        deleteFileCount = impact.Files;
-        deleteFileSizeBytes = impact.Bytes;
     }
 
     private void CancelDelete()
@@ -1859,16 +1960,29 @@ else
         StateHasChanged();
     }
 
-    private async Task ConfirmDelete()
+    private void OnPlaylistDeleted(PlaylistDeleteResult result)
     {
-        if (playlist is null) return;
-        busy = true;
-        try
+        confirmDelete = false;
+        var tracks = $"{result.TrackCount} track {(result.TrackCount == 1 ? "row" : "rows")}";
+        if (result.FailedPaths.Count > 0)
         {
-            await Store.DeleteAsync(PlaylistId, deleteFilesWithPlaylist);
-            Navigation.NavigateTo("/playlists");
+            Notifications.Warn(
+                $"Removed '{result.Name}'. {result.FailedPaths.Count} " +
+                $"{(result.FailedPaths.Count == 1 ? "file could" : "files could")} not be deleted and " +
+                $"{(result.FailedPaths.Count == 1 ? "is" : "are")} listed under Leftover files.");
         }
-        finally { busy = false; }
+        else if (result.DeletedFiles > 0)
+        {
+            Notifications.Success(
+                $"Removed '{result.Name}' and deleted {result.DeletedFiles} " +
+                $"{(result.DeletedFiles == 1 ? "file" : "files")}.");
+        }
+        else
+        {
+            Notifications.Success(
+                $"Removed '{result.Name}'. The playlist and {tracks} are gone.");
+        }
+        Navigation.NavigateTo("/playlists");
     }
 
     /// <summary>

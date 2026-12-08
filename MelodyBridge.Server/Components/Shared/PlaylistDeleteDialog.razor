@@ -1,0 +1,308 @@
+@namespace MelodyBridge.Server.Components.Shared
+
+@* Dedicated playlist delete dialog: two independent file choices, both off
+   by default, an honest impact line and the things that stay. *@
+@if (Show)
+{
+    <div class="wizard-overlay" @onclick="Cancel">
+        <div class="wizard-modal delete-modal" @onclick:stopPropagation="true">
+            <div class="wizard-header">
+                <div>
+                    <span class="eyebrow">Delete playlist</span>
+                    <h2>Delete '@(plan?.Name ?? Name)'?</h2>
+                </div>
+                <button type="button" class="icon-button" title="Close" aria-label="Close"
+                        @onclick="Cancel" disabled="@_deleting">
+                    <Icon Name="x" Size="18" />
+                </button>
+            </div>
+            <div class="wizard-body">
+                @if (_loading)
+                {
+                    <p class="delete-lead">Checking the files and archive copies...</p>
+                }
+                else if (planError is { Length: > 0 })
+                {
+                    <div class="result-box error" role="alert">@planError</div>
+                }
+                else if (plan is not null)
+                {
+                    <p class="delete-lead">
+                        This removes the playlist and its @plan.TrackCount track rows from
+                        MelodyBridge. Files are deleted only where you choose below.
+                    </p>
+
+                    <div class="delete-impact" aria-live="polite">
+                        <div>
+                            <span>Track rows</span>
+                            <strong>@plan.TrackCount</strong>
+                        </div>
+                        <div>
+                            <span>Files selected</span>
+                            <strong>@FilesSelected</strong>
+                        </div>
+                        <div>
+                            <span>Estimated free space</span>
+                            <strong>@TrackDisplay.Size(EstimatedFreeBytes)</strong>
+                            <small>after shared links</small>
+                        </div>
+                    </div>
+
+                    <h3 class="delete-section-label">What leaves MelodyBridge</h3>
+                    <div class="delete-choices">
+                        <label class="delete-choice @(_deletePrimary ? "is-on" : null) @(plan.PrimaryFileCount == 0 ? "is-disabled" : null)">
+                            <input type="checkbox" checked="@_deletePrimary"
+                                   disabled="@(plan.PrimaryFileCount == 0 || _deleting)"
+                                   @onchange="e => _deletePrimary = (bool)e.Value!" />
+                            <span class="delete-choice-copy">
+                                <strong>Delete downloaded music files</strong>
+                                <small>
+                                    Primary files in @FolderText. @plan.PrimaryFileCount
+                                    @(plan.PrimaryFileCount == 1 ? "file" : "files"),
+                                    @TrackDisplay.Size(plan.PrimaryBytes) before hardlink sharing.
+                                </small>
+                            </span>
+                            <span class="delete-choice-meta">@plan.PrimaryFileCount @(plan.PrimaryFileCount == 1 ? "file" : "files")</span>
+                        </label>
+                        <label class="delete-choice @(_deleteArchive ? "is-on" : null) @(plan.ArchiveFileCount == 0 ? "is-disabled" : null)">
+                            <input type="checkbox" checked="@_deleteArchive"
+                                   disabled="@(plan.ArchiveFileCount == 0 || _deleting)"
+                                   @onchange="e => _deleteArchive = (bool)e.Value!" />
+                            <span class="delete-choice-copy">
+                                <strong>Delete archive copies</strong>
+                                <small>
+                                    @ArchiveCopyText Other playlists keep their own copies.
+                                </small>
+                            </span>
+                            <span class="delete-choice-meta">@plan.ArchiveFileCount @(plan.ArchiveFileCount == 1 ? "file" : "files")</span>
+                        </label>
+                    </div>
+
+                    <h3 class="delete-section-label">What is kept</h3>
+                    <div class="delete-kept">
+                        @if (plan.HardlinkCount > 0)
+                        {
+                            <p>
+                                <Icon Name="check-circle" Size="15" Class="kept-icon" />
+                                <span>@plan.HardlinkCount hardlinked @(plan.HardlinkCount == 1 ? "name is" : "names are") removed from this playlist. The other playlists keep their files and database rows.</span>
+                                <span class="delete-badge">Shared</span>
+                            </p>
+                        }
+                        @if (plan.TransferCount > 0)
+                        {
+                            <p>
+                                <Icon Name="check-circle" Size="15" Class="kept-icon" />
+                                <span>@plan.TransferCount @(plan.TransferCount == 1 ? "file is" : "files are") the only copy for another playlist. @(plan.TransferCount == 1 ? "It stays" : "They stay") and @(plan.TransferCount == 1 ? "moves" : "move") to that playlist.</span>
+                                <span class="delete-badge kept">Kept</span>
+                            </p>
+                        }
+                        <p>
+                            <Icon Name="check-circle" Size="15" Class="kept-icon" />
+                            <span>The shared archive folder stays. Only empty folders created for this playlist are removed.</span>
+                            <span class="delete-badge">Shared</span>
+                        </p>
+                        <p>
+                            <Icon Name="check-circle" Size="15" Class="kept-icon" />
+                            <span>Files you leave behind are not deleted. If no playlist points at them, they appear under Leftover files.</span>
+                            <span class="delete-badge">Leftover</span>
+                        </p>
+                    </div>
+
+                    <div class="delete-note">
+                        <div class="delete-note-head">
+                            <Icon Name="server" Size="16" />
+                            <strong>The Jellyfin playlist is not deleted</strong>
+                        </div>
+                        <p>
+                            '@plan.Name' stays on its media server. Remove it in Jellyfin if you
+                            no longer want it.
+                        </p>
+                    </div>
+
+                    <div class="delete-note">
+                        <div class="delete-note-head">
+                            <Icon Name="refresh" Size="16" />
+                            <strong>@SyncJobTitle</strong>
+                        </div>
+                        <p>
+                            @SyncJobBody
+                            @if (plan.SyncJobNames.Count > 0)
+                            {
+                                <a href="/sync-jobs">Open sync jobs</a>
+                            }
+                        </p>
+                    </div>
+
+                    @if (deleteError is { Length: > 0 })
+                    {
+                        <div class="result-box error" role="alert">@deleteError</div>
+                    }
+                }
+            </div>
+            <div class="wizard-footer">
+                <button type="button" class="btn-modern secondary" @onclick="Cancel"
+                        disabled="@_deleting" @ref="_cancelButton">Cancel</button>
+                <span></span>
+                <button type="button" class="btn-modern danger" @onclick="Confirm"
+                        disabled="@(_deleting || plan is null || _loading)">
+                    @(_deleting ? "Deleting…" : ConfirmLabel)
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private PlaylistDeletePlan? plan;
+    private bool _loading;
+    private bool _deletePrimary;
+    private bool _deleteArchive;
+    private bool _deleting;
+    private string? planError;
+    private string? deleteError;
+    private string? _loadedFor;
+    private ElementReference _cancelButton;
+    private bool _focused;
+
+    [Parameter] public bool Show { get; set; }
+    [Parameter] public string PlaylistId { get; set; } = string.Empty;
+    [Parameter] public string Name { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnCancel { get; set; }
+    [Parameter] public EventCallback<PlaylistDeleteResult> OnDeleted { get; set; }
+
+    [Inject] private PlaylistStore Store { get; set; } = null!;
+
+    private int FilesSelected => (_deletePrimary ? plan?.PrimaryFileCount ?? 0 : 0)
+        + (_deleteArchive ? plan?.ArchiveFileCount ?? 0 : 0);
+
+    private long EstimatedFreeBytes
+    {
+        get
+        {
+            if (plan is null) return 0;
+            return plan.Files
+                .Where(file => (_deletePrimary || file.IsArchive) && (_deleteArchive || !file.IsArchive))
+                .Where(file => !file.SharedName && !file.Transfer
+                    && !file.Unreadable && !file.ExactShared)
+                .Sum(file => file.SizeBytes);
+        }
+    }
+
+    private string FolderText => string.IsNullOrWhiteSpace(plan?.DownloadFolder)
+        ? "the playlist folder"
+        : plan!.DownloadFolder;
+
+    private string ArchiveCopyText => plan?.ArchiveProfileNames.Count switch
+    {
+        > 0 => $"Named copies in {string.Join(" and ", plan.ArchiveProfileNames)}.",
+        _ => "Archive copies in this playlist's destinations.",
+    };
+
+    private string ConfirmLabel
+    {
+        get
+        {
+            if (plan is null) return "Remove playlist";
+            if (!_deletePrimary && !_deleteArchive) return "Remove playlist only";
+            if (_deletePrimary && !_deleteArchive)
+                return $"Delete playlist and {plan.PrimaryFileCount} {(plan.PrimaryFileCount == 1 ? "file" : "files")}";
+            if (!_deletePrimary && _deleteArchive)
+                return $"Delete playlist and {plan.ArchiveFileCount} archive {(plan.ArchiveFileCount == 1 ? "file" : "files")}";
+            return $"Delete playlist and {plan.PrimaryFileCount + plan.ArchiveFileCount} files";
+        }
+    }
+
+    private string SyncJobTitle => plan?.SyncJobNames.Count switch
+    {
+        0 => "No sync jobs point at this playlist",
+        1 => "One sync job points at this playlist",
+        { } count => $"{count} sync jobs point at this playlist",
+        _ => "Sync jobs",
+    };
+
+    private string SyncJobBody
+    {
+        get
+        {
+            if (plan is null || plan.SyncJobNames.Count == 0)
+                return "Removing the playlist does not change any sync job.";
+            var names = string.Join(", ", plan.SyncJobNames);
+            return plan.SyncJobNames.Count == 1
+                ? $"{names} will fail with \"Playlist not found\" until you remove or repoint it."
+                : $"{names} will fail with \"Playlist not found\" until you remove or repoint them.";
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!Show)
+        {
+            _loadedFor = null;
+            _focused = false;
+            return;
+        }
+        if (_loadedFor == PlaylistId) return;
+        _loadedFor = PlaylistId;
+        _deletePrimary = false;
+        _deleteArchive = false;
+        deleteError = null;
+        planError = null;
+        plan = null;
+        _loading = true;
+        try
+        {
+            plan = await Store.PlanDeleteAsync(PlaylistId);
+            if (plan is null) planError = "The playlist could not be read. It may already be gone.";
+        }
+        catch (Exception ex)
+        {
+            planError = $"The playlist could not be read. {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Show && !_focused)
+        {
+            _focused = true;
+            try { await _cancelButton.FocusAsync(); }
+            catch (Exception) { /* interop is unavailable during prerender and in tests */ }
+        }
+    }
+
+    private async Task Cancel()
+    {
+        if (_deleting) return;
+        await OnCancel.InvokeAsync();
+    }
+
+    private async Task Confirm()
+    {
+        if (plan is null || _deleting) return;
+        _deleting = true;
+        deleteError = null;
+        try
+        {
+            var result = await Store.DeletePlannedAsync(
+                PlaylistId, new PlaylistDeleteOptions(_deletePrimary, _deleteArchive));
+            if (!result.Removed)
+            {
+                deleteError = "The playlist could not be removed. Nothing was deleted.";
+                return;
+            }
+            await OnDeleted.InvokeAsync(result);
+        }
+        catch (Exception)
+        {
+            deleteError = "The playlist could not be removed. Nothing was deleted.";
+        }
+        finally
+        {
+            _deleting = false;
+        }
+    }
+}

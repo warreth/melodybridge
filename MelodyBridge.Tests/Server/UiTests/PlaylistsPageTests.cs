@@ -777,8 +777,8 @@ public class PlaylistsPageTests
 
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("Remove 'Menu Mix'?"),
-                "the Remove item opens the confirm dialog");
+            Assert.That(cut.Markup, Does.Contain("Delete 'Menu Mix'?"),
+                "the Remove item opens the delete dialog");
             _ctx.JSInterop.VerifyFocusAsyncInvoke(1,
                 "only the dialog focuses while it is open; the covered menu trigger must not take focus back");
             Assert.That(_ctx.JSInterop.Invocations["melody.rememberModalTrigger"].Count,

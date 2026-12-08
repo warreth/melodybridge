@@ -124,8 +124,8 @@ public class PageRefactorUiTests
         cut.Find("button.card-menu-trigger").Click();
         cut.Find("button[title='Remove this playlist']").Click();
 
-        Assert.That(cut.Markup, Does.Contain("Remove 'Menu Mix'?"),
-            "the confirm dialog opens from the menu item");
+        Assert.That(cut.Markup, Does.Contain("Delete 'Menu Mix'?"),
+            "the delete dialog opens from the menu item");
     }
 
     [Test]
