@@ -77,7 +77,7 @@
                 @if (HasCover)
                 {
                     <label class="btn-modern secondary cover-choose">
-                        @(HasRefused ? "Replace image" : "Replace cover")
+                        @(IsUploadFailed ? "Replace image" : "Replace cover")
                         <InputFile OnChange="OnFile" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
                                    class="visually-hidden" />
                     </label>
@@ -173,7 +173,9 @@
             ? "The next publish uploads this cover."
             : "Jellyfin has no separate cover for playlists that were never published. The first publish uploads this image.";
 
-    private bool HasRefused => FirstRefused is not null;
+    private bool IsUploadFailed => Targets.Count > 0 && Targets.All(target =>
+        target.Status == PlaylistCoverUploadStatuses.Refused
+        || target.Status == PlaylistCoverUploadStatuses.Failed);
     private PlaylistCoverTargetState? FirstRefused => Targets.FirstOrDefault(target =>
         target.Status == PlaylistCoverUploadStatuses.Refused
         || target.Status == PlaylistCoverUploadStatuses.Failed);

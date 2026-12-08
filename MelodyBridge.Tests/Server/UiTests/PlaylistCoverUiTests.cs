@@ -104,6 +104,8 @@ public class PlaylistCoverUiTests
                     DateTime.UtcNow, "v1"),
                 new PlaylistCoverTargetState("two", "Bedroom",
                     PlaylistCoverUploadStatuses.Queued, null, null, null),
+                new PlaylistCoverTargetState("three", "Den",
+                    PlaylistCoverUploadStatuses.Refused, 413, DateTime.UtcNow, "v1"),
             });
 
         Assert.Multiple(() =>
@@ -113,6 +115,8 @@ public class PlaylistCoverUiTests
             Assert.That(cut.Markup, Does.Contain("Cached"));
             Assert.That(cut.Markup, Does.Contain("1200 x 1200 JPEG"));
             Assert.That(cut.Markup, Does.Contain("Replace cover"));
+            Assert.That(cut.Markup, Does.Not.Contain("Replace image"),
+                "the source state keeps the Replace cover label even when one target refused");
             Assert.That(cut.Markup, Does.Contain("Use source"));
             Assert.That(cut.Markup, Does.Contain("Remove"));
             Assert.That(cut.Markup, Does.Contain("Uploaded"));
@@ -214,6 +218,7 @@ public class PlaylistCoverUiTests
         {
             Assert.That(cut.Markup, Does.Contain("Refused (413)"));
             Assert.That(cut.Markup, Does.Contain("Retry upload"));
+            Assert.That(cut.Markup, Does.Contain("Replace image"));
         });
 
         cut.FindAll("button").Single(button => button.TextContent.Trim() == "Retry upload").Click();
