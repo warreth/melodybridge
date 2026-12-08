@@ -68,7 +68,8 @@ public class PlaylistStorageDefaultsTests
                 "an explicit empty list, not a legacy null");
             Assert.That(playlist.ArchiveEnabled, Is.False);
             Assert.That(playlist.TargetDirectory, Is.EqualTo(
-                Path.Combine(_root, "music") + "/{playlist}"));
+                Path.Combine(_root, "music")));
+            Assert.That(playlist.UsePlaylistSubfolder, Is.True);
         });
     }
 
@@ -168,29 +169,29 @@ public class PlaylistStorageDefaultsTests
     }
 
     [Test]
-    public async Task NormalLibraryFolder_JoinsScanLocations_ArchiveRootDoesNot()
+    public async Task NormalLibraryFolder_AndArchiveRoot_BothJoinScanLocations()
     {
         var normal = Path.Combine(_root, "normal");
         await _snapshots.ImportFilesAsync(
             new[] { File("Normal") },
-            storage: PlaylistStorageOptions.None(normal + "/{playlist}"));
+            storage: PlaylistStorageOptions.None(normal));
 
         var archive = Path.Combine(_root, "archive");
         await _settings.SetAsync("archive_path", archive);
         await _snapshots.ImportFilesAsync(
             new[] { File("Archive") },
-            storage: PlaylistStorageOptions.None(archive + "/{playlist}"));
+            storage: PlaylistStorageOptions.None(archive));
 
         using var db = _factory.CreateDbContext();
         var scans = db.ScanLocations.Select(location => location.Path).ToList();
         Assert.Multiple(() =>
         {
             Assert.That(scans, Does.Contain(normal),
-                "the stable part before the token joins the scan locations");
+                "the stable root joins scan locations");
             Assert.That(scans, Does.Not.Contain(Path.Combine(normal, "Normal")),
                 "a renameable playlist child is never a scan location");
-            Assert.That(scans, Does.Not.Contain(archive),
-                "an archive root is storage, never a library scan");
+            Assert.That(scans, Does.Contain(archive),
+                "a playlist saved directly into an archive root is also scanned so its tracks link properly");
             Assert.That(scans, Does.Not.Contain(Path.Combine(archive, "Archive")));
         });
     }

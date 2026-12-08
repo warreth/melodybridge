@@ -182,7 +182,7 @@ public sealed class DownloadsPlaylistService
         // scanner must know it so a rebuilt database can adopt them by
         // MELODY_ID like any other playlist folder.
         var folder = PlaylistRules.ResolvePlaylistFolder(
-            playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+            playlist, musicPath, playlistFolders);
         if (!string.IsNullOrWhiteSpace(folder))
         {
             await PlaylistQueries.EnsureScanLocationAsync(db, folder, ct);
@@ -505,7 +505,7 @@ public sealed class DownloadsPlaylistService
 
         playlist.TargetDirectory = validated;
         var effective = PlaylistRules.ResolvePlaylistFolder(
-            validated, musicPath, playlist.Name, playlistFolders);
+            playlist, musicPath, playlistFolders);
         await ScanLocations.EnsureAsync(db, effective, ct);
         return validated;
     }

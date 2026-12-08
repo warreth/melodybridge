@@ -164,6 +164,8 @@ internal static class PlaylistRules
         var trimmed = path.Trim();
         var cut = trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (cut.Length > 0) return cut;
+        if (trimmed.StartsWith('/')) return "/";
+        if (trimmed.StartsWith('\\')) return "\\";
         var root = Path.GetPathRoot(trimmed);
         return string.IsNullOrEmpty(root) ? trimmed : root;
     }
@@ -177,22 +179,140 @@ internal static class PlaylistRules
         return Math.Min(modern, legacy);
     }
 
-    /// <summary>
-    /// The folder a new playlist should register as a scan location. A
-    /// tokenized template registers the stable part before the token, so a
-    /// rename does not leave a stale child folder behind.
-    /// </summary>
-    internal static string ResolveScanLocation(string? targetDirectory, string defaultMusicPath,
-        string? playlistName, bool playlistFolders)
+    internal static string ResolveScanLocation(PlaylistEntity playlist, string defaultMusicPath, bool globalPlaylistFolders)
     {
-        var target = targetDirectory?.Trim();
+        if (playlist.IsSystemDownloads)
+            return ResolvePlaylistFolder(playlist, defaultMusicPath, globalPlaylistFolders);
+
+        var target = playlist.TargetDirectory?.Trim();
         if (!string.IsNullOrWhiteSpace(target) && HasPlaylistToken(target))
         {
             var index = IndexOfFirstToken(target);
             if (index <= 0) return string.Empty;
             return TrimTrailingSeparators(target[..index]);
         }
-        return ResolvePlaylistFolder(targetDirectory, defaultMusicPath, playlistName, playlistFolders);
+
+        var root = string.IsNullOrWhiteSpace(target) ? defaultMusicPath : target;
+        return string.IsNullOrWhiteSpace(root) ? string.Empty : TrimTrailingSeparators(root);
+    }
+
+    internal static string ResolvePlaylistFolder(PlaylistEntity? playlist, string defaultMusicPath, bool globalPlaylistFolders = true)
+    {
+        if (playlist is null)
+            return ResolveWithPlaylistFolder(null, defaultMusicPath, null, globalPlaylistFolders);
+
+        if (playlist.IsSystemDownloads)
+        {
+            if (!string.IsNullOrWhiteSpace(playlist.TargetDirectory))
+                return TrimTrailingSeparators(playlist.TargetDirectory);
+            var dlRoot = TrimTrailingSeparators(defaultMusicPath);
+            return dlRoot.Length == 0 ? string.Empty : Path.Combine(dlRoot, FolderNameFor(playlist.Name));
+        }
+
+        return ResolvePlaylistFolderWithSubfolder(
+            playlist.TargetDirectory, defaultMusicPath, playlist.Name, playlist.UsePlaylistSubfolder);
+    }
+
+    internal static string ResolvePlaylistFolderWithSubfolder(
+        string? baseDirectory, string defaultMusicPath, string? playlistName, bool usePlaylistSubfolder)
+    {
+        if (!string.IsNullOrWhiteSpace(baseDirectory))
+        {
+            var explicitPath = baseDirectory.Trim();
+            if (HasPlaylistToken(explicitPath))
+                return ExpandPlaylistToken(explicitPath, playlistName);
+            if (HasExplicitFolderMarker(explicitPath))
+                return TrimTrailingSeparators(explicitPath);
+            var trimmed = TrimTrailingSeparators(explicitPath);
+            if (trimmed.Length == 0) return string.Empty;
+            var folderName = FolderNameFor(playlistName);
+            if (!usePlaylistSubfolder
+                || string.Equals(Path.GetFileName(trimmed), folderName, StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed;
+            }
+            return Path.Combine(trimmed, folderName);
+        }
+        var root = TrimTrailingSeparators(defaultMusicPath ?? string.Empty);
+        if (root.Length == 0) return string.Empty;
+        return usePlaylistSubfolder ? Path.Combine(root, FolderNameFor(playlistName)) : root;
+    }
+
+    internal static string? ValidatePlaylistFolderWithSubfolder(
+        string? baseDirectory, string musicPath, string? playlistName,
+        bool usePlaylistSubfolder, bool requireWritable = true)
+    {
+        if (string.IsNullOrWhiteSpace(baseDirectory))
+            return "Enter an absolute folder path.";
+        var resolved = ResolvePlaylistFolderWithSubfolder(
+            baseDirectory, musicPath, playlistName, usePlaylistSubfolder);
+        return ValidateResolvedFolder(resolved, requireWritable);
+    }
+
+    /// <summary>
+    /// Checks a resolved folder path for validity and writability.
+    /// </summary>
+    internal static string? ValidateResolvedFolder(string? resolved, bool requireWritable = true)
+    {
+        if (string.IsNullOrWhiteSpace(resolved))
+            return "Enter an absolute folder path.";
+        if (!Path.IsPathRooted(resolved))
+            return "Use an absolute path. Relative paths are resolved from the container root.";
+        if (File.Exists(resolved))
+            return "This path is a file, not a folder.";
+
+        var probe = resolved;
+        while (!Directory.Exists(probe))
+        {
+            if (File.Exists(probe))
+                return "This path is a file, not a folder.";
+            var parent = Path.GetDirectoryName(probe.TrimEnd(
+                Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrWhiteSpace(parent) || PathEquals(parent, probe))
+                break;
+            probe = parent;
+        }
+        if (!requireWritable) return null;
+        if (OperatingSystem.IsWindows() && resolved.StartsWith('/') && probe is "\\" or "/")
+            return null;
+        if (!Directory.Exists(probe))
+            return "This folder cannot be written. Choose another folder or fix its permissions.";
+
+        var probeFile = Path.Combine(probe, $".mb-write-{Guid.NewGuid():N}");
+        try
+        {
+            using (File.Create(probeFile, 1, FileOptions.DeleteOnClose)) { }
+        }
+        catch (Exception)
+        {
+            return "This folder cannot be written. Choose another folder or fix its permissions.";
+        }
+        finally
+        {
+            try { File.Delete(probeFile); } catch { /* DeleteOnClose already did */ }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Removes the archive root that owns <paramref name="downloadFolder"/> so
+    /// primary files stored directly inside one archive root are not treated
+    /// as forbidden secondary archive copies, while all other archive roots
+    /// remain protected.
+    /// </summary>
+    internal static IReadOnlyList<string> SecondaryArchiveRoots(
+        string? downloadFolder, IEnumerable<string> allArchiveRoots)
+    {
+        var roots = new List<string>();
+        foreach (var root in allArchiveRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            if (!string.IsNullOrWhiteSpace(downloadFolder)
+                && PathIsUnder(downloadFolder, new[] { root }))
+                continue;
+            roots.Add(root);
+        }
+        return roots;
     }
 
     /// <summary>Removes both token spellings from a stored path.</summary>
@@ -261,8 +381,7 @@ internal static class PlaylistRules
             if (!PathEquals(explicitPath, defaultRoot))
                 return explicitPath;
         }
-        var root = !string.IsNullOrWhiteSpace(explicitFolder) ? explicitFolder.Trim()
-            : defaultRoot?.Trim() ?? "";
+        var root = TrimTrailingSeparators(defaultRoot?.Trim() ?? "");
         if (root.Length == 0) return string.Empty;
         // Sorting off means one flat library: the root itself is the home.
         return playlistFolders ? Path.Combine(root, FolderNameFor(playlistName)) : root;
@@ -281,46 +400,7 @@ internal static class PlaylistRules
             return "Enter an absolute folder path.";
         var resolved = ResolvePlaylistFolder(
             targetDirectory, musicPath, playlistName, playlistFolders);
-        if (string.IsNullOrWhiteSpace(resolved))
-            return "Enter an absolute folder path.";
-        if (!Path.IsPathFullyQualified(resolved))
-            return "Use an absolute path. Relative paths are resolved from the container root.";
-        if (File.Exists(resolved))
-            return "This path is a file, not a folder.";
-
-        // A regular file anywhere in the ancestry blocks the destination,
-        // with or without the write probe: creating the folder can never
-        // succeed through a file. Missing directories below a writable
-        // directory stay valid.
-        var probe = resolved;
-        while (!Directory.Exists(probe))
-        {
-            if (File.Exists(probe))
-                return "This path is a file, not a folder.";
-            var parent = Path.GetDirectoryName(probe.TrimEnd(
-                Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            if (string.IsNullOrWhiteSpace(parent) || PathEquals(parent, probe))
-                break;
-            probe = parent;
-        }
-        if (!requireWritable) return null;
-        if (!Directory.Exists(probe))
-            return "This folder cannot be written. Choose another folder or fix its permissions.";
-
-        var probeFile = Path.Combine(probe, $".mb-write-{Guid.NewGuid():N}");
-        try
-        {
-            using (File.Create(probeFile, 1, FileOptions.DeleteOnClose)) { }
-        }
-        catch (Exception)
-        {
-            return "This folder cannot be written. Choose another folder or fix its permissions.";
-        }
-        finally
-        {
-            try { File.Delete(probeFile); } catch { /* DeleteOnClose already did */ }
-        }
-        return null;
+        return ValidateResolvedFolder(resolved, requireWritable);
     }
 
     /// <summary>
@@ -346,8 +426,8 @@ internal static class PlaylistRules
     internal static bool PathEquals(string? first, string? second)
     {
         if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second)) return false;
-        var a = first.Trim().TrimEnd('/', '\\');
-        var b = second.Trim().TrimEnd('/', '\\');
+        var a = first.Trim().Replace('\\', '/').TrimEnd('/');
+        var b = second.Trim().Replace('\\', '/').TrimEnd('/');
         return string.Equals(a, b,
             OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
                 ? StringComparison.OrdinalIgnoreCase

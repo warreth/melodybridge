@@ -66,7 +66,9 @@ public class PlaylistStorageUiTests
         try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
     }
 
-    private void SeedPlaylist(string? target, string quality = "mp3", string? archiveSelection = "[]")
+    private void SeedPlaylist(
+        string? target, string quality = "mp3", string? archiveSelection = "[]",
+        bool usePlaylistSubfolder = true, bool publishToMediaServer = true)
     {
         using var db = _factory.CreateDbContext();
         db.Playlists.Add(new PlaylistEntity
@@ -79,6 +81,8 @@ public class PlaylistStorageUiTests
             PreferredFormat = quality,
             ArchiveProfileIds = archiveSelection,
             ArchiveEnabled = archiveSelection != "[]",
+            UsePlaylistSubfolder = usePlaylistSubfolder,
+            PublishToMediaServer = publishToMediaServer,
         });
         db.SaveChanges();
     }
@@ -87,122 +91,124 @@ public class PlaylistStorageUiTests
     {
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-storage"));
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Where downloads go")), TimeSpan.FromSeconds(3));
+            Assert.That(cut.Markup, Does.Contain("Destination")), TimeSpan.FromSeconds(3));
         return cut;
     }
 
     [Test]
-    public void StorageEditor_EmitsTheExplicitRoot_WhenTheTokenIsRemoved()
+    public void StorageEditor_TogglingSubfolderOff_EmitsCleanRootAndUpdatesPreview()
     {
         var values = new List<string?>();
+        var subflags = new List<bool>();
+        var sub = true;
         var cut = _ctx.Render<MelodyBridge.Server.Components.Shared.PlaylistStorageEditor>(p => p
-            .Add(editor => editor.Value, _music + "/{playlist}")
+            .Add(editor => editor.Value, _music)
             .Add(editor => editor.ValueChanged, value => values.Add(value))
+            .Add(editor => editor.UsePlaylistSubfolder, sub)
+            .Add(editor => editor.UsePlaylistSubfolderChanged, next => subflags.Add(next))
+            .Add(editor => editor.AllowSubfolderToggle, true)
             .Add(editor => editor.PlaylistName, "Late Night Drive")
             .Add(editor => editor.MusicPath, _music)
             .Add(editor => editor.ArchiveRoot, _archive)
             .Add(editor => editor.ArchiveRoots, new[]
             {
                 new MelodyBridge.Server.Components.Shared.PlaylistArchiveRoot(
-                    _archive, "opus", Managed: false),
+                    _archive, "opus", Managed: false, Id: "__default__", Name: "Default archive"),
             }));
 
-        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Remove token").Click();
+        cut.Find(".storage-subfolder-toggle input[type='checkbox']").Change(false);
 
-        Assert.That(values.Last(), Is.EqualTo(_music + "//"));
-        Assert.That(cut.Find(".storage-preview").TextContent.Trim(),
-            Is.EqualTo($"Uses this path exactly: {_music}"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(subflags.Last(), Is.False);
+            Assert.That(values.Last(), Is.EqualTo(_music));
+            Assert.That(cut.Find(".storage-preview").TextContent.Trim(),
+                Is.EqualTo($"Saves files directly in {_music}"));
+        });
     }
 
     [Test]
-    public void Details_ShowsTheThreeStorageModes_AndTheResolvedTokenPath()
+    public void Details_ShowsUnifiedDestinations_SubfolderPreview_AndPublishToggle()
     {
-        SeedPlaylist(_music + "/{playlist}");
+        SeedPlaylist(_music);
         var cut = RenderDetails();
 
         Assert.Multiple(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("Music library"));
-            Assert.That(cut.Markup, Does.Contain("Archive folder"));
+            Assert.That(cut.Markup, Does.Contain("Main music library"));
+            Assert.That(cut.Markup, Does.Contain("Default archive"));
             Assert.That(cut.Markup, Does.Contain("Custom folder"));
-            Assert.That(cut.Markup, Does.Contain("{playlist}"));
-            Assert.That(cut.Markup, Does.Contain(
-                "Resolves to"));
+            Assert.That(cut.Markup, Does.Contain("Create a folder named after this playlist"));
+            Assert.That(cut.Markup, Does.Contain("Publish this playlist to connected media servers"));
+            Assert.That(cut.Markup, Does.Contain("Saves files to"));
             Assert.That(cut.Markup, Does.Contain(Path.Combine(_music, "Late Night Drive")));
         });
     }
 
     [Test]
-    public void Details_TypingTheRoot_KeepsTheToken_AndRemoveTokenIsExplicit()
+    public void Details_CustomFolder_TracksSubfolderToggle_InDatabase()
     {
-        SeedPlaylist(_music + "/{playlist}");
+        SeedPlaylist(_music);
         var cut = RenderDetails();
-        var input = cut.Find(".storage-path input");
         var other = Path.Combine(_root, "other");
 
-        input.Input(other);
+        var custom = cut.FindAll(".storage-mode")
+            .Single(mode => mode.TextContent.Contains("Custom folder"));
+        custom.QuerySelector("input")!.Change(true);
+        cut.Find(".storage-path input").Input(other);
         Thread.Sleep(700);
         cut.Render();
-        cut.WaitForAssertion(() =>
-        {
-            Assert.That(cut.Markup, Does.Contain("{playlist}"),
-                "typing the root never drops the token");
-            Assert.That(cut.Markup, Does.Contain(Path.Combine(other, "Late Night Drive")));
-            using var db = _factory.CreateDbContext();
-            Assert.That(db.Playlists.Single().TargetDirectory,
-                Is.EqualTo(other + "/{playlist}"),
-                "the typed root keeps the stored token");
-        }, TimeSpan.FromSeconds(3));
 
-        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Remove token").Click();
-        Thread.Sleep(700);
-        cut.Render();
         cut.WaitForAssertion(() =>
         {
             Assert.That(cut.Find(".storage-preview").TextContent.Trim(),
-                Is.EqualTo($"Uses this path exactly: {other}"));
+                Is.EqualTo($"Saves files to {Path.Combine(other, "Late Night Drive")}"));
             using var db = _factory.CreateDbContext();
-            Assert.That(db.Playlists.Single().TargetDirectory!.TrimEnd('/', '\\'),
-                Is.EqualTo(other),
-                "the explicit path is stored without a token");
+            var pl = db.Playlists.Single();
+            Assert.That(pl.TargetDirectory, Is.EqualTo(other));
+            Assert.That(pl.UsePlaylistSubfolder, Is.True);
         }, TimeSpan.FromSeconds(3));
 
-        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Use playlist folder").Click();
+        cut.Find(".storage-subfolder-toggle input[type='checkbox']").Change(false);
         Thread.Sleep(700);
         cut.Render();
+
         cut.WaitForAssertion(() =>
         {
+            Assert.That(cut.Find(".storage-preview").TextContent.Trim(),
+                Is.EqualTo($"Saves files directly in {other}"));
             using var db = _factory.CreateDbContext();
-            Assert.That(db.Playlists.Single().TargetDirectory,
-                Is.EqualTo(other + "/{playlist}"));
+            var pl = db.Playlists.Single();
+            Assert.That(pl.TargetDirectory, Is.EqualTo(other));
+            Assert.That(pl.UsePlaylistSubfolder, Is.False);
         }, TimeSpan.FromSeconds(3));
     }
 
     [Test]
-    public void Details_ArchiveMode_PausesTheSecondCopy_AndWarnsAboutTheFormat()
+    public void Details_ArchiveDestination_DisablesSelfCopy_JoinsScanLocations_AndWarnsOnFormat()
     {
-        SeedPlaylist(_music + "/{playlist}");
+        SeedPlaylist(_music);
         var cut = RenderDetails();
 
         var archiveMode = cut.FindAll(".storage-mode")
-            .Single(mode => mode.TextContent.Contains("Archive folder"));
+            .Single(mode => mode.TextContent.Contains("Default archive"));
         var archiveInput = archiveMode.QuerySelector("input")!;
-        Assert.That(archiveInput.HasAttribute("disabled"), Is.False,
-            $"archive mode must be selectable: {archiveMode.OuterHtml}");
+        Assert.That(archiveInput.HasAttribute("disabled"), Is.False);
         archiveInput.Change(true);
         Thread.Sleep(700);
         cut.Render();
 
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("Archive file location:"));
             Assert.That(cut.Markup, Does.Contain(
-                "No transcode is made, so the archive will hold MP3."));
+                "This playlist downloads MP3 into an archive folder set to Opus."));
+            Assert.That(cut.Markup, Does.Contain("Primary destination above; skipped as a duplicate copy."));
             using var db = _factory.CreateDbContext();
             var playlist = db.Playlists.Single();
             Assert.That(playlist.TargetDirectory!.TrimEnd('/', '\\'), Is.EqualTo(_archive));
-            Assert.That(db.ScanLocations.Any(location => location.Path == _archive), Is.False,
-                "an archive root never joins the library scan locations");
+            Assert.That(playlist.UsePlaylistSubfolder, Is.True);
+            Assert.That(db.ScanLocations.Any(location => location.Path == _archive), Is.True,
+                "archive-primary playlists register in scan locations so local scans find their files");
         }, TimeSpan.FromSeconds(3));
     }
 
@@ -211,13 +217,12 @@ public class PlaylistStorageUiTests
     {
         var file = Path.Combine(_root, "not-a-folder");
         File.WriteAllText(file, "x");
-        SeedPlaylist(_music + "/{playlist}");
+        SeedPlaylist(_music, usePlaylistSubfolder: false);
         var cut = RenderDetails();
 
-        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Remove token").Click();
-        Thread.Sleep(700);
-        cut.Render();
-        Assert.That(cut.Markup, Does.Contain("Uses this path exactly"));
+        var custom = cut.FindAll(".storage-mode")
+            .Single(mode => mode.TextContent.Contains("Custom folder"));
+        custom.QuerySelector("input")!.Change(true);
         cut.Find(".storage-path input").Input(file);
         Thread.Sleep(700);
         cut.Render();
@@ -267,6 +272,11 @@ public class PlaylistStorageUiTests
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Add playlist")), TimeSpan.FromSeconds(3));
         cut.FindAll("button").Single(button => button.TextContent.Trim() == "Import").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("For liked songs")), TimeSpan.FromSeconds(3));
+        cut.FindAll(".import-dest-option")
+            .Single(opt => opt.TextContent.Contains("New playlist"))
+            .QuerySelector("input")!.Change(true);
 
         cut.WaitForAssertion(() =>
         {
@@ -283,7 +293,7 @@ public class PlaylistStorageUiTests
     }
 
     [Test]
-    public void AddForm_UsesTheStorageModesToo()
+    public void AddForm_UsesUnifiedDestinationsAndSubfolderToggle()
     {
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
@@ -292,68 +302,65 @@ public class PlaylistStorageUiTests
 
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("Where downloads go"));
-            Assert.That(cut.Markup, Does.Contain("Music library"));
-            Assert.That(cut.Markup, Does.Contain("{playlist}"));
+            Assert.That(cut.Markup, Does.Contain("Destination"));
+            Assert.That(cut.Markup, Does.Contain("Main music library"));
+            Assert.That(cut.Markup, Does.Contain("Default archive"));
+            Assert.That(cut.Markup, Does.Contain("Create a folder named after this playlist"));
+            Assert.That(cut.Markup, Does.Contain(Path.Combine(_music, "New Playlist")));
         }, TimeSpan.FromSeconds(3));
     }
 
     [Test]
-    public void StorageEditor_KeepsTheTokenPosition_WhenTheTemplateHasASuffix()
+    public void StorageEditor_TogglingSubfolder_DoesNotUseDoubleSlashOrTokenHacks()
     {
         var values = new List<string?>();
-        var template = _music + "/{playlist}/extras";
+        var subflags = new List<bool>();
         var cut = _ctx.Render<MelodyBridge.Server.Components.Shared.PlaylistStorageEditor>(p => p
-            .Add(editor => editor.Value, template)
+            .Add(editor => editor.Value, _music)
             .Add(editor => editor.ValueChanged, value => values.Add(value))
+            .Add(editor => editor.UsePlaylistSubfolder, true)
+            .Add(editor => editor.UsePlaylistSubfolderChanged, next => subflags.Add(next))
             .Add(editor => editor.PlaylistName, "Mix")
             .Add(editor => editor.MusicPath, _music)
             .Add(editor => editor.ArchiveRoot, _archive));
 
-        Assert.That(cut.Find(".storage-path input").GetAttribute("value"), Is.EqualTo(_music));
         var custom = cut.FindAll(".storage-mode")
             .Single(mode => mode.TextContent.Contains("Custom folder"));
         custom.QuerySelector("input")!.Change(true);
 
-        Assert.That(values.Last(), Is.EqualTo(template),
-            "the suffix after the token stays after the token");
+        Assert.That(values.Last(), Is.EqualTo(_music));
+        Assert.That(cut.Find(".storage-path input").GetAttribute("value"), Is.EqualTo(_music));
     }
 
     [Test]
-    public void StorageEditor_PreservesTheFilesystemRoot()
+    public void StorageEditor_PreservesTheFilesystemRoot_WithoutToken()
     {
         var values = new List<string?>();
         var cut = _ctx.Render<MelodyBridge.Server.Components.Shared.PlaylistStorageEditor>(p => p
             .Add(editor => editor.Value, "/")
             .Add(editor => editor.ValueChanged, value => values.Add(value))
+            .Add(editor => editor.UsePlaylistSubfolder, false)
             .Add(editor => editor.PlaylistName, "Mix")
             .Add(editor => editor.MusicPath, "/")
             .Add(editor => editor.ArchiveRoot, _archive));
 
-        Assert.That(cut.Find(".storage-path input").GetAttribute("value"), Is.EqualTo("/"));
-        cut.FindAll("button").Single(button =>
-            button.TextContent.Trim() == "Use playlist folder").Click();
-        Assert.That(values.Last(), Is.EqualTo("/{playlist}"));
-        cut.FindAll("button").Single(button =>
-            button.TextContent.Trim() == "Remove token").Click();
-        Assert.That(values.Last(), Is.EqualTo("//"),
-            "the explicit root marker survives at the filesystem root");
-        Assert.That(PlaylistStore.EffectivePlaylistFolder(
-                values.Last(), "/", "Mix", playlistFolders: false),
+        Assert.That(cut.Find(".storage-preview").TextContent.Trim(),
+            Is.EqualTo("Saves files directly in /"));
+        Assert.That(PlaylistStore.EffectivePlaylistFolderWithSubfolder(
+                "/", "/", "Mix", usePlaylistSubfolder: false),
             Is.EqualTo("/"));
     }
 
     [Test]
-    public void Details_ExplicitRootMarker_SurvivesLoadAndAnUnrelatedSave()
+    public void Details_FlatSubfolderFlag_SurvivesLoadAndAnUnrelatedSave()
     {
-        SeedPlaylist(_music + "//");
+        SeedPlaylist(_music, usePlaylistSubfolder: false);
         var cut = RenderDetails();
 
         cut.WaitForAssertion(() =>
         {
             Assert.That(cut.Find(".storage-preview").TextContent.Trim(),
-                Is.EqualTo($"Uses this path exactly: {_music}"),
-                "the marker loads as the explicit root, not the token form");
+                Is.EqualTo($"Saves files directly in {_music}"));
         }, TimeSpan.FromSeconds(3));
 
         cut.Find(".playlist-settings-column .form-grid input").Input("Renamed");
@@ -364,20 +371,20 @@ public class PlaylistStorageUiTests
         {
             using var db = _factory.CreateDbContext();
             var playlist = db.Playlists.Single();
-            Assert.That(playlist.TargetDirectory, Is.EqualTo(_music + "//"),
-                "an unrelated save keeps the explicit marker");
+            Assert.That(playlist.TargetDirectory, Is.EqualTo(_music));
+            Assert.That(playlist.UsePlaylistSubfolder, Is.False);
             Assert.That(playlist.Name, Is.EqualTo("Renamed"));
         }, TimeSpan.FromSeconds(3));
     }
 
     [Test]
-    public void Details_RenameThatChangesATokenizedDestination_IsValidated()
+    public void Details_RenameThatChangesSubfolderDestination_IsValidated()
     {
         var custom = Path.Combine(_root, "custom");
         Directory.CreateDirectory(custom);
         var blocked = Path.Combine(custom, "Blocked");
         File.WriteAllText(blocked, "x");
-        SeedPlaylist(custom + "/{playlist}");
+        SeedPlaylist(custom, usePlaylistSubfolder: true);
         var cut = RenderDetails();
 
         cut.Find(".playlist-settings-column .form-grid input").Input("Blocked");
@@ -391,7 +398,7 @@ public class PlaylistStorageUiTests
             var playlist = db.Playlists.Single();
             Assert.That(playlist.Name, Is.EqualTo("Late Night Drive"),
                 "the rejected rename is rolled back");
-            Assert.That(playlist.TargetDirectory, Is.EqualTo(custom + "/{playlist}"));
+            Assert.That(playlist.TargetDirectory, Is.EqualTo(custom));
         }, TimeSpan.FromSeconds(3));
     }
 
@@ -407,13 +414,68 @@ public class PlaylistStorageUiTests
             button.TextContent.Contains("Add playlist")).Click();
 
         var archiveMode = cut.FindAll(".storage-mode")
-            .Single(mode => mode.TextContent.Contains("Archive folder"));
+            .Single(mode => mode.TextContent.Contains("Default archive"));
         archiveMode.QuerySelector("input")!.Change(true);
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain(
-                "No transcode is made, so the archive will hold MP3.")),
+                "This playlist downloads MP3 into an archive folder set to Opus.")),
             TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public void Details_MovingFolderWithExistingFile_PromptsMoveOrLeave_AndMovesOnConfirm()
+    {
+        var oldSub = Path.Combine(_music, "Late Night Drive");
+        Directory.CreateDirectory(oldSub);
+        var existingFile = Path.Combine(oldSub, "song.mp3");
+        File.WriteAllText(existingFile, "song-data");
+
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-storage",
+                Name = "Late Night Drive",
+                SourceUrl = "https://example.com/storage",
+                SourcePlatform = Platform.Spotify,
+                TargetDirectory = _music,
+                PreferredFormat = "mp3",
+                UsePlaylistSubfolder = true,
+                PublishToMediaServer = true,
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "m1", Title = "Song", Artist = "A", Position = 0,
+                        DownloadStatus = "downloaded", CurrentPath = existingFile,
+                    },
+                },
+            });
+            db.SaveChanges();
+        }
+
+        var cut = RenderDetails();
+        var destRoot = Path.Combine(_root, "moved");
+        Directory.CreateDirectory(destRoot);
+        var custom = cut.FindAll(".storage-mode")
+            .Single(mode => mode.TextContent.Contains("Custom folder"));
+        custom.QuerySelector("input")!.Change(true);
+        cut.Find(".storage-path input").Input(destRoot);
+
+        cut.WaitForState(() => cut.Markup.Contains("Move existing files?"), TimeSpan.FromSeconds(4));
+
+        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Move files").Click();
+
+        var expectedNew = Path.Combine(destRoot, "Late Night Drive", "song.mp3");
+        cut.WaitForState(() => File.Exists(expectedNew) && !File.Exists(existingFile), TimeSpan.FromSeconds(4));
+        Assert.Multiple(() =>
+        {
+            Assert.That(File.Exists(expectedNew), Is.True, "confirmed Move moved file on disk");
+            Assert.That(File.Exists(existingFile), Is.False, "old file relocated");
+            using var db = _factory.CreateDbContext();
+            Assert.That(db.Tracks.Single().CurrentPath, Is.EqualTo(expectedNew));
+        });
     }
 
     [Test]
@@ -426,14 +488,19 @@ public class PlaylistStorageUiTests
             Assert.That(cut.Markup, Does.Contain("Add playlist")), TimeSpan.FromSeconds(3));
         cut.FindAll("button").Single(button =>
             button.TextContent.Trim() == "Import").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("For liked songs")), TimeSpan.FromSeconds(3));
+        cut.FindAll(".import-dest-option")
+            .Single(opt => opt.TextContent.Contains("New playlist"))
+            .QuerySelector("input")!.Change(true);
 
         var archiveMode = cut.FindAll(".storage-mode")
-            .Single(mode => mode.TextContent.Contains("Archive folder"));
+            .Single(mode => mode.TextContent.Contains("Default archive"));
         archiveMode.QuerySelector("input")!.Change(true);
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain(
-                "No transcode is made, so the archive will hold MP3.")),
+                "This playlist downloads MP3 into an archive folder set to Opus.")),
             TimeSpan.FromSeconds(3));
     }
 

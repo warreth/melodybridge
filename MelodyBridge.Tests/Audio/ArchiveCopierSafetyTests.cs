@@ -182,4 +182,37 @@ public class ArchiveCopierSafetyTests
             catch { /* best effort */ }
         }
     }
+
+    [Test]
+    public void ShouldCopyDirectly_PreventsLossyToFlacUpscaling()
+    {
+        var sourceMp3 = Path.Combine(_dir, "song.mp3");
+        File.WriteAllText(sourceMp3, "mp3 bytes");
+        var archiveDir = Path.Combine(_dir, "flac-archive");
+        Directory.CreateDirectory(archiveDir);
+
+        var result = ArchiveCopier.Copy(sourceMp3, archiveDir, "flac",
+            melodyId: null, title: null, artist: null, album: null, trackNumber: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Ok, Is.True);
+            Assert.That(result.CopiedWithoutUpscale, Is.True,
+                "lossy source into lossless archive is copied as-is instead of upscaling");
+            Assert.That(result.ArchivePath, Does.EndWith(".mp3"));
+            Assert.That(File.ReadAllText(result.ArchivePath!), Is.EqualTo("mp3 bytes"));
+        });
+    }
+
+    [Test]
+    public void IsPlaylistLowerThanArchive_FlagsLossyIntoLossless_NotFlacIntoOpus()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ArchiveCopier.IsPlaylistLowerThanArchive("opus:160", "flac", out _, out _), Is.True);
+            Assert.That(ArchiveCopier.IsPlaylistLowerThanArchive("mp3:128", "mp3:320", out _, out _), Is.True);
+            Assert.That(ArchiveCopier.IsPlaylistLowerThanArchive("flac", "opus:160", out _, out _), Is.False);
+            Assert.That(ArchiveCopier.IsPlaylistLowerThanArchive("auto", "flac", out _, out _), Is.False);
+        });
+    }
 }

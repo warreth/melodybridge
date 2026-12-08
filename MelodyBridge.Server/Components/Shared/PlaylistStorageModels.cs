@@ -5,4 +5,9 @@ namespace MelodyBridge.Server.Components.Shared;
 /// the stored format string ("auto", "opus:160", ...), and Managed marks the
 /// always-included Jellyfin library that is not a playlist choice.
 /// </summary>
-public sealed record PlaylistArchiveRoot(string Root, string Format, bool Managed);
+public sealed record PlaylistArchiveRoot(
+    string Root,
+    string Format,
+    bool Managed,
+    string Id = "",
+    string Name = "Archive");

@@ -395,7 +395,7 @@ public sealed class ApiV1Controller : ControllerBase
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var effectiveDirectory = PlaylistStore.EffectivePlaylistFolder(
-            playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+            playlist, musicPath, playlistFolders);
         return new
         {
             playlist_id = playlist.Id,

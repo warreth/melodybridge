@@ -13,10 +13,25 @@
     line-height: 1.45;
 }
 
-.storage-modes {
+.storage-modes,
+.storage-destinations {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
     gap: .55rem;
+}
+.storage-subfolder-toggle {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    font-size: .84rem;
+    font-weight: 500;
+    cursor: pointer;
+    padding: .15rem 0;
+}
+.storage-subfolder-toggle input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--accent);
 }
 .storage-mode {
     display: flex;
@@ -126,7 +141,8 @@
 }
 
 @media (max-width: 900px) {
-    .storage-modes { grid-template-columns: 1fr; }
+    .storage-modes,
+    .storage-destinations { grid-template-columns: 1fr; }
 }
 @media (pointer: coarse) {
     .storage-mode { min-height: 44px; }

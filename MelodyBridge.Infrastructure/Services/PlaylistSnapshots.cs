@@ -319,7 +319,8 @@ internal sealed class PlaylistSnapshots
         entity.SourceUrl = sourceUrl ?? entity.SourceUrl;
         entity.SourcePlatform = providerPlatform;
         entity.ExternalId = playlist.Id;
-        entity.CoverImageUrl = playlist.CoverImageUrl;
+        if (!string.IsNullOrWhiteSpace(playlist.CoverImageUrl))
+            entity.CoverImageUrl = playlist.CoverImageUrl;
         entity.Owner = playlist.Owner;
 
         // The declared total survives the save: when the source fetched
@@ -347,24 +348,26 @@ internal sealed class PlaylistSnapshots
         // already has; only the track snapshot moves.
         if (isNew)
         {
+            var folders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+            var music = await _settings.GetAsync("music_path", "/music", ct);
             if (storage?.TargetDirectory is not null)
             {
                 entity.TargetDirectory = storage.TargetDirectory;
+                entity.UsePlaylistSubfolder = storage.UsePlaylistSubfolder;
             }
             else if (targetDirectory is not null)
             {
                 entity.TargetDirectory = targetDirectory;
+                entity.UsePlaylistSubfolder = PlaylistRules.HasPlaylistToken(targetDirectory)
+                    || (!PlaylistRules.HasExplicitFolderMarker(targetDirectory) && folders);
             }
             else
             {
-                // Explicit default beats an implicit throw on the first
-                // download: a new playlist knows its folder from day one.
-                var music = await _settings.GetAsync("music_path", "/music", ct);
-                var folders = await _settings.GetBoolAsync("playlist_folders", true, ct);
-                entity.TargetDirectory = folders
-                    ? music.TrimEnd('/', '\\') + "/{playlist}"
-                    : music.TrimEnd('/', '\\') + "/";
+                entity.TargetDirectory = PlaylistRules.TrimTrailingSeparators(music);
+                entity.UsePlaylistSubfolder = folders;
             }
+            entity.PublishToMediaServer = storage?.PublishToMediaServer ?? true;
+            entity.AllowCrossDiskPublishCopy = storage?.AllowCrossDiskPublishCopy ?? false;
             // A new playlist starts with no archive copies. The explicit
             // empty selection is different from a legacy null: it means
             // "no destinations", not "every enabled destination".
@@ -382,24 +385,16 @@ internal sealed class PlaylistSnapshots
             entity.PreferredFormat = PlaylistRules.IsValidFormat(defaultQuality) ? defaultQuality : "auto";
         }
 
-        // A playlist folder the Library can see: every NEW folder becomes a
-        // scan location so freshly downloaded files show up in the library.
-        // A tokenized template registers its stable part before the token,
-        // so a rename cannot leave a stale child behind; an archive root is
-        // storage, not a library, and never joins the scan.
+        // Every new playlist destination joins ScanLocations (including
+        // archive-root primary destinations) so local files can be scanned
+        // and reconciled.
         if (isNew && !string.IsNullOrWhiteSpace(entity.TargetDirectory))
         {
             var folders = await _settings.GetBoolAsync("playlist_folders", true, ct);
             var music = await _settings.GetAsync("music_path", "/music", ct);
-            var scanLocation = PlaylistRules.ResolveScanLocation(
-                entity.TargetDirectory, music, entity.Name, folders);
-            var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
-            if (!string.IsNullOrWhiteSpace(scanLocation)
-                && Path.IsPathFullyQualified(scanLocation)
-                && !TrackLinker.IsArchivePath(scanLocation, archiveRoots))
-            {
+            var scanLocation = PlaylistRules.ResolveScanLocation(entity, music, folders);
+            if (!string.IsNullOrWhiteSpace(scanLocation) && Path.IsPathFullyQualified(scanLocation))
                 await PlaylistQueries.EnsureScanLocationAsync(db, scanLocation, ct);
-            }
         }
 
         // Reconcile the snapshot according to the playlist's SyncMode:
@@ -591,9 +586,11 @@ internal sealed class PlaylistSnapshots
             isNew ? "Added" : "Refreshed", entity.Name, platformLabel, trackCount,
             trackCount == 1 ? "track" : "tracks");
 
-        // Cache the source cover once for a new row, or for an existing row
-        // that predates the cache. A failed source never fails the snapshot.
-        if (_covers is not null && !string.IsNullOrWhiteSpace(entity.CoverImageUrl))
+        // Cache or refresh the source/collage cover when needed. A failed
+        // source never fails the snapshot.
+        if (_covers is not null
+            && (!string.IsNullOrWhiteSpace(entity.CoverImageUrl)
+                || !PlaylistCoverStore.ShouldNeverGenerateCollage(entity)))
         {
             try
             {

@@ -229,9 +229,10 @@ public class MelodyBridgeDbContext : DbContext
         modelBuilder.Entity<PlaylistCoverUploadEntity>(e =>
         {
             e.HasKey(upload => upload.Id);
-            e.HasIndex(upload => new { upload.PlaylistId, upload.TargetId }).IsUnique();
+            e.HasIndex(upload => new { upload.PlaylistId, upload.TargetId, upload.RemotePlaylistKey }).IsUnique();
             e.Property(upload => upload.PlaylistId).HasMaxLength(64);
             e.Property(upload => upload.TargetId).HasMaxLength(128);
+            e.Property(upload => upload.RemotePlaylistKey).HasMaxLength(256);
             e.Property(upload => upload.TargetName).HasMaxLength(256);
             e.Property(upload => upload.Status).HasMaxLength(32);
             e.Property(upload => upload.CoverVersion).HasMaxLength(64);
@@ -398,6 +399,9 @@ public class PlaylistEntity
     /// <summary>ID of the track collection on the source platform (e.g. Spotify playlist ID).</summary>
     public string? ExternalId { get; set; }
     public string? CoverImageUrl { get; set; }
+    /// <summary>Source cover URL that produced the cached .source.jpg file,
+    /// used to refresh automatically when the source cover changes.</summary>
+    public string? CachedSourceCoverUrl { get; set; }
     /// <summary>Normalized 1200 x 1200 JPEG in the data directory. The UI
     /// and Jellyfin read this file, never the source URL.</summary>
     public string? CoverImagePath { get; set; }
@@ -446,6 +450,16 @@ public class PlaylistEntity
     public string? SyncWarning { get; set; }
     /// <summary>Directory where downloaded files for this playlist are placed.</summary>
     public string? TargetDirectory { get; set; }
+    /// <summary>Whether downloads create a subfolder named after this playlist
+    /// inside TargetDirectory. Always false for Downloads.</summary>
+    public bool UsePlaylistSubfolder { get; set; } = true;
+    /// <summary>Explicit per-playlist control for publishing to Jellyfin /
+    /// media servers. Independent of whether TargetDirectory is the main library,
+    /// an archive, or a custom folder. Always false for Downloads.</summary>
+    public bool PublishToMediaServer { get; set; } = true;
+    /// <summary>Per-playlist permission to copy bytes across filesystems when
+    /// publishing to a managed Jellyfin library on another disk.</summary>
+    public bool AllowCrossDiskPublishCopy { get; set; }
     /// <summary>
     /// Optional secondary archive directory: every downloaded track also
     /// gets a copy here (see ArchiveFormat). Null or empty disables the
@@ -818,6 +832,9 @@ public class PlaylistCoverUploadEntity
     /// <summary>Media server profile id, or the base URL for a legacy
     /// connection without a profile row.</summary>
     public string TargetId { get; set; } = string.Empty;
+    /// <summary>Distinct remote playlist name or item key on the target server,
+    /// so publishing two variants to the same server tracks covers separately.</summary>
+    public string RemotePlaylistKey { get; set; } = string.Empty;
     public string TargetName { get; set; } = string.Empty;
     /// <summary>uploaded, queued, refused, not_published or failed.</summary>
     public string Status { get; set; } = PlaylistCoverUploadStatuses.NotPublished;

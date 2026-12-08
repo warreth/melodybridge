@@ -72,12 +72,16 @@ public static class SafeFileNames
         var used = usedPaths.Select(PathKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!used.Contains(PathKey(path))) return path;
 
-        var folder = Path.GetDirectoryName(path) ?? "";
+        var lastSep = path.LastIndexOfAny(new[] { '/', '\\' });
+        var folder = lastSep >= 0 ? path[..lastSep] : "";
         var extension = Path.GetExtension(path);
         var baseName = Path.GetFileNameWithoutExtension(path);
+        var sep = lastSep >= 0 ? path[lastSep] : Path.DirectorySeparatorChar;
         var candidate = path;
         for (var suffix = 2; used.Contains(PathKey(candidate)); suffix++)
-            candidate = Path.Combine(folder, $"{baseName} ({suffix}){extension}");
+            candidate = folder.Length == 0
+                ? $"{baseName} ({suffix}){extension}"
+                : $"{folder}{sep}{baseName} ({suffix}){extension}";
         return candidate;
     }
 

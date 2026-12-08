@@ -77,7 +77,7 @@ public class PlaylistStorageRulesTests
     {
         Assert.That(PlaylistStore.EffectivePlaylistFolder(
                 "/music", "/music", "Late Night Drive"),
-            Is.EqualTo("/music/Late Night Drive"),
+            Is.EqualTo(Path.Combine("/music", "Late Night Drive")),
             "a stored music path from an older row keeps its folder");
     }
 
@@ -214,7 +214,7 @@ public class PlaylistStorageRulesTests
     }
 
     [Test]
-    public async Task ArchiveCopyService_PausesRegularCopies_ButKeepsManagedLink()
+    public async Task ArchiveCopyService_SkipsSelfCopy_AllowsSecondArchive_AndRespectsPublishToggle()
     {
         var dbPath = Path.Combine(_root, "copies.db");
         var factory = new TestSqliteFactory(dbPath);
@@ -224,18 +224,25 @@ public class PlaylistStorageRulesTests
         await settings.SetAsync("music_path", _music);
         await settings.SetAsync("archive_path", _archive);
         await settings.SetAsync("playlist_folders", "true");
-        var downloadFolder = Path.Combine(_archive, "Playlists");
+        var primaryArchiveRoot = Path.Combine(_root, "archive-primary");
+        var downloadFolder = Path.Combine(primaryArchiveRoot, "Archive Playlist");
         Directory.CreateDirectory(downloadFolder);
         var primary = Path.Combine(downloadFolder, "song.mp3");
         File.WriteAllText(primary, "bytes");
+        var secondRoot = Path.Combine(_root, "regular");
         var managedRoot = Path.Combine(_root, "jellyfin");
 
         using (var db = factory.CreateDbContext())
         {
             db.ArchiveProfiles.Add(new ArchiveProfileEntity
             {
+                Id = "primary-arch", Name = "Primary Archive",
+                RootPath = primaryArchiveRoot, Format = "auto",
+            });
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
                 Id = "regular", Name = "Portable Opus",
-                RootPath = Path.Combine(_root, "regular"), Format = "auto",
+                RootPath = secondRoot, Format = "auto",
             });
             db.ArchiveProfiles.Add(new ArchiveProfileEntity
             {
@@ -248,8 +255,10 @@ public class PlaylistStorageRulesTests
                 Id = "pl-archive",
                 Name = "Archive Playlist",
                 SourceUrl = "https://example.com/archive",
-                TargetDirectory = downloadFolder,
-                ArchiveProfileIds = "[\"regular\"]",
+                TargetDirectory = primaryArchiveRoot,
+                UsePlaylistSubfolder = true,
+                PublishToMediaServer = true,
+                ArchiveProfileIds = "[\"primary-arch\",\"regular\"]",
                 ArchiveEnabled = true,
             });
             db.Tracks.Add(new TrackEntity
@@ -270,18 +279,30 @@ public class PlaylistStorageRulesTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(result.Applied, Is.True,
-                    "the always-included Jellyfin profile still ran");
-                Assert.That(Directory.Exists(Path.Combine(_root, "regular")), Is.False,
-                    "the regular archive copy paused");
+                Assert.That(result.Applied, Is.True);
+                Assert.That(Directory.Exists(Path.Combine(primaryArchiveRoot, "Archive Playlist", "Archive Playlist")), Is.False,
+                    "never self-copies inside the primary archive");
+                Assert.That(Directory.Exists(Path.Combine(secondRoot, "Archive Playlist")), Is.True,
+                    "a second distinct archive still gets a copy");
                 Assert.That(Directory.Exists(Path.Combine(managedRoot, "Archive Playlist")), Is.True,
-                    "the managed library still receives its link");
+                    "managed Jellyfin receives its link when publishing is on");
             });
+
+            var pl = db.Playlists.Single();
+            pl.PublishToMediaServer = false;
+            db.SaveChanges();
+            Directory.Delete(Path.Combine(managedRoot, "Archive Playlist"), recursive: true);
+            db.TrackArchiveCopies.RemoveRange(db.TrackArchiveCopies.Where(c => c.ProfileId == "managed"));
+            db.SaveChanges();
+
+            await service.ArchiveExtraCopiesDetailedAsync(track, db, ct: CancellationToken.None);
+            Assert.That(Directory.Exists(Path.Combine(managedRoot, "Archive Playlist")), Is.False,
+                "turning publishing off stops managed Jellyfin linking regardless of folder");
         }
     }
 
     [Test]
-    public async Task ArchiveCopyService_PausedSourceProfile_FallsBackToThePrimary()
+    public async Task ArchiveCopyService_SkippedSelfSourceProfile_FallsBackToPrimaryForManaged()
     {
         var dbPath = Path.Combine(_root, "paused-source.db");
         var factory = new TestSqliteFactory(dbPath);
@@ -291,34 +312,35 @@ public class PlaylistStorageRulesTests
         await settings.SetAsync("music_path", _music);
         await settings.SetAsync("archive_path", _archive);
         await settings.SetAsync("playlist_folders", "true");
-        var downloadFolder = Path.Combine(_archive, "Direct");
+        var downloadFolder = Path.Combine(_archive, "Archive Playlist");
         Directory.CreateDirectory(downloadFolder);
         var primary = Path.Combine(downloadFolder, "song.mp3");
         File.WriteAllText(primary, "archive bytes");
-        var regularRoot = Path.Combine(_root, "portable");
         var managedRoot = Path.Combine(_root, "jellyfin");
 
         using (var db = factory.CreateDbContext())
         {
             db.ArchiveProfiles.Add(new ArchiveProfileEntity
             {
-                Id = "regular", Name = "Portable Opus",
-                RootPath = regularRoot, Format = "auto",
+                Id = "same-archive", Name = "Main Archive",
+                RootPath = _archive, Format = "auto",
             });
             db.ArchiveProfiles.Add(new ArchiveProfileEntity
             {
                 Id = "managed", Name = "Jellyfin Music",
                 RootPath = managedRoot, Format = "auto",
                 ManagedBy = "jellyfin:1", AlwaysInclude = true,
-                HardLink = true, SourceProfileId = "regular",
+                HardLink = true, SourceProfileId = "same-archive",
             });
             db.Playlists.Add(new PlaylistEntity
             {
                 Id = "pl-archive",
                 Name = "Archive Playlist",
                 SourceUrl = "https://example.com/archive",
-                TargetDirectory = downloadFolder,
-                ArchiveProfileIds = "[\"regular\"]",
+                TargetDirectory = _archive,
+                UsePlaylistSubfolder = true,
+                PublishToMediaServer = true,
+                ArchiveProfileIds = "[\"same-archive\"]",
                 ArchiveEnabled = true,
             });
             db.Tracks.Add(new TrackEntity
@@ -345,12 +367,12 @@ public class PlaylistStorageRulesTests
             {
                 Assert.That(result.Applied, Is.True,
                     "the managed Jellyfin link still ran");
-                Assert.That(Directory.Exists(regularRoot), Is.False,
-                    "the paused source profile wrote no duplicate copy");
+                Assert.That(Directory.Exists(Path.Combine(downloadFolder, "Archive Playlist")), Is.False,
+                    "self-archive wrote no duplicate copy");
                 Assert.That(managedFile, Is.Not.Null);
                 Assert.That(managedFile, Does.EndWith("song.mp3"));
                 Assert.That(File.ReadAllText(managedFile!), Is.EqualTo("archive bytes"),
-                    "the managed link used the primary archive bytes");
+                    "the managed link fell back to the primary archive bytes");
             });
             var copy = db.TrackArchiveCopies.Single(row => row.ProfileId == "managed");
             Assert.That(copy.Path, Is.EqualTo(managedFile));

@@ -318,7 +318,7 @@ public sealed class LibraryFileRepair
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         return PlaylistRules.ResolvePlaylistFolder(
-            playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+            playlist, musicPath, playlistFolders);
     }
 
     private async Task<List<string>> ArchiveRootsAsync(

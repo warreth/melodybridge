@@ -1,5 +1,6 @@
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
+using MelodyBridge.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -142,6 +143,11 @@ public static class SchemaPatcher
         ("Tracks", "AutoUpgradeAttempted", "INTEGER NOT NULL DEFAULT 0"),
         ("Tracks", "AddedAt", "TEXT NULL"),
         ("ApiJobs", "RecordingKey", "TEXT NULL"),
+        ("Playlists", "UsePlaylistSubfolder", "INTEGER NOT NULL DEFAULT 1"),
+        ("Playlists", "PublishToMediaServer", "INTEGER NOT NULL DEFAULT 1"),
+        ("Playlists", "AllowCrossDiskPublishCopy", "INTEGER NOT NULL DEFAULT 0"),
+        ("Playlists", "CachedSourceCoverUrl", "TEXT NULL"),
+        ("PlaylistCoverUploads", "RemotePlaylistKey", "TEXT NOT NULL DEFAULT ''"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -268,6 +274,7 @@ public static class SchemaPatcher
                 Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
                 PlaylistId TEXT NOT NULL,
                 TargetId TEXT NOT NULL,
+                RemotePlaylistKey TEXT NOT NULL DEFAULT '',
                 TargetName TEXT NOT NULL DEFAULT '',
                 Status TEXT NOT NULL DEFAULT 'not_published',
                 HttpStatus INTEGER NULL,
@@ -275,7 +282,7 @@ public static class SchemaPatcher
                 UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
             );
             CREATE UNIQUE INDEX IF NOT EXISTS IX_PlaylistCoverUploads_Playlist_Target
-                ON PlaylistCoverUploads (PlaylistId, TargetId);
+                ON PlaylistCoverUploads (PlaylistId, TargetId, RemotePlaylistKey);
             CREATE TABLE IF NOT EXISTS LikedPlaylistConnections (
                 Id TEXT NOT NULL PRIMARY KEY,
                 PlaylistEntityId TEXT NOT NULL DEFAULT '',
@@ -399,6 +406,115 @@ public static class SchemaPatcher
             db, "IX_SyncJobRuns_SyncJobId_Timestamp",
             "CREATE INDEX IX_SyncJobRuns_SyncJobId_Timestamp "
                 + "ON SyncJobRuns (SyncJobId, Timestamp)", ct);
+
+        await RebuildCoverUploadIndexIfNeededAsync(db, ct);
+        await MigrateStorageModelV2Async(db, ct);
+    }
+
+    private static async Task RebuildCoverUploadIndexIfNeededAsync(
+        MelodyBridgeDbContext db, CancellationToken ct)
+    {
+        var connection = db.Database.GetDbConnection();
+        if (connection.State != System.Data.ConnectionState.Open)
+            await connection.OpenAsync(ct);
+
+        string? createSql;
+        await using (var check = connection.CreateCommand())
+        {
+            check.CommandText = "SELECT sql FROM sqlite_master WHERE type='index' AND name='IX_PlaylistCoverUploads_Playlist_Target'";
+            createSql = await check.ExecuteScalarAsync(ct) as string;
+        }
+
+        if (createSql is null)
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                "CREATE UNIQUE INDEX IF NOT EXISTS IX_PlaylistCoverUploads_Playlist_Target "
+                + "ON PlaylistCoverUploads (PlaylistId, TargetId, RemotePlaylistKey)", ct);
+            return;
+        }
+        if (createSql.Contains("RemotePlaylistKey", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        await db.Database.ExecuteSqlRawAsync("DROP INDEX IX_PlaylistCoverUploads_Playlist_Target", ct);
+        await db.Database.ExecuteSqlRawAsync(
+            "CREATE UNIQUE INDEX IX_PlaylistCoverUploads_Playlist_Target "
+            + "ON PlaylistCoverUploads (PlaylistId, TargetId, RemotePlaylistKey)", ct);
+    }
+
+    private static async Task MigrateStorageModelV2Async(
+        MelodyBridgeDbContext db, CancellationToken ct)
+    {
+        var migrated = await db.DownloaderSettings.AsNoTracking()
+            .AnyAsync(s => s.Key == "schema_migrated_storage_v2" && s.Value == "1", ct);
+        if (migrated) return;
+
+        var musicPath = await db.DownloaderSettings.AsNoTracking()
+            .Where(s => s.Key == "music_path")
+            .Select(s => s.Value)
+            .FirstOrDefaultAsync(ct);
+        if (string.IsNullOrWhiteSpace(musicPath)) musicPath = "/music";
+
+        var foldersRaw = await db.DownloaderSettings.AsNoTracking()
+            .Where(s => s.Key == "playlist_folders")
+            .Select(s => s.Value)
+            .FirstOrDefaultAsync(ct);
+        var playlistFolders = foldersRaw is null || foldersRaw is "true" or "1";
+
+        var playlists = await db.Playlists.ToListAsync(ct);
+        foreach (var playlist in playlists)
+        {
+            if (playlist.IsSystemDownloads)
+            {
+                playlist.UsePlaylistSubfolder = false;
+                playlist.PublishToMediaServer = false;
+                continue;
+            }
+
+            playlist.PublishToMediaServer = true;
+            var raw = playlist.TargetDirectory;
+            if (PlaylistRules.HasPlaylistToken(raw))
+            {
+                playlist.UsePlaylistSubfolder = true;
+                var trimmed = raw!.Trim();
+                var suffix = trimmed.EndsWith("/{playlist}", StringComparison.OrdinalIgnoreCase)
+                    ? "/{playlist}"
+                    : trimmed.EndsWith("\\{playlist}", StringComparison.OrdinalIgnoreCase)
+                        ? "\\{playlist}"
+                        : trimmed.EndsWith("/{playlist name}", StringComparison.OrdinalIgnoreCase)
+                            ? "/{playlist name}"
+                            : trimmed.EndsWith("\\{playlist name}", StringComparison.OrdinalIgnoreCase)
+                                ? "\\{playlist name}"
+                                : null;
+                if (suffix is not null)
+                {
+                    var baseRoot = PlaylistRules.TrimTrailingSeparators(
+                        trimmed[..^suffix.Length]);
+                    playlist.TargetDirectory = baseRoot.Length == 0 ? musicPath : baseRoot;
+                }
+            }
+            else if (PlaylistRules.HasExplicitFolderMarker(raw))
+            {
+                playlist.UsePlaylistSubfolder = false;
+                playlist.TargetDirectory = PlaylistRules.TrimTrailingSeparators(raw!);
+            }
+            else if (string.IsNullOrWhiteSpace(raw) || PlaylistRules.PathEquals(raw, musicPath))
+            {
+                playlist.UsePlaylistSubfolder = playlistFolders;
+                playlist.TargetDirectory = PlaylistRules.TrimTrailingSeparators(musicPath);
+            }
+            else
+            {
+                playlist.UsePlaylistSubfolder = false;
+                playlist.TargetDirectory = PlaylistRules.TrimTrailingSeparators(raw!);
+            }
+        }
+
+        db.DownloaderSettings.Add(new DownloaderSettingEntity
+        {
+            Key = "schema_migrated_storage_v2",
+            Value = "1",
+        });
+        await db.SaveChangesAsync(ct);
     }
 
     /// <summary>

@@ -131,7 +131,7 @@ public sealed class LikedPlaylistService
         }
 
         var folder = PlaylistRules.ResolvePlaylistFolder(
-            playlist.TargetDirectory, musicPath, playlist.Name, playlistFolders);
+            playlist, musicPath, playlistFolders);
         if (!string.IsNullOrWhiteSpace(folder))
         {
             await PlaylistQueries.EnsureScanLocationAsync(db, folder, ct);

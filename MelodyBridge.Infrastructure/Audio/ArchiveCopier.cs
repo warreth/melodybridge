@@ -11,7 +11,8 @@ namespace MelodyBridge.Infrastructure.Audio;
 /// <param name="Unverified">True when the copy exists but ffprobe could not
 /// check it. The caller keeps the file and records the warning.</param>
 public record ArchiveResult(
-    bool Ok, string ArchivePath, string? Reason, bool Unverified = false);
+    bool Ok, string ArchivePath, string? Reason, bool Unverified = false,
+    bool CopiedWithoutUpscale = false);
 
 /// <summary>
 /// Produces the secondary archive copy of an already downloaded track:
@@ -172,10 +173,25 @@ public static class ArchiveCopier
         string? album,
         uint? trackNumber,
         TimeSpan? expectedDuration = null,
-        string? targetPath = null)
+        string? targetPath = null,
+        string? albumArtist = null,
+        string? lyrics = null,
+        string? isrc = null,
+        string? recordingMbid = null)
     {
-        var targetName = Path.GetFileName(targetPath) ?? BuildTargetName(primaryPath, archiveFormat);
-        targetPath ??= TargetPath(primaryPath, archiveDirectory, archiveFormat);
+        var copyDirectly = ShouldCopyDirectlyInsteadOfTranscode(primaryPath, archiveFormat, out var directCopyNote);
+        var effectiveFormat = copyDirectly ? "auto" : archiveFormat;
+        if (targetPath is not null && copyDirectly)
+        {
+            var primaryExt = Path.GetExtension(primaryPath);
+            if (!string.IsNullOrEmpty(primaryExt)
+                && !string.Equals(Path.GetExtension(targetPath), primaryExt, StringComparison.OrdinalIgnoreCase))
+            {
+                targetPath = Path.ChangeExtension(targetPath, primaryExt);
+            }
+        }
+        var targetName = Path.GetFileName(targetPath) ?? BuildTargetName(primaryPath, effectiveFormat);
+        targetPath ??= TargetPath(primaryPath, archiveDirectory, effectiveFormat);
 
         // Copying a file onto itself destroys it: File.Copy fails, the
         // failure cleanup below would delete the target, and the target
@@ -204,12 +220,11 @@ public static class ArchiveCopier
             string? unverified = null;
             try
             {
-                if (string.IsNullOrWhiteSpace(archiveFormat)
-                    || archiveFormat.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrWhiteSpace(effectiveFormat)
+                    || effectiveFormat.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase))
                 {
-                    // Auto archive: a plain copy, no transcode, no
-                    // quality change. The id tag below still marks whose
-                    // copy it is.
+                    // Auto archive or direct no-upscale copy: plain copy,
+                    // preserving original quality and tags.
                     File.Copy(primaryPath, tempPath, overwrite: false);
                 }
                 else
@@ -218,7 +233,7 @@ public static class ArchiveCopier
                     if (ffmpeg is null)
                         return new(false, targetPath, "ffmpeg not found on this host");
 
-                    var args = BuildArgs(primaryPath, tempPath, archiveFormat);
+                    var args = BuildArgs(primaryPath, tempPath, effectiveFormat);
                     var (exit, _, stderr) = Run(ffmpeg, args,
                         expectedDuration is { } d ? (int)d.TotalMilliseconds + 30000 : 120000);
 
@@ -262,17 +277,23 @@ public static class ArchiveCopier
 
                 // Metadata handover: ffmpeg keeps Vorbis and ID3 tags in
                 // most conversions, but a container switch can drop them.
-                // When the MELODY_ID survived, everything meaningful did
-                // (reconciliation joins on it); when it did not, write the
-                // full tag set the same way the primary path does. A plain
-                // copy carries the id too: the file on disk is the witness
-                // two writers use to tell whose bytes are already there.
+                // Ensure MELODY_ID plus AlbumArtist, Lyrics, ISRC, and MBID
+                // always survive in the archive copy.
+                var (srcAlbumArtist, srcLyrics, srcIsrc, srcMbid) = ReadPreservedMetadata(
+                    primaryPath, albumArtist, lyrics, isrc, recordingMbid);
                 if (!string.IsNullOrEmpty(melodyId)
                     && TaglibHelper.ReadMelodyId(tempPath) != melodyId)
                 {
-                    TaglibHelper.WriteTags(tempPath, title, artist, album, track: trackNumber);
+                    TaglibHelper.WriteTags(
+                        tempPath, title, artist, album, albumArtist: srcAlbumArtist,
+                        track: trackNumber, lyrics: srcLyrics);
                     TaglibHelper.WriteMelodyId(tempPath, melodyId);
                 }
+                else if (!string.IsNullOrWhiteSpace(srcAlbumArtist) || !string.IsNullOrWhiteSpace(srcLyrics))
+                {
+                    TaglibHelper.WriteTags(tempPath, albumArtist: srcAlbumArtist, lyrics: srcLyrics);
+                }
+                TaglibHelper.WriteExternalIds(tempPath, srcIsrc, srcMbid);
 
                 // ffmpeg -vn deliberately drops the attached picture, so a
                 // transcode would otherwise lose the cover. TagLib writes it
@@ -286,7 +307,9 @@ public static class ArchiveCopier
                 }
 
                 File.Move(tempPath, targetPath, overwrite: true);
-                return new(true, targetPath, unverified, Unverified: unverified is not null);
+                var note = unverified ?? directCopyNote;
+                return new(true, targetPath, note, Unverified: unverified is not null,
+                    CopiedWithoutUpscale: copyDirectly && unverified is null);
             }
             finally
             {
@@ -299,6 +322,180 @@ public static class ArchiveCopier
         {
             return new(false, targetPath, Truncate(ex.Message, 300));
         }
+    }
+
+    /// <summary>
+    /// Returns true when transcoding would fake-upscale lossy audio to lossless
+    /// or inflate/re-encode the same lossy codec at the same or higher bitrate.
+    /// In those cases the original file is copied directly instead.
+    /// </summary>
+    public static bool ShouldCopyDirectlyInsteadOfTranscode(
+        string primaryPath, string? archiveFormat, out string? note)
+    {
+        note = null;
+        var spec = ParseFormat(archiveFormat);
+        if (spec.Container == "auto") return false;
+
+        var probed = AudioFactsProbe.Probe(primaryPath);
+        var ext = Path.GetExtension(primaryPath).TrimStart('.').ToLowerInvariant();
+        var primaryCodec = CanonicalCodec(probed.Codec, ext);
+        if (string.IsNullOrEmpty(primaryCodec)) return false;
+
+        var primaryIsLossy = IsLossyCodec(primaryCodec);
+        var targetIsLossless = IsLosslessTarget(spec);
+        var sourceKbps = probed.BitrateKbps ?? BitrateProbe.MeasureKbps(primaryPath);
+
+        if (primaryIsLossy && targetIsLossless)
+        {
+            var srcLabel = FormatSourceLabel(primaryCodec, sourceKbps);
+            note = $"Copied original {srcLabel} file without upscaling to {DescribeFormat(archiveFormat)}.";
+            return true;
+        }
+
+        if (primaryIsLossy && string.Equals(primaryCodec, CanonicalTargetCodec(spec), StringComparison.OrdinalIgnoreCase))
+        {
+            var targetKbps = spec.BitrateKbps ?? DefaultBitrateKbps(spec.Container);
+            if (sourceKbps is > 0 && targetKbps >= sourceKbps)
+            {
+                var srcLabel = FormatSourceLabel(primaryCodec, sourceKbps);
+                note = $"Copied original {srcLabel} file directly instead of re-encoding.";
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Compares a playlist's download quality against an archive's target format
+    /// and reports whether saving to that archive would provide no extra quality.
+    /// </summary>
+    public static bool IsPlaylistLowerThanArchive(
+        string? playlistQuality, string? archiveFormat,
+        out string playlistLabel, out string archiveLabel)
+    {
+        playlistLabel = string.Empty;
+        archiveLabel = string.Empty;
+        if (string.IsNullOrWhiteSpace(playlistQuality) || string.IsNullOrWhiteSpace(archiveFormat))
+            return false;
+        var archSpec = ParseFormat(archiveFormat);
+        if (archSpec.Container == "auto") return false;
+
+        var quality = Core.QualityPresets.TryParse(playlistQuality, out var preset)
+            ? Core.QualityPresets.ToQuality(preset)
+            : ParsePlaylistQualityLoose(playlistQuality);
+
+        archiveLabel = DescribeFormat(archiveFormat);
+        var targetLossless = IsLosslessTarget(archSpec);
+        if (quality.Format == Core.AudioFormat.Flac)
+            return false;
+
+        var playlistIsLossyOnly = quality.Format is Core.AudioFormat.Mp3 or Core.AudioFormat.Opus or Core.AudioFormat.Aac
+            || quality.MaxKbps is > 0 and <= 320;
+        if (!playlistIsLossyOnly) return false;
+
+        if (targetLossless)
+        {
+            playlistLabel = Core.QualityPresets.LabelFor(playlistQuality);
+            return true;
+        }
+
+        var playlistMax = quality.MaxKbps;
+        var targetKbps = archSpec.BitrateKbps ?? DefaultBitrateKbps(archSpec.Container);
+        if (playlistMax is > 0 && targetKbps > playlistMax)
+        {
+            playlistLabel = Core.QualityPresets.LabelFor(playlistQuality);
+            return true;
+        }
+        return false;
+    }
+
+    private static Core.DownloadQuality ParsePlaylistQualityLoose(string value)
+    {
+        var parts = value.Split(':', 2);
+        var fmt = parts[0].Trim().ToLowerInvariant() switch
+        {
+            "mp3" => Core.AudioFormat.Mp3,
+            "flac" => Core.AudioFormat.Flac,
+            "opus" => Core.AudioFormat.Opus,
+            "aac" or "m4a" => Core.AudioFormat.Aac,
+            _ => Core.AudioFormat.Auto,
+        };
+        if (parts.Length < 2) return new Core.DownloadQuality(fmt);
+        var range = parts[1].Split('-', 2);
+        var min = range.Length == 2 && int.TryParse(range[0], out var lo) && lo > 0 ? lo : (int?)null;
+        var max = int.TryParse(range.Length == 2 ? range[1] : range[0], out var hi) && hi > 0 ? hi : (int?)null;
+        return new Core.DownloadQuality(fmt, min, max);
+    }
+
+    private static (string? AlbumArtist, string? Lyrics, string? Isrc, string? RecordingMbid) ReadPreservedMetadata(
+        string primaryPath, string? albumArtist, string? lyrics, string? isrc, string? recordingMbid)
+    {
+        try
+        {
+            using var file = TagLib.File.Create(primaryPath);
+            albumArtist ??= file.Tag.FirstAlbumArtist;
+            lyrics ??= file.Tag.Lyrics;
+        }
+        catch { /* best effort */ }
+        isrc ??= TaglibHelper.ReadExternalId(primaryPath, "ISRC");
+        recordingMbid ??= TaglibHelper.ReadExternalId(primaryPath, "MUSICBRAINZ_TRACKID");
+        return (albumArtist, lyrics, isrc, recordingMbid);
+    }
+
+    private static string CanonicalCodec(string? probedCodec, string ext)
+    {
+        var raw = (probedCodec ?? ext).Trim().ToLowerInvariant();
+        return raw switch
+        {
+            "mp3" or "mpeg" or "mpeg3" => "mp3",
+            "opus" => "opus",
+            "vorbis" or "ogg" => "vorbis",
+            "aac" or "m4a" or "mp4a" => "aac",
+            "flac" => "flac",
+            "alac" => "alac",
+            "wav" or "pcm_s16le" or "pcm_s24le" or "pcm_s32le" => "wav",
+            "aiff" => "aiff",
+            _ => raw,
+        };
+    }
+
+    private static string CanonicalTargetCodec(ArchiveFormatSpec spec)
+    {
+        if (!string.IsNullOrWhiteSpace(spec.Codec))
+        {
+            return spec.Codec.ToLowerInvariant() switch
+            {
+                "libopus" or "opus" => "opus",
+                "libmp3lame" or "mp3" => "mp3",
+                "aac" => "aac",
+                "flac" => "flac",
+                "alac" => "alac",
+                var other => other,
+            };
+        }
+        return CanonicalCodec(null, spec.Container);
+    }
+
+    private static bool IsLossyCodec(string codec)
+        => codec is "mp3" or "opus" or "aac" or "vorbis" or "wma";
+
+    private static bool IsLosslessTarget(ArchiveFormatSpec spec)
+        => spec.Container is "flac" or "wav" or "aiff"
+           || string.Equals(spec.Codec, "alac", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(spec.Codec, "flac", StringComparison.OrdinalIgnoreCase);
+
+    private static string FormatSourceLabel(string codec, int? kbps)
+    {
+        var name = codec switch
+        {
+            "opus" => "Opus",
+            "mp3" => "MP3",
+            "aac" => "AAC",
+            "vorbis" => "Vorbis",
+            _ => codec.ToUpperInvariant(),
+        };
+        return kbps is > 0 ? $"{name} {kbps} kbps" : name;
     }
 
     /// <summary>
