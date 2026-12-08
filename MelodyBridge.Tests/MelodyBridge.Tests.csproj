@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- Stub providers and bUnit callbacks intentionally complete without
+         an await; CS1998 is noise in this project's test scaffolding. -->
+    <NoWarn>$(NoWarn);CS1998</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="bunit" Version="2.7.2"/>
