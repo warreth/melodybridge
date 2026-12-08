@@ -11,7 +11,8 @@
             }
             else
             {
-                <span class="playlist-cover-placeholder"><Icon Name="music" Size="28" Class="cover-placeholder-icon" /></span>
+                <span class="playlist-cover-placeholder cover-initials"
+                      role="img" aria-label="@Name">@Initials</span>
             }
         </div>
         <div>
@@ -67,8 +68,10 @@
     [Parameter, EditorRequired] public string Name { get; set; } = "";
     /// <summary>Meta line under the title (counts, owner, sync date, quality).</summary>
     [Parameter] public RenderFragment? MetaLine { get; set; }
-    /// <summary>Cover image URL; empty renders the placeholder icon.</summary>
+    /// <summary>Cover image URL; empty renders the playlist initials.</summary>
     [Parameter] public string? CoverUrl { get; set; }
+    /// <summary>Placeholder text when no cached cover exists.</summary>
+    [Parameter] public string Initials { get; set; } = "MB";
 
     /// <summary>Refresh only exists for playlists with a live source.</summary>
     [Parameter] public bool ShowRefresh { get; set; }

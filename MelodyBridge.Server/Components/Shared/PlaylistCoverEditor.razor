@@ -1,0 +1,266 @@
+@namespace MelodyBridge.Server.Components.Shared
+
+@* Cover editor for the playlist page. The preview and every Jellyfin row
+   read the local cache or the persisted upload result; the source URL is
+   never used as an image source. *@
+<div class="cover-editor">
+    <div class="cover-editor-head">
+        <span class="eyebrow">Cover</span>
+        <h3>Playlist cover</h3>
+        <p>One image for the playlist card, the detail header and every Jellyfin publish.</p>
+    </div>
+
+    <div class="cover-editor-grid">
+        <div class="cover-preview">
+            @if (!string.IsNullOrWhiteSpace(CoverUrl))
+            {
+                <img src="@CoverUrl" alt="@Name" width="160" height="160" />
+            }
+            else
+            {
+                <span class="cover-initials cover-preview-initials"
+                      role="img" aria-label="@Name">@PlaylistCoverDisplay.Initials(Name)</span>
+            }
+        </div>
+
+        <div class="cover-editor-main">
+            <div class="cover-state-line">
+                <strong>@StateTitle</strong>
+                @if (Badge is not null)
+                {
+                    <span class="cover-badge-pill">@Badge</span>
+                }
+                @if (HasCover)
+                {
+                    <span class="cover-badge-pill cached">Cached</span>
+                }
+            </div>
+            @if (HasCover)
+            {
+                <p class="cover-meta">
+                    1200 x 1200 JPEG, @TrackDisplay.Size(CoverSizeBytes)
+                </p>
+            }
+            @if (SourceLine is { Length: > 0 })
+            {
+                <p class="cover-source-line">@SourceLine</p>
+            }
+            @if (IsCustom)
+            {
+                <p class="cover-note">Custom image. @(HasSourceCache ? "The source cover is still available." : "The source cover is not cached.")</p>
+            }
+            @if (!HasCover && HasSourceUrl && !WasRemoved)
+            {
+                <p class="cover-note">Source cover unavailable. The source image could not be loaded. Add a cover or try again.</p>
+            }
+            @if (!HasCover && (!HasSourceUrl || WasRemoved))
+            {
+                <p class="cover-note">No cover yet. Add an image or leave the playlist without one.</p>
+            }
+            @if (_saving)
+            {
+                <p class="cover-note" role="status">Preparing image.</p>
+            }
+            @if (error is { Length: > 0 })
+            {
+                <div class="hint-box danger cover-error" role="alert">@error</div>
+            }
+
+            @if (FirstRefused is { } refused)
+            {
+                <p class="cover-note cover-refused">
+                    @refused.TargetName refused the image@(refused.HttpStatus is { } code ? $" ({code})" : ""). The playlist was
+                    published without a new cover. The previous image is unchanged.
+                </p>
+            }
+            <div class="cover-actions">
+                @if (HasCover)
+                {
+                    <label class="btn-modern secondary cover-choose">
+                        @(HasRefused ? "Replace image" : "Replace cover")
+                        <InputFile OnChange="OnFile" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                                   class="visually-hidden" />
+                    </label>
+                    <button type="button" class="btn-modern ghost"
+                            disabled="@(!IsCustom || !HasSourceCache)"
+                            @onclick="UseSource">
+                        @(IsCustom ? "Use source cover" : "Use source")
+                    </button>
+                    <button type="button" class="btn-modern ghost" @onclick="Remove">Remove</button>
+                }
+                else if (HasSourceUrl && !WasRemoved)
+                {
+                    <button type="button" class="btn-modern secondary" disabled="@_saving" @onclick="TryAgain">
+                        Try again
+                    </button>
+                    <label class="btn-modern primary cover-choose">
+                        Upload cover
+                        <InputFile OnChange="OnFile" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                                   class="visually-hidden" />
+                    </label>
+                }
+                else
+                {
+                    <label class="btn-modern primary cover-choose">
+                        Upload cover
+                        <InputFile OnChange="OnFile" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                                   class="visually-hidden" />
+                    </label>
+                }
+            </div>
+
+            <p class="cover-drop-hint">JPG, PNG or WebP, up to 8 MB. At least 300 x 300.</p>
+        </div>
+    </div>
+
+    <div class="cover-targets">
+        <h4>Jellyfin</h4>
+        @if (Targets.Count == 0)
+        {
+            <p class="cover-note">Jellyfin is not configured. The cover is kept locally for the card and header.</p>
+        }
+        else
+        {
+            @foreach (var target in Targets)
+            {
+                <div class="cover-target">
+                    <span class="cover-target-name">@target.TargetName</span>
+                    <span class="cover-target-status">@StatusText(target)</span>
+                    @if (target.Status == PlaylistCoverUploadStatuses.Refused
+                         || target.Status == PlaylistCoverUploadStatuses.Failed)
+                    {
+                        <button type="button" class="cover-target-action" disabled="@_saving"
+                                @onclick="Retry">Retry upload</button>
+                    }
+                </div>
+            }
+        }
+    </div>
+
+    <div class="cover-publishing">
+        <strong>Publishing</strong>
+        <p>@PublishingText</p>
+    </div>
+</div>
+
+@code {
+    private string? error;
+    private bool _saving;
+
+    [Parameter] public string PlaylistId { get; set; } = string.Empty;
+    [Parameter] public string Name { get; set; } = string.Empty;
+    [Parameter] public string SourceLabel { get; set; } = "Unknown";
+    [Parameter] public bool HasSourceUrl { get; set; }
+    [Parameter] public bool HasSourceCache { get; set; }
+    [Parameter] public bool HasCover { get; set; }
+    [Parameter] public bool WasRemoved { get; set; }
+    [Parameter] public bool IsCustom { get; set; }
+    [Parameter] public long CoverSizeBytes { get; set; }
+    [Parameter] public string? CoverUrl { get; set; }
+    [Parameter] public IReadOnlyList<PlaylistCoverTargetState> Targets { get; set; }
+        = Array.Empty<PlaylistCoverTargetState>();
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    [Inject] private PlaylistStore Store { get; set; } = null!;
+
+    private string StateTitle => IsCustom ? "Custom cover" : HasCover ? "Source cover" : "No cover";
+    private string? Badge => IsCustom ? "Custom" : HasCover ? SourceLabel : "No image";
+    private string SourceLine => HasCover ? $"Source {SourceLabel}" : string.Empty;
+    private string PublishingText => Targets.Any(target =>
+            target.Status == PlaylistCoverUploadStatuses.Uploaded)
+        ? "The current cover is on Jellyfin. The next publish will reuse it."
+        : Targets.Any(target => target.Status == PlaylistCoverUploadStatuses.Queued)
+            ? "The next publish uploads this cover."
+            : "Jellyfin has no separate cover for playlists that were never published. The first publish uploads this image.";
+
+    private bool HasRefused => FirstRefused is not null;
+    private PlaylistCoverTargetState? FirstRefused => Targets.FirstOrDefault(target =>
+        target.Status == PlaylistCoverUploadStatuses.Refused
+        || target.Status == PlaylistCoverUploadStatuses.Failed);
+
+    private static string StatusText(PlaylistCoverTargetState target) => target.Status switch
+    {
+        PlaylistCoverUploadStatuses.Uploaded when target.UpdatedAt is { } at =>
+            $"Uploaded {at.ToLocalTime():HH:mm}",
+        PlaylistCoverUploadStatuses.Queued => "Uploads with the next publish",
+        PlaylistCoverUploadStatuses.Refused when target.HttpStatus is { } status =>
+            $"Refused ({status})",
+        PlaylistCoverUploadStatuses.Failed => "Upload failed",
+        _ => "Not published",
+    };
+
+    private async Task OnFile(InputFileChangeEventArgs args)
+    {
+        error = null;
+        _saving = true;
+        try
+        {
+            using var stream = args.File.OpenReadStream(maxAllowedSize: 8_000_001);
+            var result = await Store.SaveCustomCoverAsync(PlaylistId, stream);
+            if (!result.Ok)
+            {
+                error = result.Error;
+                return;
+            }
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception)
+        {
+            error = "Choose an image of 8 MB or less.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task TryAgain()
+    {
+        error = null;
+        _saving = true;
+        try
+        {
+            var result = await Store.CacheSourceCoverAsync(PlaylistId, force: true);
+            if (!result.Ok) error = result.Error;
+            else await OnChanged.InvokeAsync();
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task UseSource()
+    {
+        error = null;
+        _saving = true;
+        try
+        {
+            var result = await Store.UseSourceCoverAsync(PlaylistId);
+            if (!result.Ok) error = result.Error;
+            else await OnChanged.InvokeAsync();
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task Remove()
+    {
+        error = null;
+        _saving = true;
+        try
+        {
+            await Store.RemoveCoverAsync(PlaylistId);
+            await OnChanged.InvokeAsync();
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task Retry()
+    {
+        error = null;
+        _saving = true;
+        try
+        {
+            await Store.QueueCoverUploadsAsync(PlaylistId);
+            await OnChanged.InvokeAsync();
+        }
+        finally { _saving = false; }
+    }
+}

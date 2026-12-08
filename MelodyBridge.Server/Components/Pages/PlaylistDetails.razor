@@ -9,6 +9,7 @@
 @inject Application.Services.DownloadCoordinator Coordinator
 @inject SettingsStore Settings
 @inject ArchiveProfileStore ArchiveProfiles
+@inject PlaylistCoverStore CoverStore
 @inject MediaServerProfileStore ServerProfiles
 @inject DownloadsPlaylistService Downloads
 @inject MelodyBridge.Server.Services.NotificationService Notifications
@@ -37,7 +38,8 @@ else
 {
     <PlaylistActionsHeader Eyebrow="@HeaderEyebrow"
                             Name="@playlist.Name"
-                            CoverUrl="@playlist.CoverImageUrl"
+                            CoverUrl="@PlaylistCoverDisplay.CoverUrl(playlist)"
+                            Initials="@PlaylistCoverDisplay.Initials(playlist.Name)"
                             ShowRefresh="@(!playlist.IsManualImport && !playlist.IsSystem)"
                             ShowDownloadGroup="@DownloadGroupVisible"
                             DownloadState="@CurrentRunState"
@@ -265,6 +267,18 @@ else
 
         </div>
         <div class="playlist-settings-column">
+        <PlaylistCoverEditor PlaylistId="@PlaylistId"
+                             Name="@(playlist?.Name ?? "")"
+                             SourceLabel="@CoverSourceLabel"
+                             HasSourceUrl="@(!string.IsNullOrWhiteSpace(playlist?.CoverImageUrl))"
+                             HasSourceCache="@coverSourceCached"
+                             HasCover="@HasCover"
+                             WasRemoved="@(playlist is { CoverImagePath: null, CoverUpdatedAt: not null })"
+                             IsCustom="@(playlist?.CoverIsCustom == true)"
+                             CoverSizeBytes="@coverSizeBytes"
+                             CoverUrl="@(playlist is null ? null : PlaylistCoverDisplay.CoverUrl(playlist))"
+                             Targets="@coverTargets"
+                             OnChanged="OnCoverChangedAsync" />
         @if (playlist?.IsSystemDownloads == true)
         {
             <div class="settings-section archive-section">
@@ -678,6 +692,9 @@ else
     private List<ArchiveProfileEntity> allArchiveProfilesCache = new();
     /// <summary>The archive roots the storage editor can resolve against.</summary>
     private List<PlaylistArchiveRoot> archiveRootOptions = new();
+    private IReadOnlyList<PlaylistCoverTargetState> coverTargets = Array.Empty<PlaylistCoverTargetState>();
+    private long coverSizeBytes;
+    private bool coverSourceCached;
     private Timer? refreshTimer;
     private Application.Services.DownloadRun? observedRun;
     /// <summary>The store's write stamp the last reload observed.</summary>
@@ -882,6 +899,7 @@ else
             {
                 downloadsFolderHints = Array.Empty<string>();
             }
+            await LoadCoverEditorAsync();
             ApplyCounts();
             filteredCache = null;
         }
@@ -895,8 +913,69 @@ else
         loading = false;
     }
 
-    /// <summary>
-    /// One re-query of the playlist after the store reported a change:
+    /// <summary>Reads the cache file and the persisted per-target cover
+    /// states. A source that was never cached is fetched in the background
+    /// so the page does not wait on a remote host.</summary>
+    private async Task LoadCoverEditorAsync()
+    {
+        if (playlist is null) return;
+        coverTargets = await Store.GetCoverTargetsAsync(playlist.Id);
+        coverSourceCached = File.Exists(CoverStore.SourcePath(playlist.Id));
+        coverSizeBytes = 0;
+        if (!string.IsNullOrWhiteSpace(playlist.CoverImagePath))
+        {
+            try
+            {
+                var info = new FileInfo(playlist.CoverImagePath);
+                if (info.Exists) coverSizeBytes = info.Length;
+            }
+            catch (Exception) { coverSizeBytes = 0; }
+        }
+        if (!playlist.CoverIsCustom
+            && playlist.CoverImagePath is null
+            && playlist.CoverUpdatedAt is null
+            && !string.IsNullOrWhiteSpace(playlist.CoverImageUrl))
+        {
+            _ = CacheCoverInBackgroundAsync();
+        }
+    }
+
+    private async Task CacheCoverInBackgroundAsync()
+    {
+        try
+        {
+            var result = await Store.CacheSourceCoverAsync(PlaylistId);
+            if (!result.Ok || disposed) return;
+            var refreshed = await Store.GetForDisplayAsync(PlaylistId);
+            if (refreshed is null || disposed) return;
+            playlist = refreshed;
+            await LoadCoverEditorAsync();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception)
+        {
+            // A source cover is decoration; a failed fetch never breaks the page.
+        }
+    }
+
+    private async Task OnCoverChangedAsync()
+    {
+        var refreshed = await Store.GetForDisplayAsync(PlaylistId);
+        if (refreshed is null) return;
+        playlist = refreshed;
+        await LoadCoverEditorAsync();
+        StateHasChanged();
+    }
+
+    private string CoverSourceLabel => playlist?.IsManualImport == true
+        ? "Imported"
+        : playlist is null ? "Unknown" : PlatformNames.Display(playlist.SourcePlatform);
+
+    private bool HasCover => playlist is not null
+        && !string.IsNullOrWhiteSpace(playlist.CoverImagePath)
+        && File.Exists(playlist.CoverImagePath);
+
+    /// <summary>One re-query of the playlist after the store reported a change:
     /// the rows and the download stats both come from the freshly loaded
     /// list, so nothing is materialized twice.
     /// </summary>
