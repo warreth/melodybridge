@@ -38,6 +38,7 @@ public partial class PlaylistStore
     private readonly PlaylistSnapshots _snapshots;
     private readonly PlaylistTransfer _transfer;
     private readonly DownloadPipeline _pipeline;
+    private readonly PlaylistDeletionService _deletion;
 
     /// <summary>
     /// Post-download verification settings: spectral mode and class gap,
@@ -58,6 +59,31 @@ public partial class PlaylistStore
 
     /// <summary>The folder name a playlist's own directory uses (UI hint).</summary>
     public static string FolderNameFor(string? playlistName) => PlaylistRules.FolderNameFor(playlistName);
+
+    /// <summary>True when the stored folder carries the playlist token.</summary>
+    public static bool HasPlaylistToken(string? path) => PlaylistRules.HasPlaylistToken(path);
+
+    /// <summary>Expands {playlist} or {playlist name} with the same folder rule as a download.</summary>
+    public static string ExpandPlaylistToken(string path, string? playlistName)
+        => PlaylistRules.ExpandPlaylistToken(path, playlistName);
+
+    /// <summary>Removes the playlist token without touching the rest of the path.</summary>
+    public static string StripPlaylistToken(string path) => PlaylistRules.StripPlaylistToken(path);
+
+    /// <summary>The folder validation message, or null when the folder can be saved.</summary>
+    public static string? ValidatePlaylistFolder(
+        string? targetDirectory, string musicPath, string? playlistName, bool playlistFolders = true,
+        bool requireWritable = true)
+        => PlaylistRules.ValidatePlaylistFolder(
+            targetDirectory, musicPath, playlistName, playlistFolders, requireWritable);
+
+    /// <summary>True when a path sits in one of the roots, root included.</summary>
+    public static bool PathIsUnder(string? path, IEnumerable<string> roots)
+        => PlaylistRules.PathIsUnder(path, roots);
+
+    /// <summary>True when a resolved folder is an archive root or inside one.</summary>
+    public static bool IsArchiveFolder(string? path, IEnumerable<string> archiveRoots)
+        => PlaylistRules.PathIsUnder(path, archiveRoots);
 
     /// <summary>
     /// The folder a playlist's downloads land in: the explicit folder, or
@@ -93,7 +119,8 @@ public partial class PlaylistStore
         DownloadThrottle? throttle = null,
         ArchiveCopyService? archiveCopies = null,
         LibraryFileRepair? repair = null,
-        DownloadsLibraryService? downloadsLibrary = null)
+        DownloadsLibraryService? downloadsLibrary = null,
+        PlaylistDeletionService? deletion = null)
     {
         _dbFactory = dbFactory;
         _providers = providers.ToArray();
@@ -132,6 +159,8 @@ public partial class PlaylistStore
             dbFactory, downloadManager, _settings, _linker,
             isrcResolver, coverArt, lyrics, logger, () => Verification(), _changes, _claims,
             throttle: throttle, archiveCopies: archiveCopies, downloadsLibrary: downloadsLibrary);
+        _deletion = deletion ?? new PlaylistDeletionService(
+            dbFactory, _settings, _hardLinks, _changes, logger);
     }
 
     public Task<(int downloaded, int failed)> DownloadMissingAsync(
@@ -268,8 +297,26 @@ public partial class PlaylistStore
         string playlistId, CancellationToken ct = default)
         => _queries.GetDeleteImpactAsync(playlistId, ct);
 
-    public Task<bool> DeleteAsync(string playlistId, bool deleteFiles = false, CancellationToken ct = default)
-        => _queries.DeleteAsync(playlistId, deleteFiles, ct);
+    /// <summary>
+    /// What deleting this playlist would touch, hardlinks included. Null
+    /// for a missing or built-in playlist.
+    /// </summary>
+    public Task<PlaylistDeletePlan?> PlanDeleteAsync(
+        string playlistId, CancellationToken ct = default)
+        => _deletion.PlanAsync(playlistId, ct);
+
+    /// <summary>The planned delete with explicit file choices.</summary>
+    public Task<PlaylistDeleteResult> DeletePlannedAsync(
+        string playlistId, PlaylistDeleteOptions options, CancellationToken ct = default)
+        => _deletion.DeleteAsync(playlistId, options, ct);
+
+    public async Task<bool> DeleteAsync(
+        string playlistId, bool deleteFiles = false, CancellationToken ct = default)
+    {
+        var result = await _deletion.DeleteAsync(
+            playlistId, new PlaylistDeleteOptions(deleteFiles, deleteFiles), ct);
+        return result.Removed;
+    }
 
     public Task UpdateSettingsAsync(string playlistId, string? name, bool autoSync, int? intervalMinutes, string? targetDirectory, CancellationToken ct = default)
         => _queries.UpdateSettingsAsync(playlistId, name, autoSync, intervalMinutes, targetDirectory, ct);
@@ -315,23 +362,27 @@ public partial class PlaylistStore
         => _snapshots.AddOrRefreshAsync(sourceUrl, targetDirectory, ct);
 
     public Task<(PlaylistEntity Playlist, bool NewlySaved)> AddOrRefreshDetailedAsync(
-        string sourceUrl, string? targetDirectory = null, CancellationToken ct = default)
-        => _snapshots.AddOrRefreshDetailedAsync(sourceUrl, targetDirectory, ct);
+        string sourceUrl, string? targetDirectory = null, CancellationToken ct = default,
+        PlaylistStorageOptions? storage = null)
+        => _snapshots.AddOrRefreshDetailedAsync(sourceUrl, targetDirectory, ct, storage);
 
     public Task<PlaylistEntity> AddOrRefreshLikedAsync(
         string providerName, string? targetDirectory = null,
         string? existingPlaylistId = null, CancellationToken ct = default,
-        IProgress<LikedImportProgress>? progress = null)
+        IProgress<LikedImportProgress>? progress = null,
+        PlaylistStorageOptions? storage = null)
         => _snapshots.AddOrRefreshLikedAsync(
-            providerName, targetDirectory, existingPlaylistId, ct, progress);
+            providerName, targetDirectory, existingPlaylistId, ct, progress, storage);
 
     public Task<(int playlists, int tracks)> ImportFileAsync(
-        ImportedFile file, string? targetDirectory = null, CancellationToken ct = default)
-        => _snapshots.ImportFileAsync(file, targetDirectory, ct);
+        ImportedFile file, string? targetDirectory = null, CancellationToken ct = default,
+        PlaylistStorageOptions? storage = null)
+        => _snapshots.ImportFileAsync(file, targetDirectory, ct, storage);
 
     public Task<(int playlists, int tracks)> ImportFilesAsync(
-        IEnumerable<ImportedFile> files, string? targetDirectory = null, CancellationToken ct = default)
-        => _snapshots.ImportFilesAsync(files, targetDirectory, ct);
+        IEnumerable<ImportedFile> files, string? targetDirectory = null, CancellationToken ct = default,
+        PlaylistStorageOptions? storage = null)
+        => _snapshots.ImportFilesAsync(files, targetDirectory, ct, storage);
 
     public Task<PlaylistEntity> RefreshAsync(string playlistId, CancellationToken ct = default)
         => _snapshots.RefreshAsync(playlistId, ct);

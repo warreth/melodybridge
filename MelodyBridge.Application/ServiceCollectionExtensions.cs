@@ -509,6 +509,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<FolderBrowser>();
         services.AddSingleton<ArchiveProfileStore>();
         services.AddSingleton<ArchiveCopyService>();
+        services.AddSingleton<PlaylistDeletionService>();
         services.AddSingleton<ArchiveBackfillService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.JellyfinLibraryService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.DownloadsPlaylistService>();

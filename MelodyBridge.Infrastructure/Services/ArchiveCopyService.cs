@@ -70,6 +70,16 @@ public sealed class ArchiveCopyService
         var playlist = track.PlaylistEntityId is { Length: > 0 } playlistId
             ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == playlistId, ct)
             : null;
+        var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+        var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+        var downloadFolder = PlaylistRules.ResolvePlaylistFolder(
+            playlist?.TargetDirectory, musicPath, playlist?.Name, playlistFolders);
+        var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
+        // The download folder is already inside an archive root: the primary
+        // file is the archive copy. Regular copies pause without touching
+        // the saved selection or the copy rows that already exist. A managed
+        // Jellyfin link still runs unless it would write into that same tree.
+        var archivePaused = PlaylistRules.PathIsUnder(downloadFolder, archiveRoots);
         var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
         var archivesOff = selection is null && playlist is { ArchiveEnabled: false };
         if (archivesOff && onlyProfileId is not null)
@@ -143,6 +153,28 @@ public sealed class ArchiveCopyService
             if (source is not null) profiles.Add(source);
         }
 
+        if (archivePaused)
+        {
+            // Regular destinations add nothing here: the bytes are already
+            // archive bytes. Only an always-included managed library may
+            // still receive a link, and not when its target sits inside the
+            // same tree the playlist already writes to.
+            profiles = profiles
+                .Where(profile => profile.AlwaysInclude
+                    && profile.ManagedBy is not null)
+                .Where(profile =>
+                {
+                    var folder = PlaylistRules.ResolveProfileFolder(
+                        profile.RootPath, profile.Layout, playlist?.Name, playlistFolders,
+                        track.AlbumArtist, track.Artist, track.Album);
+                    if (folder.Length == 0) return false;
+                    if (PlaylistRules.PathIsUnder(folder, new[] { downloadFolder })) return false;
+                    return string.IsNullOrWhiteSpace(profile.RootPath)
+                        || !PlaylistRules.PathIsUnder(downloadFolder, new[] { profile.RootPath });
+                })
+                .ToList();
+        }
+
         // A source archive must be written before the profile that links
         // from it, regardless of the order the user created them in.
         profiles = profiles
@@ -179,7 +211,8 @@ public sealed class ArchiveCopyService
         // changing the configuration must not delete a library. The same
         // applies when the playlist turned archive copies off, except for
         // the always-included managed Jellyfin library.
-        if ((selection is not null || archivesOff) && onlyProfileId is null)
+        if ((selection is not null || archivesOff) && onlyProfileId is null
+            && !archivePaused)
         {
             var allowed = profiles.Select(profile => profile.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -197,6 +230,10 @@ public sealed class ArchiveCopyService
 
         if (profiles.Count == 0)
         {
+            // While a playlist downloads into an archive root, its copy rows
+            // are left exactly as they are. Rebuilding happens when the
+            // playlist moves back to a normal library folder.
+            if (archivePaused) return new ArchiveCopyResult(false, false);
             // A deleted profile must not leave dead rows behind. A
             // one-profile backfill only touches that profile's row.
             var stale = onlyProfileId is null
@@ -210,7 +247,6 @@ public sealed class ArchiveCopyService
             return new ArchiveCopyResult(true, false);
         }
 
-        var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var cleanup = new List<(ArchiveProfileEntity Profile, string PreviousPath, string SourcePath, string NewPath)>();
         var fileSystemChanged = false;

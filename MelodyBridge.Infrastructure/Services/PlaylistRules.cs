@@ -112,12 +112,45 @@ internal static class PlaylistRules
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
 
+    /// <summary>The persisted playlist folder token.</summary>
+    internal const string PlaylistToken = "{playlist}";
+
+    /// <summary>The older token spelling, still accepted in stored paths.</summary>
+    internal const string PlaylistNameToken = "{playlist name}";
+
+    /// <summary>True when a path carries either playlist folder token.</summary>
+    internal static bool HasPlaylistToken(string? path)
+        => path is not null
+           && (path.Contains(PlaylistToken, StringComparison.OrdinalIgnoreCase)
+               || path.Contains(PlaylistNameToken, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Replaces the playlist folder token with the folder name the download
+    /// rules use. Both spellings are accepted so a row written by an older
+    /// build resolves the same way.
+    /// </summary>
+    internal static string ExpandPlaylistToken(string path, string? playlistName)
+    {
+        if (!HasPlaylistToken(path)) return path;
+        var folder = FolderNameFor(playlistName);
+        return path
+            .Replace(PlaylistToken, folder, StringComparison.OrdinalIgnoreCase)
+            .Replace(PlaylistNameToken, folder, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Removes both token spellings from a stored path.</summary>
+    internal static string StripPlaylistToken(string path)
+        => path
+            .Replace(PlaylistToken, string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace(PlaylistNameToken, string.Empty, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// The folder a playlist's downloads actually land in. An explicit
     /// folder (anything other than the app-wide music path) is used as it
-    /// is; the app-wide default counts as "no choice" and gets a
-    /// subfolder named after the playlist, so every playlist owns its
-    /// folder and its dedup links. Empty when nothing is configured.
+    /// is, except that a playlist token is expanded first. The app-wide
+    /// default counts as "no choice" and gets a subfolder named after the
+    /// playlist, so every playlist owns its folder and its dedup links.
+    /// Empty when nothing is configured.
     /// </summary>
     internal static string ResolvePlaylistFolder(string? targetDirectory, string defaultMusicPath, string? playlistName,
         bool playlistFolders = true)
@@ -157,13 +190,80 @@ internal static class PlaylistRules
     private static string ResolveWithPlaylistFolder(string? explicitFolder, string defaultRoot, string? playlistName,
         bool playlistFolders)
     {
-        if (!string.IsNullOrWhiteSpace(explicitFolder) && !PathEquals(explicitFolder, defaultRoot))
-            return explicitFolder.Trim();
+        if (!string.IsNullOrWhiteSpace(explicitFolder))
+        {
+            var explicitPath = explicitFolder.Trim();
+            if (HasPlaylistToken(explicitPath))
+                return ExpandPlaylistToken(explicitPath, playlistName);
+            // A double trailing separator is the persisted mark of an
+            // explicit path that happens to equal the music root (token
+            // removed). A single trailing separator is a legacy row and
+            // still means "no choice"; old rows keep their playlist folder.
+            if (explicitPath.Length > 2)
+            {
+                var beforeLast = explicitPath[..^1];
+                if (beforeLast.EndsWith(Path.DirectorySeparatorChar)
+                    || beforeLast.EndsWith(Path.AltDirectorySeparatorChar))
+                    return explicitPath.TrimEnd(
+                        Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            if (!PathEquals(explicitPath, defaultRoot))
+                return explicitPath;
+        }
         var root = !string.IsNullOrWhiteSpace(explicitFolder) ? explicitFolder.Trim()
             : defaultRoot?.Trim() ?? "";
         if (root.Length == 0) return string.Empty;
         // Sorting off means one flat library: the root itself is the home.
         return playlistFolders ? Path.Combine(root, FolderNameFor(playlistName)) : root;
+    }
+
+    /// <summary>
+    /// Checks a folder as the storage editor would save it. The resolved
+    /// path must be absolute, must not be an existing file, and its nearest
+    /// existing parent must accept a write. A missing target may still be
+    /// created later; the probe only proves the parent is writable.
+    /// </summary>
+    internal static string? ValidatePlaylistFolder(string? targetDirectory, string musicPath,
+        string? playlistName, bool playlistFolders, bool requireWritable = true)
+    {
+        if (string.IsNullOrWhiteSpace(targetDirectory))
+            return "Enter an absolute folder path.";
+        var resolved = ResolvePlaylistFolder(
+            targetDirectory, musicPath, playlistName, playlistFolders);
+        if (string.IsNullOrWhiteSpace(resolved))
+            return "Enter an absolute folder path.";
+        if (!Path.IsPathFullyQualified(resolved))
+            return "Use an absolute path. Relative paths are resolved from the container root.";
+        if (File.Exists(resolved))
+            return "This path is a file, not a folder.";
+        if (!requireWritable) return null;
+
+        var probe = resolved;
+        while (!Directory.Exists(probe))
+        {
+            var parent = Path.GetDirectoryName(probe.TrimEnd(
+                Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrWhiteSpace(parent) || PathEquals(parent, probe))
+                break;
+            probe = parent;
+        }
+        if (!Directory.Exists(probe))
+            return "This folder cannot be written. Choose another folder or fix its permissions.";
+
+        var probeFile = Path.Combine(probe, $".mb-write-{Guid.NewGuid():N}");
+        try
+        {
+            using (File.Create(probeFile, 1, FileOptions.DeleteOnClose)) { }
+        }
+        catch (Exception)
+        {
+            return "This folder cannot be written. Choose another folder or fix its permissions.";
+        }
+        finally
+        {
+            try { File.Delete(probeFile); } catch { /* DeleteOnClose already did */ }
+        }
+        return null;
     }
 
     /// <summary>

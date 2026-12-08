@@ -450,55 +450,6 @@ internal sealed class PlaylistQueries
         return playlist;
     }
 
-    /// <summary>
-    /// Removes a playlist and its snapshot. When deleteFiles is set, the
-    /// music files on disk go too (each track's primary download and its
-    /// archive copy); otherwise only the database rows change.
-    /// Hard link aware like RemoveTrackAsync: a path another playlist's
-    /// row still references is a shared name and survives, keeping that
-    /// playlist's file and database entry intact.
-    /// </summary>
-    public async Task<bool> DeleteAsync(string playlistId, bool deleteFiles = false, CancellationToken ct = default)
-    {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var entity = await db.Playlists
-            .Include(p => p.Tracks)
-            .FirstOrDefaultAsync(p => p.Id == playlistId, ct);
-        if (entity is null) return false;
-        // The built-in playlists are part of the app, not user lists:
-        // removing one would orphan its policy, sources or API target.
-        if (entity.IsSystem) return false;
-
-        if (deleteFiles)
-        {
-            // Paths other rows (in any playlist) still reference, as
-            // primary or archive file, are shared names: only this
-            // playlist's rows disappear.
-            var ownIds = entity.Tracks.Select(t => t.Id).ToHashSet();
-            var shared = (await db.Tracks.AsNoTracking()
-                    .Where(t => !ownIds.Contains(t.Id)
-                        && (t.CurrentPath != null || t.ArchivePath != null))
-                    .Select(t => new { t.CurrentPath, t.ArchivePath })
-                    .ToListAsync(ct))
-                .SelectMany(t => new[] { t.CurrentPath, t.ArchivePath })
-                .Where(p => !string.IsNullOrWhiteSpace(p))
-                .Select(p => p!)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var path in OwnPaths(entity.Tracks))
-            {
-                if (shared.Contains(path)) continue; // another playlist still holds this name
-                try { System.IO.File.Delete(path); } catch { /* best effort */ }
-            }
-        }
-
-        db.Tracks.RemoveRange(entity.Tracks);
-        db.Playlists.Remove(entity);
-        await db.SaveChangesAsync(ct);
-        _changes.Bump();
-        return true;
-    }
-
     public async Task UpdateSettingsAsync(string playlistId, string? name, bool autoSync, int? intervalMinutes, string? targetDirectory, CancellationToken ct = default)
         => await UpdateSettingsAsync(playlistId, name, autoSync, intervalMinutes, targetDirectory, null, null, ct);
 
@@ -546,6 +497,8 @@ internal sealed class PlaylistQueries
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entity = await db.Playlists.FindAsync(new object[] { playlistId }, ct)
             ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
+        var previousName = entity.Name;
+        var previousTarget = entity.TargetDirectory;
         if (!entity.IsSystem && name is { Length: > 0 } n) entity.Name = n;
         entity.ScheduleCron = schedule.ToString();
         entity.AutoSyncEnabled = schedule.Mode != ScanScheduleMode.Manual;
@@ -627,6 +580,27 @@ internal sealed class PlaylistQueries
             await ArchiveWarningPolicy.ClearDisabledArchiveWarningsAsync(
                 db, globalArchivePath, playlistId, ct);
         }
+
+        // A normal library folder is where downloads land and a scan sees
+        // them, so it joins the scan locations. An archive root is storage,
+        // not a library: never register it. The check runs on a real change
+        // only, so an auto-saved schedule does not write on every tick.
+        var folderChanged = !PlaylistRules.PathEquals(previousTarget, entity.TargetDirectory)
+            || !string.Equals(previousName, entity.Name, StringComparison.Ordinal);
+        if (folderChanged && !entity.IsSystem)
+        {
+            var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+            var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+            var resolved = PlaylistRules.ResolvePlaylistFolder(
+                entity.TargetDirectory, musicPath, entity.Name, playlistFolders);
+            if (!string.IsNullOrWhiteSpace(resolved) && Path.IsPathFullyQualified(resolved))
+            {
+                var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
+                if (!TrackLinker.IsArchivePath(resolved, archiveRoots))
+                    await EnsureScanLocationAsync(db, resolved, ct);
+            }
+        }
+
         await db.SaveChangesAsync(ct);
         _changes.Bump();
     }
