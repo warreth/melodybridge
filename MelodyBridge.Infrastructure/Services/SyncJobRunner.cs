@@ -61,11 +61,12 @@ public class SyncJobRunner : ISyncJobRunner
             // A null SourceId with search locations means "local folder":
             // every track whose CurrentPath lives under one of them.
             List<TrackEntity> allTracks;
+            PlaylistEntity? sourcePlaylist = null;
             if (job.SourceId is { Length: > 0 } sourceId)
             {
-                var exists = await db.Playlists.AsNoTracking()
-                    .AnyAsync(p => p.Id == sourceId, ct);
-                if (!exists)
+                sourcePlaylist = await db.Playlists.AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.Id == sourceId, ct);
+                if (sourcePlaylist is null)
                 {
                     await RecordFailedRunAsync(job,
                         $"Playlist '{sourceId}' not found", 0, 0, ct);
@@ -169,7 +170,7 @@ public class SyncJobRunner : ISyncJobRunner
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    var built = BuildPlaylist(job, matchedTracks, target, archiveCopies);
+                    var built = BuildPlaylist(job, matchedTracks, target, archiveCopies, sourcePlaylist);
                     var playlist = built.Playlist;
                     warnings.AddRange(built.Warnings);
                     if (playlist.Tracks is not { Count: > 0 } && matchedTracks.Count > 0)
@@ -435,7 +436,8 @@ public class SyncJobRunner : ISyncJobRunner
         SyncJob job,
         List<TrackEntity> tracks,
         SyncTarget target,
-        Dictionary<(int TrackId, string ProfileId), string> archiveCopies)
+        Dictionary<(int TrackId, string ProfileId), string> archiveCopies,
+        PlaylistEntity? sourcePlaylist = null)
     {
         var playlistTracks = new List<Track>();
         var warnings = new List<string>();
@@ -469,8 +471,14 @@ public class SyncJobRunner : ISyncJobRunner
         return new TargetPlaylist(
             new Playlist
             {
+                Id = sourcePlaylist?.Id,
                 Name = string.IsNullOrWhiteSpace(target.PlaylistName)
                     ? job.Name : target.PlaylistName,
+                CoverImageUrl = sourcePlaylist?.CoverImageUrl,
+                CoverImagePath = sourcePlaylist?.CoverImagePath,
+                CoverVersion = sourcePlaylist is null
+                    ? null
+                    : PlaylistCoverStatusStore.VersionOf(sourcePlaylist),
                 Tracks = playlistTracks,
             },
             warnings);
@@ -610,7 +618,8 @@ public class SyncJobRunner : ISyncJobRunner
             {
                 userId = profile.Username;
             }
-            connection = new MediaServerConnection(profile.BaseUrl, profile.ApiKey, userId);
+            connection = new MediaServerConnection(
+                profile.BaseUrl, profile.ApiKey, userId, profile.Id, profile.Name);
             profileName = profile.Name;
         }
         else if (!string.IsNullOrWhiteSpace(job.JellyfinServerUrl))

@@ -319,7 +319,12 @@ public record SourceSearchOutcome(
 /// </summary>
 /// <summary>UserId carries the Jellyfin user id or the Navidrome username;
 /// null for servers that need none (Plex) or the server default.</summary>
-public record MediaServerConnection(string BaseUrl, string ApiKey, string? UserId = null);
+public record MediaServerConnection(
+    string BaseUrl,
+    string ApiKey,
+    string? UserId = null,
+    string? ProfileId = null,
+    string? Name = null);
 
 /// <summary>
 /// Text-level M3U compatibility. Some players want a Windows-style file:

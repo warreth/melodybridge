@@ -11,12 +11,28 @@
     <InternalsVisibleTo Include="MelodyBridge.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <!-- ImageSharp 3.1.x is the managed, cross-platform image library the
+         cover cache uses. 3.2 and later require a commercial license key.
+         These advisories cover TIFF/fax coders, BigTIFF parsing, ICC CLUT
+         parsing and HistogramEqualization. The app decodes only JPG, PNG
+         and WebP and never calls those APIs, so the affected paths are not
+         reachable. The suppression is per advisory, not a blanket audit
+         switch. -->
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-gwg2-r3hj-4w44" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-j3p4-wp97-rph4" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-j9gm-c75j-xc9q" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-jjfr-hcj7-qf5w" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-v76p-62qx-wwq2" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-wmxv-xphr-5c9g" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Google.Apis.YouTube.v3" Version="1.76.0.4249" />
     <PackageReference Include="Json5Core" Version="1.0.12" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.2" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.2" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.0" />
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
     <PackageReference Include="SpotifyAPI.Web" Version="7.4.2" />
     <PackageReference Include="SpotifyAPI.Web.Auth" Version="7.4.2" />
     <PackageReference Include="TagLibSharp" Version="2.2.0" />

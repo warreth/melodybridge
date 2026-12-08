@@ -24,6 +24,7 @@ public class MelodyBridgeDbContext : DbContext
     public DbSet<SyncTombstoneEntity> SyncTombstones { get; set; }
     public DbSet<PlaylistSourceEntity> PlaylistSources { get; set; }
     public DbSet<PlaylistTrackSourceEntity> PlaylistTrackSources { get; set; }
+    public DbSet<PlaylistCoverUploadEntity> PlaylistCoverUploads { get; set; }
     public DbSet<LikedPlaylistConnectionEntity> LikedPlaylistConnections { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -83,6 +84,7 @@ public class MelodyBridgeDbContext : DbContext
             e.Property(p => p.SourceUrl).HasMaxLength(2048);
             e.Property(p => p.Description).HasMaxLength(2048);
             e.Property(p => p.CoverImageUrl).HasMaxLength(2048);
+        e.Property(p => p.CoverImagePath).HasMaxLength(1024);
             e.Property(p => p.Owner).HasMaxLength(256);
             e.Property(p => p.ExternalId).HasMaxLength(128);
             e.Property(p => p.TargetDirectory).HasMaxLength(1024);
@@ -222,6 +224,17 @@ public class MelodyBridgeDbContext : DbContext
             e.HasIndex(s => s.PlaylistSourceId);
             e.Property(s => s.PlaylistSourceId).HasMaxLength(64);
             e.Property(s => s.ExternalId).HasMaxLength(128);
+        });
+
+        modelBuilder.Entity<PlaylistCoverUploadEntity>(e =>
+        {
+            e.HasKey(upload => upload.Id);
+            e.HasIndex(upload => new { upload.PlaylistId, upload.TargetId }).IsUnique();
+            e.Property(upload => upload.PlaylistId).HasMaxLength(64);
+            e.Property(upload => upload.TargetId).HasMaxLength(128);
+            e.Property(upload => upload.TargetName).HasMaxLength(256);
+            e.Property(upload => upload.Status).HasMaxLength(32);
+            e.Property(upload => upload.CoverVersion).HasMaxLength(64);
         });
 
         modelBuilder.Entity<LikedPlaylistConnectionEntity>(e =>
@@ -385,6 +398,17 @@ public class PlaylistEntity
     /// <summary>ID of the track collection on the source platform (e.g. Spotify playlist ID).</summary>
     public string? ExternalId { get; set; }
     public string? CoverImageUrl { get; set; }
+    /// <summary>Normalized 1200 x 1200 JPEG in the data directory. The UI
+    /// and Jellyfin read this file, never the source URL.</summary>
+    public string? CoverImagePath { get; set; }
+    /// <summary>True when the active cache file came from an upload instead
+    /// of the source image. The source cache is kept so Use source works
+    /// offline.</summary>
+    public bool CoverIsCustom { get; set; }
+    /// <summary>UTC time the active cache last changed, or the time the
+    /// user removed the local cover. Null means the source was never
+    /// cached and may be fetched on the next visit.</summary>
+    public DateTime? CoverUpdatedAt { get; set; }
     public string? Owner { get; set; }
     public int TrackCount { get; set; }
     public bool AutoSyncEnabled { get; set; }
@@ -781,6 +805,36 @@ public class PlaylistTrackSourceEntity
     public string PlaylistSourceId { get; set; } = string.Empty;
     public string? ExternalId { get; set; }
     public DateTime AddedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// The last cover upload result for one playlist and one Jellyfin target.
+/// Persisted so the playlist page can be honest after a restart.
+/// </summary>
+public class PlaylistCoverUploadEntity
+{
+    public int Id { get; set; }
+    public string PlaylistId { get; set; } = string.Empty;
+    /// <summary>Media server profile id, or the base URL for a legacy
+    /// connection without a profile row.</summary>
+    public string TargetId { get; set; } = string.Empty;
+    public string TargetName { get; set; } = string.Empty;
+    /// <summary>uploaded, queued, refused, not_published or failed.</summary>
+    public string Status { get; set; } = PlaylistCoverUploadStatuses.NotPublished;
+    public int? HttpStatus { get; set; }
+    /// <summary>CoverUpdatedAt ticks for the bytes this result belongs to.</summary>
+    public string? CoverVersion { get; set; }
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>Stable status values for the persisted cover upload rows.</summary>
+public static class PlaylistCoverUploadStatuses
+{
+    public const string Uploaded = "uploaded";
+    public const string Queued = "queued";
+    public const string Refused = "refused";
+    public const string NotPublished = "not_published";
+    public const string Failed = "failed";
 }
 
 /// <summary>

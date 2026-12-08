@@ -131,6 +131,10 @@ public static class SchemaPatcher
         // Two-way sync opt-in. Old databases start with the poller off;
         // a new playlist gets the model default when it is created.
         ("Playlists", "TwoWaySyncEnabled", "INTEGER NOT NULL DEFAULT 0"),
+        // Cached playlist covers and the custom override state.
+        ("Playlists", "CoverImagePath", "TEXT NULL"),
+        ("Playlists", "CoverIsCustom", "INTEGER NOT NULL DEFAULT 0"),
+        ("Playlists", "CoverUpdatedAt", "TEXT NULL"),
         // Pinned rows, their origin and the one-shot upgrade marker.
         ("Tracks", "RecordingMbid", "TEXT NULL"),
         ("Tracks", "Origin", "TEXT NULL"),
@@ -260,6 +264,18 @@ public static class SchemaPatcher
                 ON PlaylistTrackSources (TrackId, PlaylistSourceId);
             CREATE INDEX IF NOT EXISTS IX_PlaylistTrackSources_Source
                 ON PlaylistTrackSources (PlaylistSourceId);
+            CREATE TABLE IF NOT EXISTS PlaylistCoverUploads (
+                Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                PlaylistId TEXT NOT NULL,
+                TargetId TEXT NOT NULL,
+                TargetName TEXT NOT NULL DEFAULT '',
+                Status TEXT NOT NULL DEFAULT 'not_published',
+                HttpStatus INTEGER NULL,
+                CoverVersion TEXT NULL,
+                UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_PlaylistCoverUploads_Playlist_Target
+                ON PlaylistCoverUploads (PlaylistId, TargetId);
             CREATE TABLE IF NOT EXISTS LikedPlaylistConnections (
                 Id TEXT NOT NULL PRIMARY KEY,
                 PlaylistEntityId TEXT NOT NULL DEFAULT '',

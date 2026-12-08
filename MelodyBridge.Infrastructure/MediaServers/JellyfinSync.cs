@@ -1,4 +1,5 @@
 using MelodyBridge.Core;
+using MelodyBridge.Infrastructure.Services;
 using Microsoft.Extensions.Logging;
 using System.Net.Http.Json;
 using System.IO;
@@ -16,6 +17,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
     private readonly HttpClient _http;
     private readonly ILogger<JellyfinSync> _logger;
     private readonly IJellyfinSettings _settings;
+    private readonly PlaylistCoverStatusStore? _coverStatus;
     public string Name => "Jellyfin";
     public string Kind => MediaServerKinds.Jellyfin;
 
@@ -57,11 +59,12 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
     public MediaServerSyncReport? LastReport => _lastReport;
 
     public JellyfinSync(HttpClient http, ILogger<JellyfinSync> logger,
-        IJellyfinSettings settings)
+        IJellyfinSettings settings, PlaylistCoverStatusStore? coverStatus = null)
     {
         _http = http;
         _logger = logger;
         _settings = settings;
+        _coverStatus = coverStatus;
     }
 
     /// <summary>
@@ -168,7 +171,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
         // otherwise keeps its own generated image, which is why a migrated
         // Spotify playlist looked different on the server.
         await UploadPlaylistCoverAsync(
-            baseUrl, apiKey, playlistId, playlist.CoverImageUrl, playlist.Name, ct);
+            baseUrl, apiKey, playlistId, playlist, options.MediaServerConnection, ct);
 
         // Liked songs become Jellyfin favorites for the configured user.
         _ = await MarkFavoritesAsync(baseUrl, apiKey, likedItemIds, options.MediaServerConnection?.UserId, ct);
@@ -238,8 +241,6 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
 
     private readonly object _libraryCacheGate = new();
     private (string Key, DateTime FetchedAtUtc, LibraryIndex Index)? _libraryCache;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _uploadedCovers =
-        new(StringComparer.Ordinal);
 
     private async Task<LibraryIndex> LoadLibraryIndexAsync(
         string baseUrl, string apiKey, CancellationToken ct)
@@ -610,67 +611,75 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
     }
 
     /// <summary>
-    /// Copies the source playlist cover to Jellyfin. Best effort: a remote
-    /// image that moved, a slow host or an upload the server refuses never
-    /// fails the playlist sync.
+    /// Sends the normalized cached cover to Jellyfin as base64 JPEG. Best
+    /// effort: a slow host, a missing cache file or a refused upload never
+    /// fails the playlist publish. The result is persisted per target so
+    /// the panel is honest after a restart.
     /// </summary>
-    private async Task UploadPlaylistCoverAsync(
-        string baseUrl, string apiKey, string? playlistId, string? coverUrl,
-        string name, CancellationToken ct)
+    internal async Task UploadPlaylistCoverAsync(
+        string baseUrl, string apiKey, string? playlistId, Playlist playlist,
+        MediaServerConnection? connection, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(playlistId)
-            || string.IsNullOrWhiteSpace(coverUrl)
-            || !Uri.TryCreate(coverUrl, UriKind.Absolute, out _))
-            return;
+        if (string.IsNullOrWhiteSpace(playlistId)) return;
+        var targetId = string.IsNullOrWhiteSpace(connection?.ProfileId)
+            ? baseUrl.TrimEnd('/')
+            : connection!.ProfileId!;
+        var targetName = string.IsNullOrWhiteSpace(connection?.Name)
+            ? "Jellyfin"
+            : connection!.Name!;
+        var version = playlist.CoverVersion;
+        var name = playlist.Name ?? "Playlist";
 
-        var coverKey = $"{baseUrl.TrimEnd('/')}\u0000{playlistId}";
-        if (_lastReport?.Message == "Playlist unchanged"
-            && _uploadedCovers.TryGetValue(coverKey, out var uploadedUrl)
-            && string.Equals(uploadedUrl, coverUrl, StringComparison.Ordinal))
+        var coverPath = playlist.CoverImagePath;
+        if (string.IsNullOrWhiteSpace(coverPath) || !File.Exists(coverPath))
+        {
+            if (_coverStatus is not null && playlist.Id is { Length: > 0 } sourceId)
+                await _coverStatus.MarkNotPublishedAsync(sourceId, targetId, targetName, ct);
+            return;
+        }
+        if (_coverStatus is not null && playlist.Id is { Length: > 0 } currentId
+            && await _coverStatus.IsCurrentUploadAsync(currentId, targetId, version, ct))
         {
             return;
         }
 
         try
         {
-            using var image = await _http.GetAsync(coverUrl, ct);
-            if (!image.IsSuccessStatusCode)
+            var bytes = await File.ReadAllBytesAsync(coverPath, ct);
+            if (bytes.Length == 0 || bytes.Length > 8_000_000
+                || bytes.Length < 3
+                || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF)
             {
-                _logger.LogDebug("Jellyfin playlist cover {Url} answered {Status}",
-                    coverUrl, image.StatusCode);
+                if (_coverStatus is not null && playlist.Id is { Length: > 0 } badId)
+                    await _coverStatus.MarkFailedAsync(badId, targetId, targetName, version, ct);
                 return;
             }
-
-            var mediaType = image.Content.Headers.ContentType?.MediaType;
-            if (string.IsNullOrWhiteSpace(mediaType)
-                || !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
-            {
-                _logger.LogDebug("Jellyfin playlist cover {Url} is {Type}, not an image",
-                    coverUrl, mediaType ?? "unknown");
-                return;
-            }
-
-            var bytes = await image.Content.ReadAsByteArrayAsync(ct);
-            if (bytes.Length == 0 || bytes.Length > 8_000_000)
-                return;
 
             // Jellyfin's image endpoint wraps the request body in a
             // FromBase64Transform, so it expects base64 text, not the raw
-            // image bytes. The Content-Type still names the image type.
+            // image bytes. The normalized file is always JPEG.
             using var content = new StringContent(
-                Convert.ToBase64String(bytes), System.Text.Encoding.UTF8, mediaType);
+                Convert.ToBase64String(bytes), System.Text.Encoding.UTF8, "image/jpeg");
             using var response = await SendAsync(
                 baseUrl, apiKey,
                 $"/Items/{Uri.EscapeDataString(playlistId)}/Images/Primary",
                 HttpMethod.Post, content, ct);
             if (response.IsSuccessStatusCode)
             {
-                _uploadedCovers[coverKey] = coverUrl;
+                if (_coverStatus is not null && playlist.Id is { Length: > 0 } uploadedId)
+                    await _coverStatus.MarkUploadedAsync(
+                        uploadedId, targetId, targetName, version, ct);
                 _logger.LogInformation("Jellyfin playlist '{Name}' cover updated", name);
             }
             else
+            {
+                if (_coverStatus is not null && playlist.Id is { Length: > 0 } refusedId)
+                    await _coverStatus.MarkRefusedAsync(
+                        refusedId, targetId, targetName, version,
+                        (int)response.StatusCode, ct);
                 _logger.LogWarning("Jellyfin refused the cover for '{Name}' with {Status}",
                     name, response.StatusCode);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -678,6 +687,8 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
         }
         catch (Exception ex)
         {
+            if (_coverStatus is not null && playlist.Id is { Length: > 0 } failedId)
+                await _coverStatus.MarkFailedAsync(failedId, targetId, targetName, version, ct);
             _logger.LogDebug(ex, "Jellyfin playlist cover failed for '{Name}'", name);
         }
     }
