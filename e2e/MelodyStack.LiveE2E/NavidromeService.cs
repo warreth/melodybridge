@@ -31,9 +31,14 @@ internal sealed class NavidromeService
         return resp.Json ?? throw new InvalidDataException("Empty getOpenSubsonicExtensions response.");
     }
 
-    public async Task<JsonNode> StartScanAsync(CancellationToken ct = default)
+    public async Task<JsonNode> StartScanAsync(bool fullScan = true, CancellationToken ct = default)
     {
-        var resp = await _http.GetAsync($"/rest/startScan?{SubsonicQuery()}", ct);
+        // A full scan also runs Navidrome's sonic analysis. The startup scan
+        // can run before the scenarios have downloaded any tracks, and a
+        // quick scan imports them without analyzing them, which leaves
+        // getSonicSimilarTracks empty until a full pass runs.
+        var full = fullScan ? "&fullScan=true" : "";
+        var resp = await _http.GetAsync($"/rest/startScan?{SubsonicQuery(full)}", ct);
         Assert.That(resp.Ok, Is.True, resp.ToString());
         return resp.Json ?? throw new InvalidDataException("Empty startScan response.");
     }

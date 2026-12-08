@@ -48,8 +48,18 @@ public sealed partial class LiveStackScenarios
         Assert.That(simSongs.Count, Is.GreaterThan(0), $"getSimilarSongs2 returned no tracks: {sim2}");
 
         // 3. OpenSubsonic sonic endpoints backed by the real MelodyBrain model.
-        var sonicSim = await navidrome.GetSonicSimilarTracksAsync(firstId, 5);
-        var sonicMatches = sonicSim["subsonic-response"]?["sonicMatch"]?.AsArray() ?? new JsonArray();
+        // Navidrome builds its sonic index behind the scan, so the first query
+        // can arrive before the index is ready. Wait for the real server to
+        // answer with matches, then keep the assertion so a permanently empty
+        // index still fails the run instead of passing as a timing artifact.
+        JsonNode? sonicSim = null;
+        JsonArray sonicMatches = new();
+        await E2E.WaitUntilAsync(async () =>
+        {
+            sonicSim = await navidrome.GetSonicSimilarTracksAsync(firstId, 5);
+            sonicMatches = sonicSim["subsonic-response"]?["sonicMatch"]?.AsArray() ?? new JsonArray();
+            return sonicMatches.Count > 0;
+        }, TimeSpan.FromSeconds(45), "Navidrome sonic index to return matches");
         Assert.That(sonicMatches.Count, Is.GreaterThan(0),
             $"getSonicSimilarTracks returned no matches: {sonicSim}");
 
