@@ -151,8 +151,10 @@ public class PlaylistsPageTests
         var img = cover.QuerySelector("img");
         Assert.That(img, Is.Not.Null,
             "a playlist with a cover url shows the image");
-        Assert.That(img!.GetAttribute("src"), Is.EqualTo("https://mosaic.scdn.co/640/abc"),
-            "the Spotify 2x2 mosaic url is used verbatim");
+        Assert.That(img!.GetAttribute("src"), Does.StartWith("/api/playlists/"),
+            "the card uses the app cover endpoint, never the source URL");
+        Assert.That(img.GetAttribute("src"), Does.Contain("/cover?v="),
+            "the version busts the cache when the cover changes");
         Assert.That(img.GetAttribute("alt"), Is.EqualTo("Mosaic Mix"),
             "the image names the playlist for screen readers");
         Assert.That(cover.QuerySelector(".cover-badge"), Is.Null,
@@ -576,6 +578,8 @@ public class PlaylistsPageTests
             TrackCount = trackCount,
             LastSyncStatus = SyncStatus.Completed,
             CoverImageUrl = coverUrl,
+            CoverImagePath = coverUrl is null ? null : "/tmp/test-cover.jpg",
+            CoverUpdatedAt = coverUrl is null ? null : DateTime.UtcNow,
             Owner = owner,
         };
         for (var i = 0; i < trackCount; i++)
