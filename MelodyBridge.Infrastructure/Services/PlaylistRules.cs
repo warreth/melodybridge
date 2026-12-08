@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Audio;
 using MelodyBridge.Infrastructure.Data;
@@ -133,9 +134,65 @@ internal static class PlaylistRules
     {
         if (!HasPlaylistToken(path)) return path;
         var folder = FolderNameFor(playlistName);
-        return path
-            .Replace(PlaylistToken, folder, StringComparison.OrdinalIgnoreCase)
-            .Replace(PlaylistNameToken, folder, StringComparison.OrdinalIgnoreCase);
+        // One pass over the original template: a playlist name that itself
+        // contains a token spelling must not be expanded a second time.
+        return PlaylistTokenPattern.Replace(path, _ => folder);
+    }
+
+    private static readonly Regex PlaylistTokenPattern = new(
+        $"{Regex.Escape(PlaylistNameToken)}|{Regex.Escape(PlaylistToken)}",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// True when a stored path ends in a double separator. That is the
+    /// persisted mark of an explicit folder that happens to equal the
+    /// music root, so the resolver must not add the playlist folder again.
+    /// </summary>
+    internal static bool HasExplicitFolderMarker(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var trimmed = path.Trim();
+        if (trimmed.Length < 2) return false;
+        if (trimmed[^1] is not ('/' or '\\')) return false;
+        var beforeLast = trimmed[..^1];
+        return beforeLast.EndsWith('/') || beforeLast.EndsWith('\\');
+    }
+
+    /// <summary>Trims trailing separators without turning a filesystem root into an empty string.</summary>
+    internal static string TrimTrailingSeparators(string path)
+    {
+        var trimmed = path.Trim();
+        var cut = trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (cut.Length > 0) return cut;
+        var root = Path.GetPathRoot(trimmed);
+        return string.IsNullOrEmpty(root) ? trimmed : root;
+    }
+
+    private static int IndexOfFirstToken(string path)
+    {
+        var modern = path.IndexOf(PlaylistToken, StringComparison.OrdinalIgnoreCase);
+        var legacy = path.IndexOf(PlaylistNameToken, StringComparison.OrdinalIgnoreCase);
+        if (modern < 0) return legacy;
+        if (legacy < 0) return modern;
+        return Math.Min(modern, legacy);
+    }
+
+    /// <summary>
+    /// The folder a new playlist should register as a scan location. A
+    /// tokenized template registers the stable part before the token, so a
+    /// rename does not leave a stale child folder behind.
+    /// </summary>
+    internal static string ResolveScanLocation(string? targetDirectory, string defaultMusicPath,
+        string? playlistName, bool playlistFolders)
+    {
+        var target = targetDirectory?.Trim();
+        if (!string.IsNullOrWhiteSpace(target) && HasPlaylistToken(target))
+        {
+            var index = IndexOfFirstToken(target);
+            if (index <= 0) return string.Empty;
+            return TrimTrailingSeparators(target[..index]);
+        }
+        return ResolvePlaylistFolder(targetDirectory, defaultMusicPath, playlistName, playlistFolders);
     }
 
     /// <summary>Removes both token spellings from a stored path.</summary>
@@ -199,14 +256,8 @@ internal static class PlaylistRules
             // explicit path that happens to equal the music root (token
             // removed). A single trailing separator is a legacy row and
             // still means "no choice"; old rows keep their playlist folder.
-            if (explicitPath.Length > 2)
-            {
-                var beforeLast = explicitPath[..^1];
-                if (beforeLast.EndsWith(Path.DirectorySeparatorChar)
-                    || beforeLast.EndsWith(Path.AltDirectorySeparatorChar))
-                    return explicitPath.TrimEnd(
-                        Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            }
+            if (HasExplicitFolderMarker(explicitPath))
+                return TrimTrailingSeparators(explicitPath);
             if (!PathEquals(explicitPath, defaultRoot))
                 return explicitPath;
         }
@@ -236,17 +287,23 @@ internal static class PlaylistRules
             return "Use an absolute path. Relative paths are resolved from the container root.";
         if (File.Exists(resolved))
             return "This path is a file, not a folder.";
-        if (!requireWritable) return null;
 
+        // A regular file anywhere in the ancestry blocks the destination,
+        // with or without the write probe: creating the folder can never
+        // succeed through a file. Missing directories below a writable
+        // directory stay valid.
         var probe = resolved;
         while (!Directory.Exists(probe))
         {
+            if (File.Exists(probe))
+                return "This path is a file, not a folder.";
             var parent = Path.GetDirectoryName(probe.TrimEnd(
                 Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             if (string.IsNullOrWhiteSpace(parent) || PathEquals(parent, probe))
                 break;
             probe = parent;
         }
+        if (!requireWritable) return null;
         if (!Directory.Exists(probe))
             return "This folder cannot be written. Choose another folder or fix its permissions.";
 

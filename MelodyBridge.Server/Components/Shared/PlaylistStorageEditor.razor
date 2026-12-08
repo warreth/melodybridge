@@ -108,6 +108,7 @@
 @code {
     private readonly string _radioName = $"storage-mode-{Guid.NewGuid():N}";
     private string _root = string.Empty;
+    private string _suffix = string.Empty;
     private bool _token = true;
     private string _mode = "library";
     private string? _lastValue;
@@ -160,23 +161,43 @@
     private void Parse(string? value)
     {
         _emittedValue = null;
+        _suffix = string.Empty;
         if (string.IsNullOrWhiteSpace(value))
         {
             _root = MusicPath;
             _token = AllowToken && PlaylistFolders;
         }
-        else if (AllowToken && PlaylistStore.HasPlaylistToken(value))
+        else if (AllowToken && TryFindToken(value, out var index, out var length))
         {
+            // Keep what surrounds the token: a template such as
+            // /music/{playlist}/extras must compose back unchanged.
             _token = true;
-            _root = PlaylistStore.StripPlaylistToken(value).TrimEnd('/', '\\');
+            _root = PlaylistStore.TrimTrailingSeparators(value[..index]);
+            _suffix = value[(index + length)..];
         }
         else
         {
             _token = false;
-            _root = value.Trim().TrimEnd('/', '\\');
+            _root = PlaylistStore.TrimTrailingSeparators(value);
         }
         _mode = DetectMode(value);
         _existingFiles = CountExistingFiles();
+    }
+
+    private static bool TryFindToken(string value, out int index, out int length)
+    {
+        var modern = value.IndexOf("{playlist}", StringComparison.OrdinalIgnoreCase);
+        var legacy = value.IndexOf("{playlist name}", StringComparison.OrdinalIgnoreCase);
+        index = modern < 0 ? legacy
+            : legacy < 0 ? modern
+            : Math.Min(modern, legacy);
+        if (index < 0)
+        {
+            length = 0;
+            return false;
+        }
+        length = index == legacy ? "{playlist name}".Length : "{playlist}".Length;
+        return true;
     }
 
     private string DetectMode(string? value)
@@ -235,12 +256,14 @@
         if (mode == "library")
         {
             _root = MusicPath;
+            _suffix = string.Empty;
             _token = AllowToken;
         }
         else if (mode == "archive")
         {
             if (string.IsNullOrWhiteSpace(ArchiveRoot)) return;
             _root = ArchiveRoot;
+            _suffix = string.Empty;
             _token = false;
         }
         await Emit();
@@ -266,6 +289,8 @@
     {
         if (!_token || !AllowToken) return Task.CompletedTask;
         _token = false;
+        _root = JoinPath(_root, _suffix);
+        _suffix = string.Empty;
         _mode = DetectMode(Compose());
         return Emit();
     }
@@ -290,18 +315,92 @@
 
     private string Compose()
     {
-        var root = _root.Trim().TrimEnd('/', '\\');
-        if (!AllowToken) return root;
-        if (_token)
+        var root = PlaylistStore.TrimTrailingSeparators(_root);
+        if (!_token)
         {
-            if (root.Length == 0) return "{playlist}";
-            return root + "/{playlist}";
+            var path = JoinPath(root, _suffix);
+            if (path.Length > 0 && PlaylistStore.PathsEqual(path, MusicPath))
+                return ExplicitRootMarker(path);
+            return path;
         }
-        // The double separator marks an explicit path that equals the music
-        // root. Without it the historical "equal to music_path" rule would
-        // append the playlist folder again after the user removed the token.
-        if (root.Length > 0 && PlaylistStore.PathsEqual(root, MusicPath))
-            return root + "//";
-        return root;
+        var withToken = root.Length == 0 ? "{playlist}" : JoinPath(root, "{playlist}");
+        return withToken + _suffix;
     }
+
+    private static string JoinPath(string left, string right)
+    {
+        if (left.Length == 0) return right;
+        if (right.Length == 0) return left;
+        var start = left.TrimEnd('/', '\\');
+        if (start.Length == 0) start = Path.GetPathRoot(left) ?? left;
+        if (start.EndsWith('/') || start.EndsWith('\\'))
+            return start + right.TrimStart('/', '\\');
+        return start + "/" + right.TrimStart('/', '\\');
+    }
+
+    private static string ExplicitRootMarker(string path)
+    {
+        var separator = path.Contains('\\') && !path.Contains('/') ? '\\' : '/';
+        return path.EndsWith('/') || path.EndsWith('\\')
+            ? path + separator
+            : path + separator + separator;
+    }
+
+    /// <summary>
+    /// The honest archive-format warning shared by the playlist page, the
+    /// add form and the import dialog. Nothing is transcoded to satisfy
+    /// the archive profile.
+    /// </summary>
+    public static string? FormatQualityWarning(
+        string? targetDirectory, string musicPath, string? playlistName, bool playlistFolders,
+        string? quality, IReadOnlyList<PlaylistArchiveRoot> archiveRoots)
+    {
+        var requested = RequestedContainer(quality);
+        if (requested is null || archiveRoots.Count == 0) return null;
+        var resolved = PlaylistStore.EffectivePlaylistFolder(
+            targetDirectory, musicPath, playlistName, playlistFolders);
+        var root = archiveRoots.FirstOrDefault(candidate =>
+            !string.IsNullOrWhiteSpace(candidate.Root)
+            && PlaylistStore.PathIsUnder(resolved, new[] { candidate.Root }));
+        if (root is null) return null;
+        var archiveContainer = ArchiveContainer(root.Format);
+        if (archiveContainer is null
+            || string.Equals(archiveContainer, requested, StringComparison.OrdinalIgnoreCase))
+            return null;
+        return $"This playlist downloads {ContainerLabel(requested)} into an archive folder set to {ContainerLabel(archiveContainer)}. No transcode is made, so the archive will hold {ContainerLabel(requested)}.";
+    }
+
+    private static string? RequestedContainer(string? quality)
+    {
+        if (string.IsNullOrWhiteSpace(quality) || quality == "auto") return null;
+        if (QualityPresets.TryParse(quality, out var preset))
+            return DedupQuality.RequestedContainer(QualityPresets.ToQuality(preset));
+        var container = quality.Split(':', 2)[0].Trim().ToLowerInvariant();
+        return container is "mp3" or "flac" or "opus" or "aac" or "m4a"
+            ? container == "m4a" ? "aac" : container
+            : null;
+    }
+
+    private static string? ArchiveContainer(string? format)
+    {
+        if (string.IsNullOrWhiteSpace(format) || format == "auto") return null;
+        var container = format.Split(':', 3)[0].Trim().ToLowerInvariant();
+        return container switch
+        {
+            "mp3" => "mp3",
+            "flac" => "flac",
+            "opus" => "opus",
+            "aac" or "m4a" => "aac",
+            _ => null,
+        };
+    }
+
+    private static string ContainerLabel(string container) => container switch
+    {
+        "mp3" => "MP3",
+        "flac" => "FLAC",
+        "opus" => "Opus",
+        "aac" => "AAC",
+        _ => container.ToUpperInvariant(),
+    };
 }

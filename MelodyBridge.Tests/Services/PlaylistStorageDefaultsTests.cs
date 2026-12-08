@@ -185,9 +185,13 @@ public class PlaylistStorageDefaultsTests
         var scans = db.ScanLocations.Select(location => location.Path).ToList();
         Assert.Multiple(() =>
         {
-            Assert.That(scans, Does.Contain(Path.Combine(normal, "Normal")));
-            Assert.That(scans, Does.Not.Contain(Path.Combine(archive, "Archive")),
+            Assert.That(scans, Does.Contain(normal),
+                "the stable part before the token joins the scan locations");
+            Assert.That(scans, Does.Not.Contain(Path.Combine(normal, "Normal")),
+                "a renameable playlist child is never a scan location");
+            Assert.That(scans, Does.Not.Contain(archive),
                 "an archive root is storage, never a library scan");
+            Assert.That(scans, Does.Not.Contain(Path.Combine(archive, "Archive")));
         });
     }
 }

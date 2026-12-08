@@ -298,6 +298,145 @@ public class PlaylistStorageUiTests
         }, TimeSpan.FromSeconds(3));
     }
 
+    [Test]
+    public void StorageEditor_KeepsTheTokenPosition_WhenTheTemplateHasASuffix()
+    {
+        var values = new List<string?>();
+        var template = _music + "/{playlist}/extras";
+        var cut = _ctx.Render<MelodyBridge.Server.Components.Shared.PlaylistStorageEditor>(p => p
+            .Add(editor => editor.Value, template)
+            .Add(editor => editor.ValueChanged, value => values.Add(value))
+            .Add(editor => editor.PlaylistName, "Mix")
+            .Add(editor => editor.MusicPath, _music)
+            .Add(editor => editor.ArchiveRoot, _archive));
+
+        Assert.That(cut.Find(".storage-path input").GetAttribute("value"), Is.EqualTo(_music));
+        var custom = cut.FindAll(".storage-mode")
+            .Single(mode => mode.TextContent.Contains("Custom folder"));
+        custom.QuerySelector("input")!.Change(true);
+
+        Assert.That(values.Last(), Is.EqualTo(template),
+            "the suffix after the token stays after the token");
+    }
+
+    [Test]
+    public void StorageEditor_PreservesTheFilesystemRoot()
+    {
+        var values = new List<string?>();
+        var cut = _ctx.Render<MelodyBridge.Server.Components.Shared.PlaylistStorageEditor>(p => p
+            .Add(editor => editor.Value, "/")
+            .Add(editor => editor.ValueChanged, value => values.Add(value))
+            .Add(editor => editor.PlaylistName, "Mix")
+            .Add(editor => editor.MusicPath, "/")
+            .Add(editor => editor.ArchiveRoot, _archive));
+
+        Assert.That(cut.Find(".storage-path input").GetAttribute("value"), Is.EqualTo("/"));
+        cut.FindAll("button").Single(button =>
+            button.TextContent.Trim() == "Use playlist folder").Click();
+        Assert.That(values.Last(), Is.EqualTo("/{playlist}"));
+        cut.FindAll("button").Single(button =>
+            button.TextContent.Trim() == "Remove token").Click();
+        Assert.That(values.Last(), Is.EqualTo("//"),
+            "the explicit root marker survives at the filesystem root");
+        Assert.That(PlaylistStore.EffectivePlaylistFolder(
+                values.Last(), "/", "Mix", playlistFolders: false),
+            Is.EqualTo("/"));
+    }
+
+    [Test]
+    public void Details_ExplicitRootMarker_SurvivesLoadAndAnUnrelatedSave()
+    {
+        SeedPlaylist(_music + "//");
+        var cut = RenderDetails();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Find(".storage-preview").TextContent.Trim(),
+                Is.EqualTo($"Uses this path exactly: {_music}"),
+                "the marker loads as the explicit root, not the token form");
+        }, TimeSpan.FromSeconds(3));
+
+        cut.Find(".playlist-settings-column .form-grid input").Input("Renamed");
+        Thread.Sleep(700);
+        cut.Render();
+
+        cut.WaitForAssertion(() =>
+        {
+            using var db = _factory.CreateDbContext();
+            var playlist = db.Playlists.Single();
+            Assert.That(playlist.TargetDirectory, Is.EqualTo(_music + "//"),
+                "an unrelated save keeps the explicit marker");
+            Assert.That(playlist.Name, Is.EqualTo("Renamed"));
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public void Details_RenameThatChangesATokenizedDestination_IsValidated()
+    {
+        var custom = Path.Combine(_root, "custom");
+        Directory.CreateDirectory(custom);
+        var blocked = Path.Combine(custom, "Blocked");
+        File.WriteAllText(blocked, "x");
+        SeedPlaylist(custom + "/{playlist}");
+        var cut = RenderDetails();
+
+        cut.Find(".playlist-settings-column .form-grid input").Input("Blocked");
+        Thread.Sleep(700);
+        cut.Render();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("This path is a file, not a folder."));
+            using var db = _factory.CreateDbContext();
+            var playlist = db.Playlists.Single();
+            Assert.That(playlist.Name, Is.EqualTo("Late Night Drive"),
+                "the rejected rename is rolled back");
+            Assert.That(playlist.TargetDirectory, Is.EqualTo(custom + "/{playlist}"));
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public void AddForm_ShowsTheArchiveFormatWarning()
+    {
+        new SettingsStore(_factory).SetAsync("default_quality", "mp3")
+            .GetAwaiter().GetResult();
+        var cut = _ctx.Render<Playlists>();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Add playlist")), TimeSpan.FromSeconds(3));
+        cut.FindAll("button").Single(button =>
+            button.TextContent.Contains("Add playlist")).Click();
+
+        var archiveMode = cut.FindAll(".storage-mode")
+            .Single(mode => mode.TextContent.Contains("Archive folder"));
+        archiveMode.QuerySelector("input")!.Change(true);
+
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain(
+                "No transcode is made, so the archive will hold MP3.")),
+            TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public void ImportDialog_ShowsTheArchiveFormatWarning()
+    {
+        new SettingsStore(_factory).SetAsync("default_quality", "mp3")
+            .GetAwaiter().GetResult();
+        var cut = _ctx.Render<Playlists>();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Add playlist")), TimeSpan.FromSeconds(3));
+        cut.FindAll("button").Single(button =>
+            button.TextContent.Trim() == "Import").Click();
+
+        var archiveMode = cut.FindAll(".storage-mode")
+            .Single(mode => mode.TextContent.Contains("Archive folder"));
+        archiveMode.QuerySelector("input")!.Change(true);
+
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain(
+                "No transcode is made, so the archive will hold MP3.")),
+            TimeSpan.FromSeconds(3));
+    }
+
     private sealed class EmptyRegistry : MelodyBridge.Core.IDownloaderRegistry
     {
         public IReadOnlyList<MelodyBridge.Core.IDownloader> GetAll() => Array.Empty<MelodyBridge.Core.IDownloader>();

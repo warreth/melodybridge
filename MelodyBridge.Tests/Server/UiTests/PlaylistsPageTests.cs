@@ -1093,6 +1093,159 @@ public class PlaylistsPageTests
     }
 
     [Test]
+    public void Playlists_ReAddingASavedPlaylist_KeepsItsSavedSettings()
+    {
+        using (var db = new SqliteFactory(_dbPath).CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-saved",
+                Name = "Saved Mix",
+                SourceUrl = "https://open.spotify.com/playlist/good",
+                SourcePlatform = Platform.Spotify,
+                ExternalId = "good",
+                TargetDirectory = "/custom/{playlist}",
+                PreferredFormat = "preset:saver",
+                SyncMode = PlaylistSyncMode.Mirror.ToString(),
+                ArchiveProfileIds = "[]",
+                ArchiveEnabled = false,
+            });
+            db.SaveChanges();
+        }
+
+        var manager = new MelodyBridge.Application.Services.DownloadManager(
+            new EmptyRegistry(),
+            NullLogger<MelodyBridge.Application.Services.DownloadManager>.Instance);
+        _ctx.Services.AddSingleton(new PlaylistStore(
+            new SqliteFactory(_dbPath), new ISourceProvider[] { new StubSourceProvider() },
+            manager, NullLogger<PlaylistStore>.Instance));
+
+        var cut = _ctx.Render<Playlists>();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Saved Mix")), TimeSpan.FromSeconds(3));
+        cut.Find("div.topbar-actions button.primary").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Auto-sync schedule")), TimeSpan.FromSeconds(3));
+        cut.Find("input[placeholder^='https://open.spotify.com']")
+            .Input("https://open.spotify.com/playlist/good");
+        cut.FindAll(".wizard-footer button")
+            .Single(b => b.TextContent.Contains("Fetch & save")).Click();
+
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("was already saved")), TimeSpan.FromSeconds(5));
+
+        using var check = new SqliteFactory(_dbPath).CreateDbContext();
+        var saved = check.Playlists.Single(p => p.Id == "pl-saved");
+        Assert.Multiple(() =>
+        {
+            Assert.That(saved.TargetDirectory, Is.EqualTo("/custom/{playlist}"),
+                "the add-form folder does not overwrite a saved playlist");
+            Assert.That(saved.PreferredFormat, Is.EqualTo("preset:saver"),
+                "the add-form quality does not overwrite a saved playlist");
+            Assert.That(saved.SyncMode, Is.EqualTo(PlaylistSyncMode.Mirror.ToString()),
+                "the add-form sync mode does not overwrite a saved playlist");
+        });
+    }
+
+    [Test]
+    public void Playlists_AccountImport_RejectsAFileDestination()
+    {
+        var invalid = Path.Combine(Path.GetTempPath(), $"mb-ui-file-{Guid.NewGuid():N}");
+        File.WriteAllText(invalid, "x");
+        try
+        {
+            var tokenStore = new MelodyBridge.Infrastructure.Accounts.AccountTokenStore(
+                new SqliteFactory(_dbPath), NullLogger<MelodyBridge.Infrastructure.Accounts.AccountTokenStore>.Instance);
+            _ctx.Services.AddSingleton<MelodyBridge.Infrastructure.Accounts.SpotifyAccountProvider>(
+                new StubSpotifyAccountProvider(tokenStore, new[]
+                {
+                    new UserPlaylist("good", "Good Mix", "Warre", 1, false),
+                }));
+
+            var manager = new MelodyBridge.Application.Services.DownloadManager(
+                new EmptyRegistry(),
+                NullLogger<MelodyBridge.Application.Services.DownloadManager>.Instance);
+            _ctx.Services.AddSingleton(new PlaylistStore(
+                new SqliteFactory(_dbPath), new ISourceProvider[] { new StubSourceProvider() },
+                manager, NullLogger<PlaylistStore>.Instance));
+
+            var cut = _ctx.Render<Playlists>();
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.Markup, Does.Contain("Add playlist")), TimeSpan.FromSeconds(3));
+            cut.Find("div.topbar-actions button.ghost").Click();
+            cut.WaitForAssertion(() =>
+            {
+                var card = cut.FindAll(".import-service")
+                    .First(c => c.QuerySelector(".import-service-title strong")?.TextContent.Trim() == "Spotify");
+                card.QuerySelectorAll("button")
+                    .Single(b => b.TextContent.Contains("Show my playlists")).Click();
+            }, TimeSpan.FromSeconds(3));
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.FindAll(".account-playlist-table tbody tr"), Has.Count.EqualTo(1)),
+                TimeSpan.FromSeconds(3));
+
+            cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove token").Click();
+            cut.Find(".storage-path input").Input(invalid);
+            cut.Find(".account-list-toolbar .selection-all input").Change(true);
+            cut.Find(".account-list-toolbar button").Click();
+
+            cut.WaitForAssertion(() =>
+            {
+                Assert.That(cut.Markup, Does.Contain("This path is a file, not a folder."));
+                using var db = new SqliteFactory(_dbPath).CreateDbContext();
+                Assert.That(db.Playlists.Count(), Is.Zero,
+                    "an invalid destination blocks every account import");
+            }, TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            try { File.Delete(invalid); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
+    public void Playlists_LikedImport_RejectsARelativeDestination()
+    {
+        var tokenStore = new MelodyBridge.Infrastructure.Accounts.AccountTokenStore(
+            new SqliteFactory(_dbPath), NullLogger<MelodyBridge.Infrastructure.Accounts.AccountTokenStore>.Instance);
+        _ctx.Services.AddSingleton<MelodyBridge.Infrastructure.Accounts.SpotifyAccountProvider>(
+            new StubSpotifyAccountProvider(tokenStore, Array.Empty<UserPlaylist>()));
+
+        var manager = new MelodyBridge.Application.Services.DownloadManager(
+            new EmptyRegistry(),
+            NullLogger<MelodyBridge.Application.Services.DownloadManager>.Instance);
+        _ctx.Services.AddSingleton(new PlaylistStore(
+            new SqliteFactory(_dbPath), new ISourceProvider[] { new StubSourceProvider() },
+            manager, NullLogger<PlaylistStore>.Instance));
+
+        var cut = _ctx.Render<Playlists>();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Add playlist")), TimeSpan.FromSeconds(3));
+        cut.Find("div.topbar-actions button.ghost").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.FindAll(".import-dest-option"), Has.Count.EqualTo(2)),
+            TimeSpan.FromSeconds(3));
+        cut.FindAll(".import-dest-option")
+            .Single(option => option.TextContent.Contains("New playlist"))
+            .QuerySelector("input")!.Change(true);
+        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove token").Click();
+        cut.Find(".storage-path input").Input("relative/mix");
+        var spotify = cut.FindAll(".import-service")
+            .First(c => c.QuerySelector(".import-service-title strong")?.TextContent.Trim() == "Spotify");
+        spotify.QuerySelectorAll("button")
+            .Single(b => b.TextContent.Contains("Import as playlist")).Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain(
+                "Use an absolute path. Relative paths are resolved from the container root."));
+            using var db = new SqliteFactory(_dbPath).CreateDbContext();
+            Assert.That(db.Playlists.Count(), Is.Zero,
+                "an invalid destination blocks the separate-liked import");
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
     public void Playlists_AccountImport_BatchImportsGoodPlaylistsAndReportsFailures()
     {
         var tokenStore = new MelodyBridge.Infrastructure.Accounts.AccountTokenStore(

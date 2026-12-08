@@ -1061,6 +1061,9 @@ else
         if (string.IsNullOrWhiteSpace(stored))
             return playlistFolders ? music + "/{playlist}" : music;
         if (PlaylistStore.HasPlaylistToken(stored)) return stored;
+        // The double separator is the explicit-root marker written by the
+        // editor: it must survive a reload, unlike a bare music path.
+        if (PlaylistStore.HasExplicitFolderMarker(stored)) return stored;
         if (PlaylistStore.PathsEqual(stored, music))
             return playlistFolders ? music + "/{playlist}" : music;
         return stored;
@@ -1093,59 +1096,11 @@ else
     /// The honest warning when the download container differs from the
     /// archive format. Nothing is transcoded to satisfy the archive profile.
     /// </summary>
-    private string? StorageQualityWarning
-    {
-        get
-        {
-            if (playlist?.IsSystemDownloads == true) return null;
-            var requested = RequestedContainer(editQuality);
-            if (requested is null) return null;
-            var resolved = PlaylistStore.EffectivePlaylistFolder(
-                editTargetDirectory, resolvedDefaultMusicPath, editName, playlistFolders);
-            var root = archiveRootOptions.FirstOrDefault(candidate =>
-                PlaylistStore.PathIsUnder(resolved, new[] { candidate.Root }));
-            if (root is null) return null;
-            var archiveContainer = ArchiveContainer(root.Format);
-            if (archiveContainer is null
-                || string.Equals(archiveContainer, requested, StringComparison.OrdinalIgnoreCase))
-                return null;
-            return $"This playlist downloads {ContainerLabel(requested)} into an archive folder set to {ContainerLabel(archiveContainer)}. No transcode is made, so the archive will hold {ContainerLabel(requested)}.";
-        }
-    }
-
-    private static string? RequestedContainer(string quality)
-    {
-        if (string.IsNullOrWhiteSpace(quality) || quality == "auto") return null;
-        if (QualityPresets.TryParse(quality, out var preset))
-            return DedupQuality.RequestedContainer(QualityPresets.ToQuality(preset));
-        var container = quality.Split(':', 2)[0].Trim().ToLowerInvariant();
-        return container is "mp3" or "flac" or "opus" or "aac" or "m4a"
-            ? container == "m4a" ? "aac" : container
-            : null;
-    }
-
-    private static string? ArchiveContainer(string? format)
-    {
-        if (string.IsNullOrWhiteSpace(format) || format == "auto") return null;
-        var container = format.Split(':', 3)[0].Trim().ToLowerInvariant();
-        return container switch
-        {
-            "mp3" => "mp3",
-            "flac" => "flac",
-            "opus" => "opus",
-            "aac" or "m4a" => "aac",
-            _ => null,
-        };
-    }
-
-    private static string ContainerLabel(string container) => container switch
-    {
-        "mp3" => "MP3",
-        "flac" => "FLAC",
-        "opus" => "Opus",
-        "aac" => "AAC",
-        _ => container.ToUpperInvariant(),
-    };
+    private string? StorageQualityWarning => playlist?.IsSystemDownloads == true
+        ? null
+        : PlaylistStorageEditor.FormatQualityWarning(
+            editTargetDirectory, resolvedDefaultMusicPath, editName, playlistFolders,
+            editQuality, archiveRootOptions);
 
     /// <summary>Adds or removes one archive destination and saves at once.</summary>
     private Task ToggleArchiveDestination(string id, bool selected)
@@ -1228,9 +1183,16 @@ else
             var target = editTargetDirectory.Trim();
             // A changed folder is checked before it is written. Absolute,
             // writable and not a file; the save is the moment the path is
-            // about to matter, not every keystroke.
-            if (!string.Equals(target, persisted.dir, StringComparison.Ordinal)
-                && !string.IsNullOrWhiteSpace(target))
+            // about to matter, not every keystroke. A rename of a tokenized
+            // template also changes the resolved destination, so compare
+            // both the stored template and the resolved folders.
+            var targetChanged = !string.Equals(target, persisted.dir, StringComparison.Ordinal)
+                || !PlaylistStore.PathsEqual(
+                    PlaylistStore.EffectivePlaylistFolder(
+                        target, resolvedDefaultMusicPath, editName, playlistFolders),
+                    PlaylistStore.EffectivePlaylistFolder(
+                        persisted.dir, resolvedDefaultMusicPath, persisted.name, playlistFolders));
+            if (targetChanged && !string.IsNullOrWhiteSpace(target))
             {
                 var validation = PlaylistStore.ValidatePlaylistFolder(
                     target, resolvedDefaultMusicPath, editName, playlistFolders);
@@ -1966,10 +1928,16 @@ else
         var tracks = $"{result.TrackCount} track {(result.TrackCount == 1 ? "row" : "rows")}";
         if (result.FailedPaths.Count > 0)
         {
-            Notifications.Warn(
+            // The rows are gone, so the paths are the only handle the user
+            // has on the files that stayed behind. Keep them in the bell
+            // instead of a fading toast with a bare count.
+            var paths = string.Join(" ", result.FailedPaths.Select(path => $"'{path}'"));
+            Notifications.Important(
                 $"Removed '{result.Name}'. {result.FailedPaths.Count} " +
-                $"{(result.FailedPaths.Count == 1 ? "file could" : "files could")} not be deleted and " +
-                $"{(result.FailedPaths.Count == 1 ? "is" : "are")} listed under Leftover files.");
+                $"{(result.FailedPaths.Count == 1 ? "file could" : "files could")} not be deleted: {paths}. " +
+                $"{(result.FailedPaths.Count == 1 ? "It stays" : "They stay")} on disk under Leftover files.",
+                "warn",
+                key: $"playlist-delete-failed:{result.PlaylistId}");
         }
         else if (result.DeletedFiles > 0)
         {

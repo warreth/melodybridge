@@ -63,6 +63,14 @@ public partial class PlaylistStore
     /// <summary>True when the stored folder carries the playlist token.</summary>
     public static bool HasPlaylistToken(string? path) => PlaylistRules.HasPlaylistToken(path);
 
+    /// <summary>True when the path carries the explicit-root double separator.</summary>
+    public static bool HasExplicitFolderMarker(string? path)
+        => PlaylistRules.HasExplicitFolderMarker(path);
+
+    /// <summary>Trims trailing separators without losing the filesystem root.</summary>
+    public static string TrimTrailingSeparators(string path)
+        => PlaylistRules.TrimTrailingSeparators(path);
+
     /// <summary>Expands {playlist} or {playlist name} with the same folder rule as a download.</summary>
     public static string ExpandPlaylistToken(string path, string? playlistName)
         => PlaylistRules.ExpandPlaylistToken(path, playlistName);
