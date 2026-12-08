@@ -1,0 +1,571 @@
+@namespace MelodyBridge.Server.Components.Shared
+
+@* Leftover files: a dry scan of the configured library roots. Only Safe
+   findings are preselected; every delete is reviewed and checked again. *@
+@inject LeftoverScanService Scanner
+@inject LeftoverCleanupService Cleaner
+@inject MelodyBridge.Server.Services.NotificationService Notifications
+@implements IDisposable
+
+<section class="settings-card leftover-panel" aria-labelledby="leftover-title">
+    <div class="settings-head">
+        <div>
+            <span class="eyebrow">Leftover files</span>
+            <h2 id="leftover-title">@PanelTitle</h2>
+            <p class="panel-description">@Subtitle</p>
+        </div>
+        <div class="leftover-head-actions">
+            @if (scanning)
+            {
+                <button type="button" class="btn-modern secondary"
+                        @onclick="CancelScan" disabled="@cancelling">
+                    @(cancelling ? "Stopping…" : "Cancel")
+                </button>
+            }
+            else
+            {
+                <button type="button" class="btn-modern secondary" @onclick="CheckAgain"
+                        disabled="@cleaning">
+                    Check again
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (scanning)
+    {
+        <div class="leftover-progress" aria-live="polite">
+            <ProgressReporter Title="Checking leftover files"
+                              Subtitle="@(string.IsNullOrWhiteSpace(currentRoot) ? "Reading the configured roots." : currentRoot)"
+                              MarkIcon="search"
+                              State="ProgressReporterState.Indeterminate"
+                              MetaLead="Nothing is changed during the scan"
+                              Current="@currentRoot"
+                              LiveText="@ScanLiveText" />
+        </div>
+    }
+    else if (result is null)
+    {
+        <div class="leftover-empty">
+            <strong>@(scanFailure is null ? "No scan yet" : "Could not check leftover files")</strong>
+            <p>@(scanFailure ?? "Check the configured roots for leftover files. Nothing is deleted without your selection.")</p>
+        </div>
+    }
+    else
+    {
+        <div class="leftover-result" aria-live="polite">
+            <span class="visually-hidden">
+                @if (result.Errors.Count > 0)
+                {
+                    <text>@result.Errors.Count roots could not be read. Nothing was deleted.</text>
+                }
+                else if (!HasFindings)
+                {
+                    <text>No leftovers found. Checked @RootsText. Nothing was deleted.</text>
+                }
+                else
+                {
+                    <text>@PanelTitle. @SafeFileCount safe to remove, @ReviewFileCount need review. Nothing was deleted.</text>
+                }
+            </span>
+            @if (result.Errors.Count > 0)
+            {
+                <div class="leftover-errors">
+                    @foreach (var error in result.Errors)
+                    {
+                        <div class="leftover-error" role="alert">
+                            <div>
+                                <strong>Could not read @error.Root</strong>
+                                <p>@error.Message Nothing was deleted. The other roots finished normally.</p>
+                            </div>
+                            <button type="button" class="btn-modern secondary small"
+                                    @onclick="CheckAgain" disabled="@cleaning">
+                                Retry root
+                            </button>
+                        </div>
+                    }
+                    <p class="leftover-error-link"><a href="/settings#paths">Open settings</a></p>
+                </div>
+            }
+
+            @if (!HasFindings && result.Errors.Count > 0)
+            {
+                <div class="leftover-empty">
+                    <strong>No leftovers found in the roots that could be read</strong>
+                    <p>Nothing was deleted. Retry the root above, or check the folder in Settings.</p>
+                </div>
+            }
+            else if (HasFindings)
+            {
+                <div class="leftover-summary">
+                    <div class="leftover-stat">
+                        <span>Safe to remove</span>
+                        <strong>@SafeFileCount @(SafeFileCount == 1 ? "file" : "files")</strong>
+                    </div>
+                    <div class="leftover-stat">
+                        <span>Space freed</span>
+                        <strong>@TrackDisplay.Size(SafeFreedBytes)</strong>
+                    </div>
+                    <div class="leftover-stat">
+                        <span>Needs review</span>
+                        <strong>@ReviewFileCount @(ReviewFileCount == 1 ? "file" : "files")</strong>
+                    </div>
+                    <div class="leftover-stat">
+                        <span>Empty folders</span>
+                        <strong>@EmptyFolderCount</strong>
+                    </div>
+                </div>
+
+                @if (SafeFileGroups.Count > 0 || EmptyFolderGroup.Count > 0)
+                {
+                    <div class="leftover-group">
+                        <div class="leftover-group-head">
+                            <h3>Safe to remove</h3>
+                            <span class="leftover-badge safe">Preselected</span>
+                        </div>
+                        @foreach (var group in SafeFileGroups)
+                        {
+                            @RenderGroup(group)
+                        }
+                        @if (EmptyFolderGroup.Count > 0)
+                        {
+                            @RenderGroup(new FindingGroup(
+                                "Empty folders", EmptyFolderGroup,
+                                LeftoverClassification.Safe))
+                        }
+                    </div>
+                }
+
+                @if (ReviewGroups.Count > 0)
+                {
+                    <div class="leftover-group">
+                        <div class="leftover-group-head">
+                            <h3>Needs review</h3>
+                            <span class="leftover-badge review">Never preselected</span>
+                        </div>
+                        @foreach (var group in ReviewGroups)
+                        {
+                            @RenderGroup(group)
+                        }
+                    </div>
+                }
+
+                @if (KeptGroups.Count > 0)
+                {
+                    <div class="leftover-group">
+                        <div class="leftover-group-head">
+                            <h3>Kept</h3>
+                            <span class="leftover-badge kept">Not offered</span>
+                        </div>
+                        @foreach (var group in KeptGroups)
+                        {
+                            @RenderGroup(group)
+                        }
+                    </div>
+                }
+
+                <p class="leftover-smallprint">
+                    Removing files does not remove playlists, track rows or Jellyfin playlists.
+                    Empty folders are removed only after their last file goes.
+                </p>
+                <div class="leftover-actions">
+                    <button type="button" class="btn-modern ghost" @onclick="KeepAll"
+                            disabled="@(selected.Count == 0 || cleaning)">
+                        Keep all
+                    </button>
+                    <button type="button" class="btn-modern danger" @onclick="AskRemove"
+                            disabled="@(selected.Count == 0 || cleaning)">
+                        @RemoveLabel
+                    </button>
+                </div>
+            }
+        </div>
+    }
+</section>
+
+@if (confirmRemove)
+{
+    <ConfirmDialog Show="true"
+                   Eyebrow="Leftover files"
+                   Title="@ConfirmTitle"
+                   Message="@ConfirmMessage"
+                   ConfirmLabel="Remove selected files"
+                   Busy="@cleaning"
+                   OnConfirm="ConfirmRemove"
+                   OnCancel="CancelRemove" />
+}
+
+@code {
+    private LeftoverScanResult? result;
+    private bool scanning;
+    private bool cancelling;
+    private bool confirmRemove;
+    private bool cleaning;
+    private string? currentRoot;
+    private string? scanLiveText;
+    private string? cleanupSummary;
+    private string? scanFailure;
+    private CancellationTokenSource? scanCts;
+    private bool rendered;
+    private bool disposed;
+    private readonly HashSet<string> selected = new(
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal);
+
+    private sealed record FindingGroup(
+        string Label, IReadOnlyList<LeftoverFinding> Items,
+        LeftoverClassification Classification);
+
+    private bool HasFindings => result is { Findings.Count: > 0 };
+    private IReadOnlyList<LeftoverFinding> EmptyFolderGroup => result?.EmptyFolders ?? Array.Empty<LeftoverFinding>();
+    private IReadOnlyList<FindingGroup> SafeFileGroups => Groups(LeftoverClassification.Safe);
+    private IReadOnlyList<FindingGroup> ReviewGroups => Groups(LeftoverClassification.Review);
+    private IReadOnlyList<FindingGroup> KeptGroups => Groups(LeftoverClassification.Kept);
+    private int SafeFileCount => result?.SafeFileCount ?? 0;
+    private int ReviewFileCount => result?.ReviewFileCount ?? 0;
+    private long SafeFreedBytes => result?.SafeFreedBytes ?? 0;
+    private int EmptyFolderCount => EmptyFolderGroup.Count;
+    private string RootsText
+    {
+        get
+        {
+            if (result is null) return "the configured roots";
+            var paths = result.Roots.Select(root => root.Path).ToList();
+            var shown = string.Join(", ", paths.Take(4));
+            return paths.Count <= 4
+                ? shown
+                : $"{shown} and {paths.Count - 4} more";
+        }
+    }
+
+    private string PanelTitle
+    {
+        get
+        {
+            if (result is null) return "Leftover files";
+            var files = result.Files.Count;
+            var folders = result.EmptyFolders.Count;
+            if (files == 0 && folders == 0)
+                return result.Errors.Count == 0
+                    ? "No leftovers found"
+                    : "Leftover check incomplete";
+            var fileText = $"{files} {(files == 1 ? "file" : "files")}";
+            return folders == 0
+                ? fileText
+                : $"{fileText} and {folders} {(folders == 1 ? "empty folder" : "empty folders")}";
+        }
+    }
+
+    private string Subtitle
+    {
+        get
+        {
+            if (scanning) return "Reading the configured roots. Nothing has been deleted.";
+            if (result is null) return "Check the configured roots for files nothing points at.";
+            if (!string.IsNullOrWhiteSpace(cleanupSummary)) return cleanupSummary;
+            if (!HasFindings)
+                return $"Checked {RootsText}. Nothing was deleted.";
+            return $"Checked under {RootsText}. Nothing has been deleted.";
+        }
+    }
+
+    private string ScanLiveText => string.IsNullOrWhiteSpace(currentRoot)
+        ? "Checking the configured roots."
+        : $"Checking {currentRoot}.";
+
+    private int SelectedFileCount => result?.Files.Count(finding =>
+        selected.Contains(finding.Path)) ?? 0;
+    private int SelectedFolderCount => EmptyFolderGroup.Count(finding =>
+        selected.Contains(finding.Path));
+
+    private string RemoveLabel
+    {
+        get
+        {
+            var files = SelectedFileCount;
+            var folders = SelectedFolderCount;
+            var fileText = $"{files} {(files == 1 ? "file" : "files")}";
+            return folders == 0
+                ? $"Remove selected, {fileText}"
+                : $"Remove selected, {fileText} and {folders} {(folders == 1 ? "folder" : "folders")}";
+        }
+    }
+
+    private string ConfirmTitle
+    {
+        get
+        {
+            var files = SelectedFileCount;
+            var folders = SelectedFolderCount;
+            var fileText = $"{files} selected {(files == 1 ? "file" : "files")}";
+            return folders == 0
+                ? $"Remove {fileText}?"
+                : $"Remove {fileText} and {folders} empty {(folders == 1 ? "folder" : "folders")}?";
+        }
+    }
+
+    private string ConfirmMessage
+    {
+        get
+        {
+            var reviewSelected = result?.Files
+                .Where(finding => finding.Classification == LeftoverClassification.Review)
+                .Count(finding => selected.Contains(finding.Path)) ?? 0;
+            if (reviewSelected > 0)
+            {
+                return $"You selected {reviewSelected} {(reviewSelected == 1 ? "item" : "items")} under Needs review. "
+                    + "The references are checked again immediately before every delete.";
+            }
+            var review = result?.ReviewFileCount ?? 0;
+            return "These files are not used by any playlist, track row or archive copy. "
+                + (review == 0
+                    ? "Nothing is selected under Needs review."
+                    : $"The {review} {(review == 1 ? "item" : "items")} under Needs review are not selected.");
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        rendered = true;
+        if (firstRender && result is null && !scanning)
+            await CheckAsync();
+    }
+
+    private IReadOnlyList<FindingGroup> Groups(LeftoverClassification classification)
+    {
+        if (result is null) return Array.Empty<FindingGroup>();
+        return result.Files
+            .Where(finding => finding.Classification == classification)
+            .GroupBy(finding => finding.Kind)
+            .OrderBy(group => KindOrder(group.Key))
+            .Select(group => new FindingGroup(
+                KindLabel(group.Key, group.Count()), group.ToList(), classification))
+            .ToList();
+    }
+
+    private static int KindOrder(LeftoverKind kind) => kind switch
+    {
+        LeftoverKind.PartialDownload => 0,
+        LeftoverKind.TemporaryFile => 1,
+        LeftoverKind.OrphanArchiveCopy => 2,
+        LeftoverKind.UntrackedAudio => 3,
+        LeftoverKind.LastCopy => 4,
+        LeftoverKind.Symlink => 5,
+        _ => 6,
+    };
+
+    private static string KindLabel(LeftoverKind kind, int count) => kind switch
+    {
+        LeftoverKind.PartialDownload => count == 1 ? "1 partial download" : $"{count} partial downloads",
+        LeftoverKind.TemporaryFile => count == 1 ? "1 temporary file" : $"{count} temporary files",
+        LeftoverKind.OrphanArchiveCopy => count == 1 ? "1 unreferenced archive copy" : $"{count} unreferenced archive copies",
+        LeftoverKind.UntrackedAudio => count == 1 ? "1 untracked audio file" : $"{count} untracked audio files",
+        LeftoverKind.LastCopy => count == 1 ? "1 last copy for a missing row" : $"{count} last copies for a missing row",
+        LeftoverKind.Symlink => count == 1 ? "1 symbolic link" : $"{count} symbolic links",
+        LeftoverKind.EmptyFolder => count == 1 ? "1 empty folder" : $"{count} empty folders",
+        _ => count == 1 ? "1 unreadable item" : $"{count} unreadable items",
+    };
+
+    private static string PathsText(IReadOnlyList<LeftoverFinding> items)
+    {
+        var shown = string.Join(" · ", items.Take(3).Select(item => item.Path));
+        return items.Count > 3 ? $"{shown} and {items.Count - 3} more" : shown;
+    }
+
+    private static string SizeText(IReadOnlyList<LeftoverFinding> items)
+        => items.All(item => item.IsDirectory)
+            ? "0 B"
+            : items.Any(item => item.Kind is LeftoverKind.Symlink or LeftoverKind.Unreadable)
+                ? "-"
+                : TrackDisplay.Size(items.Sum(item => item.SizeBytes));
+
+    private RenderFragment RenderGroup(FindingGroup group) => __builder =>
+    {
+        var allSelected = group.Items.All(item => selected.Contains(item.Path));
+        var hint = group.Items[0].Reason;
+        <label class="leftover-row @(group.Classification.ToString().ToLowerInvariant())"
+               @key="group.Label">
+            <input type="checkbox"
+                   checked="@allSelected"
+                   disabled="@(group.Classification == LeftoverClassification.Kept || cleaning)"
+                   @onchange="e => ToggleGroup(group.Items, (bool)e.Value!)" />
+            <span class="leftover-row-main">
+                <span class="leftover-row-head"><strong>@group.Label</strong></span>
+                <span class="leftover-paths">@PathsText(group.Items)</span>
+                <span class="leftover-reason">@hint</span>
+                <span class="leftover-size">@SizeText(group.Items)</span>
+            </span>
+        </label>
+    };
+
+    private void ToggleGroup(IReadOnlyList<LeftoverFinding> items, bool on)
+    {
+        foreach (var item in items)
+        {
+            if (on) selected.Add(item.Path);
+            else selected.Remove(item.Path);
+        }
+    }
+
+    private void PreselectSafe()
+    {
+        selected.Clear();
+        if (result is null) return;
+        foreach (var finding in result.Findings.Where(finding => finding.Preselected))
+            selected.Add(finding.Path);
+    }
+
+    private void KeepAll()
+    {
+        selected.Clear();
+        confirmRemove = false;
+    }
+
+    private void AskRemove()
+    {
+        if (selected.Count == 0) return;
+        confirmRemove = true;
+    }
+
+    private void CancelRemove()
+    {
+        confirmRemove = false;
+    }
+
+    private async Task ConfirmRemove()
+    {
+        if (result is null || cleaning) return;
+        cleaning = true;
+        var choices = result.Findings
+            .Where(finding => selected.Contains(finding.Path))
+            .Select(LeftoverSelection.From)
+            .ToList();
+        var progress = new Progress<LeftoverCleanupProgress>(update =>
+            RenderProgress());
+        try
+        {
+            var outcome = await Cleaner.RemoveAsync(
+                choices, progress, CancellationToken.None);
+            var parts = new List<string>();
+            if (outcome.DeletedFiles > 0)
+                parts.Add($"{outcome.DeletedFiles} {(outcome.DeletedFiles == 1 ? "file" : "files")}");
+            if (outcome.DeletedFolders > 0)
+                parts.Add($"{outcome.DeletedFolders} empty {(outcome.DeletedFolders == 1 ? "folder" : "folders")}");
+            if (outcome.PrunedFolders.Count > 0)
+                parts.Add($"{outcome.PrunedFolders.Count} empty parent {(outcome.PrunedFolders.Count == 1 ? "folder" : "folders")}");
+            cleanupSummary = parts.Count == 0
+                ? "Nothing was removed. The selection changed before the delete."
+                : $"Removed {string.Join(", ", parts)}.";
+            var summary = cleanupSummary;
+            if (outcome.Dropped.Count > 0 || outcome.FailedPaths.Count > 0)
+            {
+                Notifications.Warn(
+                    $"{cleanupSummary} {outcome.Dropped.Count + outcome.FailedPaths.Count} "
+                    + $"{(outcome.Dropped.Count + outcome.FailedPaths.Count == 1 ? "item was" : "items were")} left untouched.");
+            }
+            else Notifications.Success(cleanupSummary);
+            confirmRemove = false;
+            await CheckAsync();
+            cleanupSummary = summary;
+            if (rendered && !disposed)
+            {
+                try { await InvokeAsync(StateHasChanged); }
+                catch (Exception) { /* the renderer can already be gone */ }
+            }
+        }
+        catch (Exception ex)
+        {
+            cleanupSummary = null;
+            Notifications.Error($"Leftover cleanup failed. {ex.Message} Nothing else was deleted.");
+        }
+        finally
+        {
+            cleaning = false;
+        }
+    }
+
+    private async Task CheckAgain()
+    {
+        if (scanning) return;
+        await CheckAsync();
+    }
+
+    private async Task CheckAsync()
+    {
+        scanCts?.Cancel();
+        scanCts?.Dispose();
+        scanCts = new CancellationTokenSource();
+        var token = scanCts.Token;
+        scanning = true;
+        cancelling = false;
+        currentRoot = null;
+        scanLiveText = "Starting the leftover check.";
+        result = null;
+        cleanupSummary = null;
+        scanFailure = null;
+        selected.Clear();
+        confirmRemove = false;
+        if (rendered) StateHasChanged();
+        try
+        {
+            var progress = new Progress<LeftoverScanProgress>(update =>
+            {
+                currentRoot = update.Root;
+                scanLiveText = string.IsNullOrWhiteSpace(update.Root)
+                    ? "Finishing the leftover check."
+                    : $"Checking {update.Root}.";
+                RenderProgress();
+            });
+            result = await Scanner.ScanAsync(progress, token);
+            PreselectSafe();
+            scanLiveText = result.Errors.Count == 0
+                ? "The leftover check found no read errors."
+                : $"{result.Errors.Count} roots could not be read.";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            result = null;
+        }
+        catch (Exception ex)
+        {
+            result = null;
+            scanFailure = $"The leftover check could not finish. {ex.Message} Nothing was deleted.";
+        }
+        finally
+        {
+            scanning = false;
+            cancelling = false;
+            currentRoot = null;
+            if (rendered && !disposed)
+            {
+                try { await InvokeAsync(StateHasChanged); }
+                catch (Exception) { /* the renderer can already be gone */ }
+            }
+        }
+    }
+
+    private void RenderProgress()
+    {
+        if (!rendered || disposed) return;
+        var render = InvokeAsync(StateHasChanged);
+        _ = render.ContinueWith(
+            task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
+    }
+
+    private void CancelScan()
+    {
+        cancelling = true;
+        scanCts?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        scanCts?.Cancel();
+        scanCts?.Dispose();
+    }
+}
