@@ -55,7 +55,11 @@ public record DownloaderDownloadResult(
     bool Success,
     string? FilePath,
     string? ErrorMessage
-);
+)
+{
+    /// <summary>True when the plugin could not meet the requested bitrate floor at the source.</summary>
+    public bool QualityFloorMissed { get; init; }
+}
 
 /// <summary>
 /// Progress of one track's download, as reported to the UI.

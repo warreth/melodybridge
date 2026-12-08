@@ -20,6 +20,8 @@ public enum AudioFormat
 /// it (below-min as well as above-cap). Flac/other lossless formats
 /// ignore the band (bitrate bounds make no sense there). Unknown
 /// bitrates pass the pre-check and leave the verdict to the measurement.
+/// An Opus floor may ignore a small container-overhead difference; see
+/// <see cref="OpusFloorToleranceKbps"/>.
 /// </summary>
 public record DownloadQuality(
     AudioFormat Format = AudioFormat.Auto,
@@ -29,14 +31,17 @@ public record DownloadQuality(
     /// <summary>Everything allowed: any format, no band.</summary>
     public static DownloadQuality Any { get; } = new(AudioFormat.Auto, null, null);
 
+    /// <summary>A nominal 128 kbps Opus stream measures about 1 kbps low in Ogg.</summary>
+    public const int OpusFloorToleranceKbps = 2;
+
     /// <summary>True when the request asks for more than "whatever a source has".</summary>
     public bool HasConstraints => Format != AudioFormat.Auto || MinKbps is not null || MaxKbps is not null;
 
-    /// <summary>True when the given measured bitrate satisfies the band.</summary>
-    public bool IsWithinBand(int? kbps)
+    /// <summary>True when the measured bitrate satisfies the band; the tolerance relaxes only the floor.</summary>
+    public bool IsWithinBand(int? kbps, int floorToleranceKbps = 0)
         => kbps is null || kbps <= 0
             ? true // unknown: post-download measurement decides
-            : (MinKbps is null || kbps >= MinKbps)
+            : (MinKbps is null || kbps >= MinKbps - Math.Max(0, floorToleranceKbps))
               && (MaxKbps is null || kbps <= MaxKbps);
 
     /// <summary>The yt-dlp --audio-quality argument for this cap (VBR target).</summary>

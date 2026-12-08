@@ -466,7 +466,11 @@ public static class DedupQuality
         if (existingBitrateKbps is not > 0)
             return false;
 
-        return quality.IsWithinBand(existingBitrateKbps);
+        // Opus container overhead measures a nominal 128 kbps stream just under the floor.
+        var tolerance = FormatEquals(existingFormat, "opus")
+            ? DownloadQuality.OpusFloorToleranceKbps
+            : 0;
+        return quality.IsWithinBand(existingBitrateKbps, tolerance);
     }
 
     /// <summary>

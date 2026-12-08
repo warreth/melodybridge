@@ -21,15 +21,17 @@ public class DownloadManagerQualityTests
         private readonly string? _file;
         public string LastArgs { get; private set; } = "";
 
-        public FileDownloader(string id, string name, DownloaderSearchHit? hit, string? file = null)
+        public FileDownloader(string id, string name, DownloaderSearchHit? hit, string? file = null,
+            AudioFormat format = AudioFormat.Mp3)
         {
             Id = id; Name = name; _hit = hit; _file = file;
+            Capabilities = PluginCapabilities.Lossy(format);
         }
         public string Id { get; }
         public string Name { get; }
         public string Description => string.Empty;
-        // Honest manifest: this stub only ever writes real MP3 files.
-        public PluginCapabilities Capabilities { get; } = PluginCapabilities.Lossy(AudioFormat.Mp3);
+        // Honest manifest: this stub only ever writes the declared container.
+        public PluginCapabilities Capabilities { get; }
         public Task<bool> IsAvailableAsync(CancellationToken ct = default) => Task.FromResult(true);
         public Task<DownloaderSearchHit?> SearchAsync(TrackQuery query, CancellationToken ct = default)
             => Task.FromResult(_hit);
@@ -74,6 +76,33 @@ public class DownloadManagerQualityTests
         using var proc = System.Diagnostics.Process.Start(psi)!;
         proc.StandardError.ReadToEnd();
         proc.WaitForExit(10000);
+        return path;
+    }
+
+    /// <summary>
+    /// A real Ogg Opus file produced with ffmpeg. A sine at a fixed CBR
+    /// rate mirrors the YouTube source: the container puts it a fraction
+    /// under the nominal rate (126 kbps becomes about 127.6 measured).
+    /// </summary>
+    private string MakeRealOpus(int kbps)
+    {
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, $"src-{kbps}.opus");
+        var ffmpeg = MelodyBridge.Infrastructure.Audio.SpectrumAnalyzer.FindFfprobe() is { } probe
+            ? Path.Combine(Path.GetDirectoryName(probe)!, "ffmpeg")
+            : "ffmpeg";
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = ffmpeg,
+            Arguments = $"-hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=5 -c:a libopus -b:a {kbps}k -vbr off \"{path}\"",
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var proc = System.Diagnostics.Process.Start(psi)!;
+        var stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit(10000);
+        Assert.That(proc.ExitCode, Is.EqualTo(0), $"ffmpeg failed to make the Opus fixture: {stderr}");
         return path;
     }
 
@@ -279,6 +308,90 @@ public class DownloadManagerQualityTests
         Assert.That(path, Is.Not.Null);
         Assert.That(lucky.LastFailure("mel-10"), Is.Null,
             "no failure reason lingers after a success");
+    }
+
+    [Test]
+    public async Task OpusFloor_AllowsContainerOverhead_ButRejectsARealDowngrade()
+    {
+        // A nominal 126 kbps Opus stream measures 127 in Ogg; the floor allows that noise.
+        var near = MakeRealOpus(126);
+        var nearKbps = MelodyBridge.Infrastructure.Audio.BitrateProbe.MeasureKbps(near);
+        Assert.That(nearKbps, Is.Not.Null.And.LessThan(128),
+            "precondition: the nominal 126 kbps stream measures under the 128 floor");
+        Assert.That(nearKbps, Is.GreaterThanOrEqualTo(128 - DownloadQuality.OpusFloorToleranceKbps),
+            "precondition: the stream fits the documented tolerance");
+
+        var nearHit = new DownloaderSearchHit("Near", "Artist", "https://near.example/1", null);
+        var manager = new DownloadManager(
+            new ListDownloaderRegistry(new FileDownloader("near", "Near Plugin", nearHit,
+                file: near, format: AudioFormat.Opus)),
+            NullLogger<DownloadManager>.Instance);
+
+        var path = await manager.DownloadTrackAsync(
+            new TrackQuery("Artist", "Song", new DownloadQuality(AudioFormat.Opus, MinKbps: 128)),
+            _dir, "mel-opus-near");
+
+        Assert.That(path, Is.Not.Null,
+            "a real Opus source at the 128 kbps class must not fail on container overhead");
+        Assert.That(File.Exists(path), Is.True);
+
+        var thin = MakeRealOpus(96);
+        var thinHit = new DownloaderSearchHit("Thin", "Artist", "https://thin.example/1", null);
+        var strict = new DownloadManager(
+            new ListDownloaderRegistry(new FileDownloader("thin", "Thin Plugin", thinHit,
+                file: thin, format: AudioFormat.Opus)),
+            NullLogger<DownloadManager>.Instance);
+
+        var rejected = await strict.DownloadTrackAsync(
+            new TrackQuery("Artist", "Song", new DownloadQuality(AudioFormat.Opus, MinKbps: 128)),
+            _dir, "mel-opus-thin");
+
+        Assert.That(rejected, Is.Null,
+            "a 96 kbps Opus source is a real downgrade and must not pass a 128 floor");
+        Assert.That(Directory.EnumerateFiles(_dir, "thin-*.opus"), Is.Empty,
+            "the rejected file must be deleted");
+    }
+
+    [Test]
+    public async Task OpusFloorMiss_ReportsThePluginReason_NotTheGenericMissingTrack()
+    {
+        var hit = new DownloaderSearchHit("Song", "Artist", "https://floor.example/1", null);
+        var manager = new DownloadManager(
+            new ListDownloaderRegistry(new FloorMissedDownloader(hit)),
+            NullLogger<DownloadManager>.Instance);
+
+        var path = await manager.DownloadTrackAsync(
+            new TrackQuery("Artist", "Song", new DownloadQuality(AudioFormat.Opus, MinKbps: 300)),
+            _dir, "mel-opus-floor-miss");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(path, Is.Null);
+            Assert.That(manager.LastFailure("mel-opus-floor-miss"),
+                Does.Contain("300 kbps minimum"),
+                "the user sees the floor that could not be met");
+        });
+    }
+
+    /// <summary>A plugin whose source cannot meet the requested floor.</summary>
+    private sealed class FloorMissedDownloader(DownloaderSearchHit hit) : IDownloader
+    {
+        public string Id => "floor";
+        public string Name => "Floor Plugin";
+        public string Description => "";
+        public PluginCapabilities Capabilities { get; } =
+            PluginCapabilities.Lossy(AudioFormat.Opus, 64, 320);
+        public Task<bool> IsAvailableAsync(CancellationToken ct = default) => Task.FromResult(true);
+        public Task<DownloaderSearchHit?> SearchAsync(TrackQuery query, CancellationToken ct = default)
+            => Task.FromResult<DownloaderSearchHit?>(hit);
+        public Task<DownloaderDownloadResult> DownloadAsync(
+            string sourceUrl, string outputDirectory, string? melodyId,
+            DownloadQuality? quality = null, CancellationToken ct = default)
+            => Task.FromResult(new DownloaderDownloadResult(false, null,
+                "yt-dlp found no audio at or above the requested 300 kbps minimum")
+            {
+                QualityFloorMissed = true,
+            });
     }
 
     [Test]

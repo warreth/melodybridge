@@ -81,7 +81,15 @@ public partial class YtDlpDownloader : IDownloader
             var (exit, stdout, stderr) = await YtDlpProcess.RunDownloadAsync(args, TimeSpan.FromMinutes(5), ct);
 
             if (exit != 0)
+            {
+                var floorFailure = YtDlpProcess.DescribeFloorFailure(quality, stderr);
+                if (floorFailure is not null)
+                    return new DownloaderDownloadResult(false, null, floorFailure)
+                    {
+                        QualityFloorMissed = true,
+                    };
                 return new DownloaderDownloadResult(false, null, $"yt-dlp exited {exit}: {Truncate(stderr, 400)}");
+            }
 
             // Locate the produced file (the JSON's filepath, or the video
             // id + audio extension; never "the newest file", which races

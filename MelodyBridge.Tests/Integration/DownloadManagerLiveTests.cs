@@ -174,6 +174,104 @@ public class DownloadManagerLiveTests
         }
     }
 
+    [Test]
+    public async Task DownloadTrack_OpusMinimum128_ThroughYtDlp_StaysAboveTheFloor()
+    {
+        // Regression: a floor-only Opus request used quality 0, so the file failed the floor
+        // and the waterfall walked runner-ups. Real yt-dlp only.
+        var registry = _app.Registry;
+        foreach (var plugin in registry.GetAll().Where(p => p.Id != "ytdlp"))
+            await registry.SetEnabledAsync(plugin.Id, false);
+
+        try
+        {
+            var manager = _app.DownloadManager;
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var path = await manager.DownloadTrackAsync(
+                new TrackQuery("Rick Astley", "Never Gonna Give You Up",
+                    new DownloadQuality(AudioFormat.Opus, MinKbps: 128),
+                    ExpectedDuration: TimeSpan.FromSeconds(214)),
+                _outDir, "mb-live-opus-min");
+
+            var failure = manager.LastFailure("mb-live-opus-min");
+            if (path is null) SkipWhenYouTubeRefused(failure);
+
+            Assert.That(path, Is.Not.Null, failure + " | " + _app.Logs.Tail(12));
+            Assert.That(started.Elapsed, Is.LessThan(TimeSpan.FromMinutes(2)),
+                "a satisfiable floor must finish in one download, not a runner-up cascade");
+            Assert.That(File.Exists(path), Is.True);
+            Assert.That(DedupQuality.FormatEquals(
+                    MelodyBridge.Infrastructure.Audio.AudioSignature.DetectContainer(path!) ?? "",
+                    "opus"),
+                Is.True, "the delivered file is the requested container");
+
+            var measured = MelodyBridge.Infrastructure.Audio.BitrateProbe.MeasureKbps(path!);
+            Assert.That(measured, Is.GreaterThanOrEqualTo(
+                    128 - DownloadQuality.OpusFloorToleranceKbps),
+                "the real downloaded file must be in the requested 128 kbps class");
+        }
+        finally
+        {
+            foreach (var plugin in registry.GetAll())
+                await registry.SetEnabledAsync(plugin.Id, true);
+        }
+    }
+
+    [Test]
+    public async Task DownloadTrack_OpusFloorAboveTheSource_FailsFastWithTheFloorInTheMessage()
+    {
+        // 300 kbps is inside the declared band but above any YouTube stream; the format
+        // filter must fail before a download and keep the floor in the message.
+        var registry = _app.Registry;
+        foreach (var plugin in registry.GetAll().Where(p => p.Id != "ytdlp"))
+            await registry.SetEnabledAsync(plugin.Id, false);
+
+        try
+        {
+            var manager = _app.DownloadManager;
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var path = await manager.DownloadTrackAsync(
+                new TrackQuery("Rick Astley", "Never Gonna Give You Up",
+                    new DownloadQuality(AudioFormat.Opus, MinKbps: 300),
+                    ExpectedDuration: TimeSpan.FromSeconds(214)),
+                _outDir, "mb-live-opus-impossible");
+
+            var impossibleFailure = manager.LastFailure("mb-live-opus-impossible");
+            if (impossibleFailure?.Contains("300 kbps minimum", StringComparison.Ordinal) != true)
+                SkipWhenYouTubeRefused(impossibleFailure);
+            Assert.Multiple(() =>
+            {
+                Assert.That(path, Is.Null);
+                Assert.That(impossibleFailure,
+                    Does.Contain("300 kbps minimum"),
+                    "the failure names the floor that could not be met");
+                Assert.That(started.Elapsed, Is.LessThan(TimeSpan.FromMinutes(1)),
+                    "the floor is checked during extraction, before any bytes are downloaded");
+            });
+        }
+        finally
+        {
+            foreach (var plugin in registry.GetAll())
+                await registry.SetEnabledAsync(plugin.Id, true);
+        }
+    }
+
+    /// <summary>Skip a live YouTube check when the runner's IP was refused.</summary>
+    private void SkipWhenYouTubeRefused(string? failure)
+    {
+        if ((failure is not null && IsYouTubeBotCheck(failure))
+            || _app.Logs.Snapshot().Any(IsYouTubeBotCheck))
+        {
+            Assert.Ignore("YouTube refused this runner: " + (failure ?? "see the live test log"));
+        }
+    }
+
+    private static bool IsYouTubeBotCheck(string error) =>
+        error.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("not a bot", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("429", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("Too Many Requests", StringComparison.OrdinalIgnoreCase);
+
     private static async Task<string> FfprobeAsync(string arguments, string file)
     {
         using var ffprobe = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo

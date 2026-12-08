@@ -547,6 +547,7 @@ public class DownloadManager : IDownloadManager
         var skippedByInvalid = 0;
         var skippedByFormat = 0;
         string? authFailure = null;
+        string? lastFloorError = null;
         try
         {
             // Quality-aware routing: plugins that cannot serve this request
@@ -638,8 +639,11 @@ public class DownloadManager : IDownloadManager
                             continue;
                         }
 
-                        // Quality gate: reject reported bitrates outside the requested band.
-                        if (!quality.IsWithinBand(candidate.BitrateKbps))
+                        // Quality gate, with the Opus container-noise tolerance.
+                        var hitFloorTolerance = quality.Format == AudioFormat.Opus
+                            ? DownloadQuality.OpusFloorToleranceKbps
+                            : 0;
+                        if (!quality.IsWithinBand(candidate.BitrateKbps, hitFloorTolerance))
                         {
                             skippedByBand++;
                             _logger.LogDebug(
@@ -662,6 +666,8 @@ public class DownloadManager : IDownloadManager
                             // do not burn the provider's health on it.
                             if (ct.IsCancellationRequested)
                                 throw new OperationCanceledException(ct);
+                            if (result is { QualityFloorMissed: true, ErrorMessage: { Length: > 0 } floorError })
+                                lastFloorError = floorError;
                             _health.RecordFailure(downloader.Id);
                             authFailure ??= AuthProblem(downloader) is { } reason
                                 ? $"{downloader.Name}: {reason}"
@@ -685,10 +691,10 @@ public class DownloadManager : IDownloadManager
                         // actual bytes: a "lossless" request that silently
                         // accepted an MP3 would break the preset's promise and
                         // skip the documented lossy fallback.
+                        var actual = AudioSignature.DetectContainer(result.FilePath);
                         var requestedContainer = DedupQuality.RequestedContainer(quality);
                         if (requestedContainer is not null)
                         {
-                            var actual = AudioSignature.DetectContainer(result.FilePath);
                             if (actual is null || !DedupQuality.FormatEquals(actual, requestedContainer))
                             {
                                 _health.RecordFailure(downloader.Id);
@@ -701,10 +707,13 @@ public class DownloadManager : IDownloadManager
                             }
                         }
 
-                        // Enforce the band on the real file: plugins can over-promise,
-                        // the measurement never lies.
+                        // Enforce the band on the real file; only Opus gets the container-noise tolerance.
                         var measured = BitrateProbe.MeasureKbps(result.FilePath);
-                        if (!quality.IsWithinBand(measured))
+                        var floorTolerance = actual is not null
+                            && DedupQuality.FormatEquals(actual, "opus")
+                                ? DownloadQuality.OpusFloorToleranceKbps
+                                : 0;
+                        if (!quality.IsWithinBand(measured, floorTolerance))
                         {
                             _health.RecordFailure(downloader.Id);
                             skippedByBand++;
@@ -769,7 +778,9 @@ public class DownloadManager : IDownloadManager
                                 ? "sources returned files that are not audio"
                                 : skippedByDuration > 0
                                     ? "sources only had versions with the wrong length"
-                                    : "no source had this track"));
+                                    : lastFloorError is { Length: > 0 }
+                                        ? lastFloorError
+                                        : "no source had this track"));
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

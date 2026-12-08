@@ -39,7 +39,7 @@ internal static class YtDlpProcess
     {
         var args = new List<string>
         {
-            "-f", "bestaudio/best",
+            "-f", FormatSelector(quality),
             "-o", template,
             sourceUrl,
             "--print-json",
@@ -57,12 +57,32 @@ internal static class YtDlpProcess
             {
                 "-x",
                 "--audio-format", AudioFormatArg(quality.Format),
-                "--audio-quality", quality.YtDlpAudioQuality,
+                "--audio-quality", AudioQualityArg(quality),
                 "--embed-metadata",
             });
         }
         return args;
     }
+
+    /// <summary>An Opus floor filters the source stream, with no fallback, so an impossible floor fails before a download.</summary>
+    private static string FormatSelector(DownloadQuality quality)
+        => quality.Format == AudioFormat.Opus && quality.MinKbps is { } floor
+            ? $"bestaudio[abr>={floor}]/best[abr>={floor}]"
+            : "bestaudio/best";
+
+    /// <summary>A cap wins; with no cap, an Opus floor is the encoder target because libopus has no VBR mapping.</summary>
+    private static string AudioQualityArg(DownloadQuality quality)
+        => quality.MaxKbps is > 0 ? $"{quality.MaxKbps}K"
+            : quality.Format == AudioFormat.Opus && quality.MinKbps is { } floor ? $"{floor}K"
+            : "0";
+
+    /// <summary>The floor reason for a format-selection failure, or null for another yt-dlp error.</summary>
+    internal static string? DescribeFloorFailure(DownloadQuality quality, string stderr)
+        => quality.Format == AudioFormat.Opus && quality.MinKbps is { } floor
+           && (stderr.Contains("Requested format is not available", StringComparison.Ordinal)
+               || stderr.Contains("No video formats found", StringComparison.Ordinal))
+            ? $"yt-dlp found no audio at or above the requested {floor} kbps minimum"
+            : null;
 
     /// <summary>yt-dlp's --audio-format name for the requested container.</summary>
     private static string AudioFormatArg(AudioFormat format) => format switch
