@@ -96,6 +96,65 @@ public class PlaylistDeleteUiTests
     }
 
     [Test]
+    public void DeleteDialog_ExposesDialogSemantics()
+    {
+        SeedWithFile();
+        var cut = RenderLoaded();
+        cut.Find("button.card-menu-trigger").Click();
+        cut.Find("button[title='Remove this playlist']").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            var dialog = cut.Find(".delete-modal");
+            Assert.Multiple(() =>
+            {
+                Assert.That(dialog.GetAttribute("role"), Is.EqualTo("dialog"));
+                Assert.That(dialog.GetAttribute("aria-modal"), Is.EqualTo("true"));
+                var headingId = dialog.GetAttribute("aria-labelledby");
+                Assert.That(headingId, Is.Not.Null.And.Not.Empty);
+                Assert.That(cut.Find($"#{headingId}").TextContent,
+                    Does.Contain("Doomed Mix"));
+            });
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void Confirm_PartialFailure_ShowsTheActualPaths()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Ignore("the directory permission trick needs a POSIX filesystem");
+        var file = SeedWithFile();
+        var folder = Path.GetDirectoryName(file)!;
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var cut = RenderLoaded();
+            cut.Find("button.card-menu-trigger").Click();
+            cut.Find("button[title='Remove this playlist']").Click();
+            cut.WaitForAssertion(() =>
+                Assert.That(cut.FindAll(".delete-choice input[type='checkbox']"), Has.Count.EqualTo(2)),
+                TimeSpan.FromSeconds(3));
+            cut.FindAll(".delete-choice input[type='checkbox']")[0].Change(true);
+            cut.FindAll("button").Single(b =>
+                b.TextContent.Trim() == "Delete playlist and 1 file").Click();
+
+            cut.WaitForAssertion(() =>
+            {
+                Assert.That(cut.Markup, Does.Contain(file),
+                    "the page names the file that stayed behind");
+                Assert.That(cut.Markup, Does.Contain("not be deleted"));
+                Assert.That(File.Exists(file), Is.True);
+            }, TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Test]
     public void Card_ShowsRemoveButton_OpensDialogWithFileChoice()
     {
         SeedWithFile();

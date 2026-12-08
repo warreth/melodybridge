@@ -355,7 +355,10 @@ public class PlaylistDeletionServiceTests
             Assert.That(File.Exists(copy), Is.True);
             Assert.That(keptCopy.Path, Is.EqualTo(copy));
             Assert.That(keptCopy.ProfileId, Is.EqualTo("profile-1"));
-            Assert.That(kept.DownloadStatus, Is.EqualTo("downloaded"));
+            Assert.That(kept.DownloadStatus, Is.EqualTo("pending"),
+                "an archive-only transfer never completes the dependent row");
+            Assert.That(kept.CurrentPath, Is.Null,
+                "the archive copy is not a usable primary file");
         });
     }
 
@@ -486,6 +489,229 @@ public class PlaylistDeletionServiceTests
         Assert.That(result.Removed, Is.False);
         using var check = _factory.CreateDbContext();
         Assert.That(check.Playlists.Count(), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task UnselectedArchive_DoesNotBlockTheSelectedPrimaryTransfer()
+    {
+        var primary = Write("music/Playlist A/song.mp3", "primary bytes");
+        var archive = Write("archive/profile/song.opus", "archive bytes");
+        SeedPlaylist("pl-a", "Playlist A", Path.Combine(_music, "Playlist A"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = primary,
+                DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", Path.Combine(_music, "Playlist B"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", DownloadStatus = "pending",
+            });
+        using (var db = _factory.CreateDbContext())
+        {
+            var trackA = db.Tracks.Single(track => track.PlaylistEntityId == "pl-a");
+            db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+            {
+                TrackId = trackA.Id, ProfileId = "profile-1", Path = archive,
+            });
+            db.SaveChanges();
+        }
+
+        var result = await _service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(true, false));
+
+        using var check = _factory.CreateDbContext();
+        var kept = check.Tracks.Single(track => track.PlaylistEntityId == "pl-b");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TransferredFiles, Is.EqualTo(1));
+            Assert.That(result.DeletedFiles, Is.Zero);
+            Assert.That(File.Exists(primary), Is.True);
+            Assert.That(kept.CurrentPath, Is.EqualTo(primary),
+                "the last primary moved before the unselected archive was skipped");
+            Assert.That(kept.DownloadStatus, Is.EqualTo("downloaded"));
+            Assert.That(File.Exists(archive), Is.True,
+                "the unselected archive copy stays on disk");
+            Assert.That(check.TrackArchiveCopies.Count(row => row.TrackId == kept.Id), Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task SelectedArchive_TransfersToTheDependentRow_WithoutCompletingIt()
+    {
+        var primary = Write("music/Playlist A/song.mp3", "primary bytes");
+        var archive = Write("archive/profile/song.opus", "archive bytes");
+        SeedPlaylist("pl-a", "Playlist A", Path.Combine(_music, "Playlist A"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = primary,
+                DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", Path.Combine(_music, "Playlist B"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", DownloadStatus = "pending",
+            });
+        using (var db = _factory.CreateDbContext())
+        {
+            var trackA = db.Tracks.Single(track => track.PlaylistEntityId == "pl-a");
+            db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+            {
+                TrackId = trackA.Id, ProfileId = "profile-1", Path = archive,
+            });
+            db.SaveChanges();
+        }
+
+        var result = await _service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(false, true));
+
+        using var check = _factory.CreateDbContext();
+        var kept = check.Tracks.Single(track => track.PlaylistEntityId == "pl-b");
+        var keptCopy = check.TrackArchiveCopies.Single(row => row.TrackId == kept.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TransferredFiles, Is.EqualTo(1));
+            Assert.That(File.Exists(primary), Is.True, "the unselected primary stays");
+            Assert.That(keptCopy.Path, Is.EqualTo(archive),
+                "the selected archive moved to the dependent row");
+            Assert.That(kept.DownloadStatus, Is.EqualTo("pending"),
+                "an archive copy alone does not complete the row");
+            Assert.That(kept.CurrentPath, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task PrimaryTransfer_QualityMismatch_KeepsTheFilePendingForTheTarget()
+    {
+        var primary = Write("music/Playlist A/song.mp3", "mp3 bytes");
+        SeedPlaylist("pl-a", "Playlist A", Path.Combine(_music, "Playlist A"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = primary,
+                DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", Path.Combine(_music, "Playlist B"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", DownloadStatus = "pending",
+            });
+        using (var db = _factory.CreateDbContext())
+        {
+            db.Playlists.Single(playlist => playlist.Id == "pl-b").PreferredFormat = "flac";
+            db.SaveChanges();
+        }
+
+        var result = await _service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(true, false));
+
+        using var check = _factory.CreateDbContext();
+        var kept = check.Tracks.Single(track => track.PlaylistEntityId == "pl-b");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TransferredFiles, Is.EqualTo(1));
+            Assert.That(File.Exists(primary), Is.True, "the incompatible file is kept");
+            Assert.That(kept.CurrentPath, Is.EqualTo(primary),
+                "the file stays owned by the dependent row");
+            Assert.That(kept.DownloadStatus, Is.EqualTo("pending"),
+                "an MP3 never satisfies a strict FLAC target");
+            Assert.That(kept.Warning, Does.Contain("stays pending"));
+            Assert.That(kept.Warning, Does.Contain("wants flac"));
+        });
+    }
+
+    [Test]
+    public async Task Transfer_RunsWhenBothDeleteChoicesAreOff()
+    {
+        var primary = Write("music/Playlist A/song.mp3", "only bytes");
+        SeedPlaylist("pl-a", "Playlist A", Path.Combine(_music, "Playlist A"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = primary,
+                DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", Path.Combine(_music, "Playlist B"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", DownloadStatus = "pending",
+            });
+
+        var result = await _service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(false, false));
+
+        using var check = _factory.CreateDbContext();
+        var kept = check.Tracks.Single(track => track.PlaylistEntityId == "pl-b");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TransferredFiles, Is.EqualTo(1));
+            Assert.That(File.Exists(primary), Is.True);
+            Assert.That(kept.CurrentPath, Is.EqualTo(primary),
+                "the promised last-copy move is not tied to a file delete choice");
+            Assert.That(kept.DownloadStatus, Is.EqualTo("downloaded"));
+        });
+    }
+
+    [Test]
+    public async Task ExistingTargetArchive_IsNeverReplaced()
+    {
+        var archive = Write("archive/Playlist A/song.mp3", "source archive");
+        var existing = Write("archive/Playlist B/song.mp3", "target archive");
+        SeedPlaylist("pl-a", "Playlist A", Path.Combine(_music, "Playlist A"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", ArchivePath = archive,
+                DownloadStatus = "downloaded",
+            });
+        SeedPlaylist("pl-b", "Playlist B", Path.Combine(_music, "Playlist B"),
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", ArchivePath = existing,
+                DownloadStatus = "pending",
+            });
+
+        var result = await _service.DeleteAsync(
+            "pl-a", new PlaylistDeleteOptions(false, true));
+
+        using var check = _factory.CreateDbContext();
+        var kept = check.Tracks.Single(track => track.PlaylistEntityId == "pl-b");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.DeletedFiles, Is.EqualTo(1));
+            Assert.That(File.Exists(archive), Is.False, "the selected source archive goes");
+            Assert.That(File.Exists(existing), Is.True);
+            Assert.That(kept.ArchivePath, Is.EqualTo(existing),
+                "the dependent row keeps its own tracked archive");
+            Assert.That(kept.DownloadStatus, Is.EqualTo("pending"));
+        });
+    }
+
+    [Test]
+    public async Task TrailingSeparatorScanLocation_IsStillProtectedFromPrune()
+    {
+        var folder = Path.Combine(_music, "A");
+        var primary = Write("music/A/Artist/song.mp3");
+        SeedPlaylist("pl-a", "Playlist A", folder,
+            new TrackEntity
+            {
+                MelodyId = "mb-1", Title = "Song", CurrentPath = primary,
+                DownloadStatus = "downloaded",
+            });
+        using (var db = _factory.CreateDbContext())
+        {
+            db.ScanLocations.Add(new ScanLocationEntity
+            {
+                Path = folder + Path.DirectorySeparatorChar,
+            });
+            db.SaveChanges();
+        }
+
+        await _service.DeleteAsync("pl-a", new PlaylistDeleteOptions(true, false));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Directory.Exists(Path.Combine(folder, "Artist")), Is.False);
+            Assert.That(Directory.Exists(folder), Is.True,
+                "a scan location saved with a trailing separator is the same folder");
+        });
     }
 
     [Test]
