@@ -757,6 +757,27 @@ call, not a new HTTP endpoint, so it adds no new network surface. Creation is
 limited to one valid child name under an existing parent. Path fields keep
 their typed input; the button is an addition, not a replacement.
 
+## Playlist storage and deletion
+
+A playlist's download folder is one stored value, `Playlists.TargetDirectory`. It may carry the token `{playlist}` (the older `{playlist name}` spelling is still accepted); `PlaylistRules.ResolvePlaylistFolder` expands either token with `FolderNameFor`, so a rename moves the folder rule without a second decision. A stored path without a token is used as it is. The music path itself is the historical "no choice" value and still gets the per-playlist folder. Removing the token at the music path stores a double trailing separator (`/music//`); that mark keeps the explicit path exact while old rows that stored `/music/` keep their folder. New playlists store the token explicitly, so their folder survives a rename.
+
+The playlist page, the add form and the import dialog use one storage editor with three modes: Music library, Archive folder and Custom folder. Typing edits only the root; only Remove token drops the token, and Use playlist folder restores it. A save validates the resolved path (absolute, writable, not a file) and never moves existing files. A normal library folder becomes a scan location on save. An archive root does not: it is storage, not a library.
+
+A download folder inside an archive root pauses archive copies. `TrackLinker` skips the default archive and `ArchiveCopyService` skips the named profiles, leaving the saved selection and the copy rows in place. Always-included managed profiles still run unless their target sits in the same tree, so the managed Jellyfin library keeps working. Nothing is transcoded to match an archive format; the UI warns when the download container and the archive format differ.
+
+New playlists and imports write `ArchiveProfileIds = "[]"` and `ArchiveEnabled = false`. The managed Jellyfin library is automatic and is not part of that selection. Storage choices from the add form or import dialog apply to new rows only; a refresh or re-import keeps the saved folder, archive selection and quality. A null `ArchiveProfileIds` is still a legacy row: it writes the old default archive plus every enabled profile until the user saves a selection, and the page says so instead of rewriting the row on load.
+
+Playlist deletion is planned and performed by `PlaylistDeletionService`. The plan names the existing primary files, the default archive and named copies, reads the real link count for each path, finds last copies that another playlist row still needs, and counts the sync jobs that point at the playlist. The dialog starts with both file choices off. The database rows, `TrackArchiveCopies` and `PlaylistTrackSources` claims are removed in one transaction; only then are the selected files deleted.
+
+Delete rules:
+
+- A path another track or copy row references is never deleted, even when the link count is one.
+- A link count above one removes only this playlist's name and frees no bytes.
+- A last link for another row with the same `MELODY_ID`, normalized ISRC or recording MBID transfers ownership instead of deleting. If the transfer cannot be written, the file stays and is reported.
+- An unreadable link count keeps the file and reports it.
+- Empty folders are pruned after successful deletes, starting at the file's folder and stopping before a configured root. Roots, scan locations, other playlist targets and shared folders are never removed.
+- The Jellyfin playlist, its cover, existing M3U files and sync jobs are never deleted. The dialog names the jobs that will fail until they are repointed.
+
 ## Archive profiles and formats
 
 `ArchiveProfileStore` owns the named extra destinations. `ArchiveCopyService`
