@@ -106,16 +106,18 @@ public class PlaylistDeleteUiTests
         Assert.That(remove.Count, Is.EqualTo(1), "each playlist card offers removal");
         remove[0].Click();
 
-        Assert.That(cut.Markup, Does.Contain("Remove 'Doomed Mix'?"),
-            "the dialog names the playlist");
-        Assert.That(cut.Markup, Does.Contain("Delete the downloaded music files too"),
-            "the file choice is explicit, not a surprise");
-        Assert.That(cut.Markup, Does.Contain("1 file"),
-            "the dialog counts the files it would delete");
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Delete 'Doomed Mix'?"),
+                "the dialog names the playlist");
+            Assert.That(cut.Markup, Does.Contain("Delete downloaded music files"),
+                "the file choice is explicit, not a surprise");
+            Assert.That(cut.Markup, Does.Contain("Files selected"));
+        }, TimeSpan.FromSeconds(3));
     }
 
     [Test]
-    public void Card_DeleteDialog_CountsArchiveCopies()
+    public void Card_DeleteDialog_CountsArchiveCopies_AndStartsBothOff()
     {
         SeedWithFile();
         var archive = Path.Combine(_musicDir, "track.flac");
@@ -131,12 +133,74 @@ public class PlaylistDeleteUiTests
         cut.Find("button.card-menu-trigger").Click();
         cut.Find("button[title='Remove this playlist']").Click();
 
-        Assert.That(cut.Markup, Does.Contain("Delete the downloaded music files too"),
-            "the choice keeps its lead wording");
-        Assert.That(cut.Markup, Does.Contain("archive copies included"),
-            "the label says what else goes");
-        Assert.That(cut.Markup, Does.Contain("2 files"),
-            "the primary and its archive copy both count");
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Delete archive copies"),
+                "archive copies have their own toggle");
+            Assert.That(cut.Markup, Does.Contain("Remove playlist only"),
+                "both file choices start off");
+            var toggles = cut.FindAll(".delete-choice input[type='checkbox']");
+            Assert.That(toggles, Has.Count.EqualTo(2));
+            Assert.That(toggles.All(toggle => !toggle.HasAttribute("checked")), Is.True);
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public void DeleteDialog_ConfirmLabel_ChangesWithTheToggles()
+    {
+        SeedWithFile();
+        using (var db = new TestSqliteFactory(_dbPath).CreateDbContext())
+        {
+            db.Tracks.Single().ArchivePath = Path.Combine(_musicDir, "track.flac");
+            File.WriteAllText(Path.Combine(_musicDir, "track.flac"), "archive");
+            db.SaveChanges();
+        }
+        var cut = RenderLoaded();
+        cut.Find("button.card-menu-trigger").Click();
+        cut.Find("button[title='Remove this playlist']").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Remove playlist only")), TimeSpan.FromSeconds(3));
+
+        var toggles = cut.FindAll(".delete-choice input[type='checkbox']");
+        toggles[0].Change(true);
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Delete playlist and 1 file")));
+        toggles[0].Change(false);
+        toggles[1].Change(true);
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Delete playlist and 1 archive file")));
+        toggles[0].Change(true);
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Delete playlist and 2 files")));
+    }
+
+    [Test]
+    public void DeleteDialog_Copy_NamesWhatStays()
+    {
+        SeedWithFile();
+        using (var db = new TestSqliteFactory(_dbPath).CreateDbContext())
+        {
+            db.SyncJobs.Add(new SyncJobEntity
+            {
+                Id = "job-1", Name = "Living room", SourceId = "pl-del",
+                OutputTarget = "M3uFile",
+            });
+            db.SaveChanges();
+        }
+        var cut = RenderLoaded();
+        cut.Find("button.card-menu-trigger").Click();
+        cut.Find("button[title='Remove this playlist']").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("What leaves MelodyBridge"));
+            Assert.That(cut.Markup, Does.Contain("What is kept"));
+            Assert.That(cut.Markup, Does.Contain("The shared archive folder stays."));
+            Assert.That(cut.Markup, Does.Contain("Files you leave behind are not deleted."));
+            Assert.That(cut.Markup, Does.Contain("The Jellyfin playlist is not deleted"));
+            Assert.That(cut.Markup, Does.Contain("One sync job points at this playlist"));
+            Assert.That(cut.Markup, Does.Contain("Open sync jobs"));
+        }, TimeSpan.FromSeconds(3));
     }
 
     [Test]
@@ -165,7 +229,9 @@ public class PlaylistDeleteUiTests
 
         cut.Find("button.card-menu-trigger").Click();
         cut.Find("button[title='Remove this playlist']").Click();
-        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove playlist").Click();
+        cut.WaitForAssertion(() =>
+            cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove playlist only").Click(),
+            TimeSpan.FromSeconds(3));
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("The music files stay on disk")),
@@ -184,9 +250,11 @@ public class PlaylistDeleteUiTests
 
         cut.Find("button.card-menu-trigger").Click();
         cut.Find("button[title='Remove this playlist']").Click();
-        // Tick the "delete the files too" switch, then confirm.
-        cut.Find(".confirm-modal input[type='checkbox']").Change(true);
-        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove playlist").Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.FindAll(".delete-choice input[type='checkbox']"), Has.Count.EqualTo(2)),
+            TimeSpan.FromSeconds(3));
+        cut.FindAll(".delete-choice input[type='checkbox']")[0].Change(true);
+        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Delete playlist and 1 file").Click();
 
         cut.WaitForAssertion(() =>
         {
@@ -346,13 +414,13 @@ public class PlaylistDeleteUiTests
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("The end")), TimeSpan.FromSeconds(3));
 
-        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove playlist"
-            && b.ClassList.Contains("ghost")).Click();
-        Assert.That(cut.Markup, Does.Contain("Remove 'Doomed Mix'?"),
-            "the details page uses the same dialog");
+        cut.FindAll(".playlist-danger-zone button")
+            .Single(b => b.TextContent.Contains("Remove playlist")).Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Delete 'Doomed Mix'?")),
+            TimeSpan.FromSeconds(3));
 
-        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove playlist"
-            && b.ClassList.Contains("danger")).Click();
+        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Remove playlist only").Click();
 
         cut.WaitForAssertion(() =>
         {

@@ -1,0 +1,307 @@
+@namespace MelodyBridge.Server.Components.Shared
+
+@* One storage editor for the playlist page, the add form and the import
+   dialog. The stored value keeps the playlist token; the field shows the
+   root only, so typing can never drop the folder by accident. *@
+
+<div class="storage-editor">
+    <div class="storage-head">
+        <span class="eyebrow">Storage</span>
+        <h3>Where downloads go</h3>
+        <p>Choose how this playlist names its folder. The token stays part of the path, so a rename keeps the folder readable.</p>
+    </div>
+
+    <div class="storage-modes" role="radiogroup" aria-label="Folder mode">
+        <label class="storage-mode @(_mode == "library" ? "is-on" : null)">
+            <input type="radio" name="@RadioName" value="library"
+                   checked="@(_mode == "library")" disabled="@Disabled"
+                   @onchange="SelectLibraryMode" />
+            <span class="storage-mode-mark" aria-hidden="true"></span>
+            <span class="storage-mode-copy">
+                <strong>Music library</strong>
+                <small>Playlist folder under @MusicPath.</small>
+            </span>
+        </label>
+        <label class="storage-mode @(_mode == "archive" ? "is-on" : null) @(string.IsNullOrWhiteSpace(ArchiveRoot) ? "is-disabled" : null)">
+            <input type="radio" name="@RadioName" value="archive"
+                   checked="@(_mode == "archive")" disabled="@(Disabled || string.IsNullOrWhiteSpace(ArchiveRoot))"
+                   @onchange="SelectArchiveMode" />
+            <span class="storage-mode-mark" aria-hidden="true"></span>
+            <span class="storage-mode-copy">
+                <strong>Archive folder</strong>
+                <small>Use the archive root. No second copy.</small>
+            </span>
+        </label>
+        <label class="storage-mode @(_mode == "custom" ? "is-on" : null)">
+            <input type="radio" name="@RadioName" value="custom"
+                   checked="@(_mode == "custom")" disabled="@Disabled"
+                   @onchange="SelectCustomMode" />
+            <span class="storage-mode-mark" aria-hidden="true"></span>
+            <span class="storage-mode-copy">
+                <strong>Custom folder</strong>
+                <small>Choose a path. The token is optional.</small>
+            </span>
+        </label>
+    </div>
+
+    <div class="storage-folder">
+        <span class="field-label">Folder</span>
+        <span class="path-field storage-path">
+            <input value="@_root" @oninput="OnRootInput" readonly="@Disabled"
+                   placeholder="@MusicPath" aria-label="Folder" />
+            @if (_token)
+            {
+                <span class="path-suffix storage-token" title="Added to the folder path">{playlist}</span>
+                <button type="button" class="storage-token-remove" disabled="@Disabled"
+                        @onclick="RemoveToken">Remove token</button>
+            }
+            <FolderBrowseButton Value="@_root" ValueChanged="@OnBrowse" Label="the playlist download folder" />
+        </span>
+        @if (!_token)
+        {
+            <button type="button" class="storage-token-restore" disabled="@Disabled"
+                    @onclick="UseToken">Use playlist folder</button>
+        }
+    </div>
+
+    <div class="storage-preview" aria-live="polite">
+        @if (InArchiveRoot)
+        {
+            <span>Archive file location: <strong>@Resolved</strong></span>
+        }
+        else if (_token)
+        {
+            <span>Resolves to <strong>@Resolved</strong></span>
+        }
+        else
+        {
+            <span>Uses this path exactly: <strong>@Resolved</strong></span>
+        }
+    </div>
+
+    <p class="field-hint">@Hint</p>
+
+    @if (ArchiveMissing)
+    {
+        <div class="hint-box" role="status">
+            The archive folder is not available. No archive copies are written until it returns.
+        </div>
+    }
+    @if (QualityWarning is { Length: > 0 })
+    {
+        <div class="hint-box" role="status">@QualityWarning</div>
+    }
+    @if (!string.IsNullOrWhiteSpace(Error))
+    {
+        <div class="hint-box danger" role="alert">@Error</div>
+    }
+
+    @if (ExistingFileCount > 0)
+    {
+        <div class="storage-existing">
+            <strong><Icon Name="alert" Size="14" Class="inline-icon" /> Existing files are not moved</strong>
+            <p>@ExistingFileCount @(ExistingFileCount == 1 ? "file is" : "files are") in @Resolved. Saving a new folder applies to new downloads. Existing files stay where they are.</p>
+        </div>
+    }
+</div>
+
+@code {
+    private readonly string _radioName = $"storage-mode-{Guid.NewGuid():N}";
+    private string _root = string.Empty;
+    private bool _token = true;
+    private string _mode = "library";
+    private string? _lastValue;
+    private string? _emittedValue;
+    private int _existingFiles;
+
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+    [Parameter] public string PlaylistName { get; set; } = "playlist";
+    [Parameter] public string MusicPath { get; set; } = "/music";
+    [Parameter] public string ArchiveRoot { get; set; } = string.Empty;
+    [Parameter] public bool PlaylistFolders { get; set; } = true;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool AllowToken { get; set; } = true;
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public string? QualityWarning { get; set; }
+    [Parameter] public IReadOnlyList<PlaylistArchiveRoot> ArchiveRoots { get; set; } = Array.Empty<PlaylistArchiveRoot>();
+
+    private string RadioName => _radioName;
+    private string playlist => "{playlist}";
+
+    /// <summary>The path the playlist actually lands in after token expansion.</summary>
+    private string Resolved => PlaylistStore.EffectivePlaylistFolder(
+        _emittedValue ?? Value, MusicPath, PlaylistName, PlaylistFolders);
+
+    private bool InArchiveRoot => ArchiveRoots.Any(root =>
+        !string.IsNullOrWhiteSpace(root.Root)
+        && PlaylistStore.PathIsUnder(Resolved, new[] { root.Root }));
+
+    private bool ArchiveMissing => _mode == "archive"
+        && !string.IsNullOrWhiteSpace(ArchiveRoot)
+        && !Directory.Exists(ArchiveRoot);
+
+    private string Hint => _mode switch
+    {
+        "archive" => "Downloads land directly in the archive folder. No second copy is written. Archive roots are not scanned as library files; add this folder as a Jellyfin music library if the playlists should resolve there.",
+        "custom" => "A folder typed here is used as it is. The token is optional.",
+        _ => "Leave the token to keep one folder per playlist. Remove token to use the path exactly as typed.",
+    };
+
+    private int ExistingFileCount => _existingFiles;
+
+    protected override void OnParametersSet()
+    {
+        if (Value == _lastValue) return;
+        _lastValue = Value;
+        Parse(Value);
+    }
+
+    private void Parse(string? value)
+    {
+        _emittedValue = null;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            _root = MusicPath;
+            _token = AllowToken && PlaylistFolders;
+        }
+        else if (AllowToken && PlaylistStore.HasPlaylistToken(value))
+        {
+            _token = true;
+            _root = PlaylistStore.StripPlaylistToken(value).TrimEnd('/', '\\');
+        }
+        else
+        {
+            _token = false;
+            _root = value.Trim().TrimEnd('/', '\\');
+        }
+        _mode = DetectMode(value);
+        _existingFiles = CountExistingFiles();
+    }
+
+    private string DetectMode(string? value)
+    {
+        var resolved = PlaylistStore.EffectivePlaylistFolder(
+            value, MusicPath, PlaylistName, PlaylistFolders);
+        if (ArchiveRoots.Any(root => !string.IsNullOrWhiteSpace(root.Root)
+                && PlaylistStore.PathIsUnder(resolved, new[] { root.Root })))
+            return "archive";
+        if (!string.IsNullOrWhiteSpace(value) && PlaylistStore.HasPlaylistToken(value))
+            return "library";
+        if (!string.IsNullOrWhiteSpace(resolved)
+            && PlaylistStore.PathIsUnder(resolved, new[] { MusicPath }))
+            return "library";
+        return "custom";
+    }
+
+    private int CountExistingFiles()
+    {
+        try
+        {
+            var resolved = PlaylistStore.EffectivePlaylistFolder(
+                Value, MusicPath, PlaylistName, PlaylistFolders);
+            return Directory.Exists(resolved)
+                ? Directory.EnumerateFiles(resolved).Take(10_000).Count()
+                : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    private int CountExistingFiles(string resolved)
+    {
+        try
+        {
+            return Directory.Exists(resolved)
+                ? Directory.EnumerateFiles(resolved).Take(10_000).Count()
+                : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    private string ResolveFolder(string value)
+        => PlaylistStore.EffectivePlaylistFolder(
+            value, MusicPath, PlaylistName, PlaylistFolders);
+
+    private async Task SelectMode(string mode)
+    {
+        if (Disabled) return;
+        _mode = mode;
+        if (mode == "library")
+        {
+            _root = MusicPath;
+            _token = AllowToken;
+        }
+        else if (mode == "archive")
+        {
+            if (string.IsNullOrWhiteSpace(ArchiveRoot)) return;
+            _root = ArchiveRoot;
+            _token = false;
+        }
+        await Emit();
+    }
+
+    private Task SelectLibraryMode() => SelectMode("library");
+    private Task SelectArchiveMode() => SelectMode("archive");
+    private Task SelectCustomMode() => SelectMode("custom");
+
+    private Task OnRootInput(ChangeEventArgs args)
+    {
+        _root = args.Value?.ToString() ?? string.Empty;
+        return Emit(parse: false);
+    }
+
+    private Task OnBrowse(string path)
+    {
+        _root = path;
+        return Emit(parse: false);
+    }
+
+    private Task RemoveToken()
+    {
+        if (!_token || !AllowToken) return Task.CompletedTask;
+        _token = false;
+        _mode = DetectMode(Compose());
+        return Emit();
+    }
+
+    private Task UseToken()
+    {
+        if (_token || !AllowToken) return Task.CompletedTask;
+        _token = true;
+        _mode = "library";
+        return Emit();
+    }
+
+    private async Task Emit(bool parse = false)
+    {
+        var value = Compose();
+        _emittedValue = value;
+        _lastValue = value;
+        _existingFiles = CountExistingFiles(ResolveFolder(value));
+        if (parse) Parse(value);
+        await ValueChanged.InvokeAsync(value);
+    }
+
+    private string Compose()
+    {
+        var root = _root.Trim().TrimEnd('/', '\\');
+        if (!AllowToken) return root;
+        if (_token)
+        {
+            if (root.Length == 0) return "{playlist}";
+            return root + "/{playlist}";
+        }
+        // The double separator marks an explicit path that equals the music
+        // root. Without it the historical "equal to music_path" rule would
+        // append the playlist folder again after the user removed the token.
+        if (root.Length > 0 && PlaylistStore.PathsEqual(root, MusicPath))
+            return root + "//";
+        return root;
+    }
+}

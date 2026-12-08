@@ -1,3 +1,82 @@
+/* Import storage: the archive destinations use the same quiet checklist
+   as the playlist page. Only named profiles appear; the managed Jellyfin
+   library is automatic and stays out of the choice. */
+.import-archive {
+    display: grid;
+    gap: .55rem;
+    margin-top: .85rem;
+    padding-top: .85rem;
+    border-top: 1px solid var(--border);
+}
+.import-archive-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+}
+.import-archive-head .eyebrow { margin: 0; }
+.import-archive-head a {
+    color: var(--accent-text);
+    font-size: .78rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+}
+.import-archive-head a:hover { text-decoration: underline; }
+.settings-hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: .82rem;
+    line-height: 1.45;
+}
+.archive-choice-list { display: grid; gap: 0; border-top: 1px solid var(--border); }
+.archive-choice {
+    display: flex;
+    align-items: center;
+    gap: .7rem;
+    padding: .65rem .2rem;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+    transition: background-color .15s ease;
+}
+.archive-choice:hover { background: var(--surface-2); }
+.archive-choice:has(input:checked) { background: var(--accent-soft); }
+.archive-choice input {
+    width: 16px;
+    height: 16px;
+    min-height: 0;
+    flex: 0 0 auto;
+    accent-color: var(--accent-strong);
+}
+.archive-choice-copy { display: grid; gap: .1rem; min-width: 0; }
+.archive-choice-copy strong { font-size: .86rem; }
+.archive-choice-copy small {
+    color: var(--muted);
+    font-size: .76rem;
+    overflow-wrap: anywhere;
+}
+.archive-choice-format {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: .72rem;
+    white-space: nowrap;
+}
+.archive-badge {
+    flex: 0 0 auto;
+    padding: .1rem .35rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: .68rem;
+}
+.archive-empty { color: var(--muted); font-size: .82rem; line-height: 1.45; }
+.archive-empty a { color: var(--accent-text); font-weight: 600; text-decoration: none; }
+.archive-empty a:hover { text-decoration: underline; }
+.import-storage-notice { margin-top: .35rem; }
+
 /* Playlists page scoped styles: the card tag row under each title
    (owner, format, size as small muted badges). The view switch and the
    compact rows come from the shared app.css (used by Sync jobs too). */
