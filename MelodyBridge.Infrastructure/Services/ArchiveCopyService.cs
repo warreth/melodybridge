@@ -270,6 +270,15 @@ public sealed class ArchiveCopyService
             }
 
             var sourcePath = ResolveSourcePath(track, profile, sourcePaths);
+            if (archivePaused && profile.AlwaysInclude && profile.ManagedBy is not null
+                && (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath)))
+            {
+                // The regular profile that would have fed this managed link
+                // is paused because the primary already sits in an archive
+                // root. Use those archive bytes as the source instead of
+                // writing the duplicate copy the pause policy forbids.
+                sourcePath = track.CurrentPath;
+            }
             if (string.IsNullOrWhiteSpace(sourcePath)
                 && !string.IsNullOrWhiteSpace(profile.SourceProfileId)
                 && !string.Equals(profile.SourceProfileId, SyncSourceVariants.DefaultArchive,
