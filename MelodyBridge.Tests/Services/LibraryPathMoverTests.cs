@@ -465,4 +465,45 @@ public class LibraryPathMoverTests
         Assert.That(result.Files, Is.EqualTo(0));
         Assert.That(File.Exists(outside), Is.True);
     }
+
+    [Test]
+    public async Task MoveAsync_ArchivePath_UpdatesTrackArchiveCopiesAndProfiles()
+    {
+        var oldArchive = Path.Combine(_root, "archive-old");
+        var newArchive = Path.Combine(_root, "archive-new");
+        var archiveFile = WriteFile("archive-old/My Mix/song.opus", "opus-bytes");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.ArchiveProfiles.Add(new ArchiveProfileEntity
+            {
+                Id = "prof-a", Name = "Archive A", RootPath = oldArchive,
+                Format = "opus:128", Layout = ArchiveProfileLayouts.Playlist, Enabled = true,
+            });
+            db.Tracks.Add(new TrackEntity
+            {
+                Id = 1, MelodyId = "m1", Title = "Song", Artist = "A",
+                DownloadStatus = "downloaded", ArchivePath = archiveFile,
+            });
+            db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+            {
+                TrackId = 1, ProfileId = "prof-a", Path = archiveFile, SizeBytes = 10,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await NewMover().MoveAsync(null, null, oldArchive, newArchive);
+
+        var expected = Path.Combine(newArchive, "My Mix", "song.opus");
+        await using var check = await _factory.CreateDbContextAsync();
+        var copy = await check.TrackArchiveCopies.AsNoTracking().SingleAsync();
+        var profile = await check.ArchiveProfiles.AsNoTracking().SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Files, Is.EqualTo(1));
+            Assert.That(File.Exists(expected), Is.True);
+            Assert.That(copy.Path, Is.EqualTo(expected));
+            Assert.That(profile.RootPath, Is.EqualTo(newArchive));
+        });
+    }
 }

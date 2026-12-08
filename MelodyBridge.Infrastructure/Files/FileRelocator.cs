@@ -25,7 +25,7 @@ internal static class FileRelocator
             }
             var folder = Path.GetDirectoryName(destination);
             if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
-            File.Move(source, destination);
+            FileMove.MoveVerifiedAcrossDevices(source, destination);
             logger.LogInformation("Library move: moved {Source} to {Destination}", source, destination);
             return true;
         }

@@ -36,4 +36,49 @@ public static class FileMove
             File.Delete(source);
         }
     }
+
+    /// <summary>
+    /// Moves a file safely without overwriting an existing destination.
+    /// When source and destination live on different filesystems, copies to a
+    /// sibling temp file, verifies byte length and SHA-256 checksum match,
+    /// atomically moves into place, and deletes the source only after verify.
+    /// </summary>
+    public static void MoveVerifiedAcrossDevices(string source, string target)
+    {
+        var dir = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+        try
+        {
+            File.Move(source, target);
+        }
+        catch (IOException) when (File.Exists(source) && !File.Exists(target))
+        {
+            var temp = target + $".mb-move-{Guid.NewGuid():N}";
+            try
+            {
+                File.Copy(source, temp, overwrite: false);
+                var srcInfo = new FileInfo(source);
+                var tmpInfo = new FileInfo(temp);
+                if (srcInfo.Length != tmpInfo.Length
+                    || !ComputeSha256(source).AsSpan().SequenceEqual(ComputeSha256(temp)))
+                {
+                    throw new IOException($"Verified copy mismatch moving '{source}' to '{target}'.");
+                }
+                File.Move(temp, target);
+                File.Delete(source);
+            }
+            catch
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { /* best effort */ }
+                throw;
+            }
+        }
+    }
+
+    private static byte[] ComputeSha256(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return System.Security.Cryptography.SHA256.HashData(stream);
+    }
 }

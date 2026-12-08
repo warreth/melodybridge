@@ -94,6 +94,31 @@ public sealed class LibraryPathMover
                     pendingMoves = 0;
                 }
             }
+
+            if (moveArchive)
+            {
+                var copies = await db.TrackArchiveCopies
+                    .Where(c => c.Path != null)
+                    .ToListAsync(ct);
+                foreach (var copy in copies)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (copy.Path is { Length: > 0 } copyPath
+                        && Relocate(copyPath, oldArchivePath!, newArchivePath!, moved, ref files, ref failed) is { } newCopyPath)
+                    {
+                        copy.Path = newCopyPath;
+                        copy.UpdatedAt = DateTime.UtcNow;
+                    }
+                }
+                foreach (var profile in await db.ArchiveProfiles.ToListAsync(ct))
+                {
+                    if (FileRelocator.PathsEqual(profile.RootPath, oldArchivePath!)
+                        && !string.IsNullOrWhiteSpace(newArchivePath))
+                    {
+                        profile.RootPath = newArchivePath;
+                    }
+                }
+            }
         }
 
         // Rows follow only when the files actually move: a refused root
