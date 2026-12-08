@@ -143,25 +143,38 @@ public sealed class PlaylistDeletionService
         foreach (var file in plan.Files)
         {
             if (file.ExactShared || file.Unreadable) continue;
+            var selected = file.IsArchive
+                ? options.DeleteArchiveFiles
+                : options.DeletePrimaryFiles;
             // A planned last-copy transfer runs whatever the file choices
             // say: the dialog promises the dependent playlist keeps the
             // bytes, and removing the row otherwise leaves them unowned.
             if (file.Transfer && file.TransferTrackId is { } targetId)
             {
-                if (await TransferAsync(db, file, targetId, ct)) transferred++;
-                else failed.Add(file.Path);
+                var outcome = await TransferAsync(db, file, targetId, ct);
+                if (outcome == TransferOutcome.Transferred)
+                {
+                    transferred++;
+                    continue;
+                }
+                // The dependent row already owns a usable copy, so this
+                // file is redundant. The choice for its role decides, and
+                // nothing failed.
+                if (outcome == TransferOutcome.AlreadyOwned)
+                {
+                    if (selected) deleting.Add(file);
+                    continue;
+                }
+                failed.Add(file.Path);
                 continue;
             }
-            var selected = file.IsArchive
-                ? options.DeleteArchiveFiles
-                : options.DeletePrimaryFiles;
             if (!selected) continue;
             deleting.Add(file);
         }
 
-        // A file that changes state between the plan and this write is kept,
-        // never deleted on a stale decision. The transfer helper re-reads
-        // its target row inside the transaction for the same reason.
+        // The transfer helper re-reads its target row inside the transaction,
+        // so a copy that arrives after the plan becomes a redundant file
+        // instead of a failed transfer.
         var ownTrackIds = entity.Tracks.Select(track => track.Id).ToList();
         var copies = await db.TrackArchiveCopies
             .Where(copy => ownTrackIds.Contains(copy.TrackId))
@@ -237,23 +250,47 @@ public sealed class PlaylistDeletionService
         };
     }
 
-    private async Task<bool> TransferAsync(
+    /// <summary>
+    /// Moves one last-copy file to the dependent row. AlreadyOwned means the
+    /// row got a usable copy first, so the file is redundant rather than
+    /// failed. Failed means no usable copy was moved: the source is missing,
+    /// the target row is gone, or the write fails.
+    /// </summary>
+    private async Task<TransferOutcome> TransferAsync(
+        MelodyBridgeDbContext db, PlaylistDeleteFile file, int targetTrackId, CancellationToken ct)
+    {
+        try
+        {
+            return await TransferCoreAsync(db, file, targetTrackId, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not transfer playlist file {Path}", file.Path);
+            return TransferOutcome.Failed;
+        }
+    }
+
+    private async Task<TransferOutcome> TransferCoreAsync(
         MelodyBridgeDbContext db, PlaylistDeleteFile file, int targetTrackId, CancellationToken ct)
     {
         var target = await db.Tracks.FirstOrDefaultAsync(track => track.Id == targetTrackId, ct);
-        if (target is null) return false;
-        if (!File.Exists(file.Path)) return false;
+        if (target is null) return TransferOutcome.Failed;
+        if (!File.Exists(file.Path)) return TransferOutcome.Failed;
         // Another pass may have filled the row in the meantime. The kept file
         // then has an owner already, so this one is not the last copy.
         if (!string.IsNullOrWhiteSpace(target.CurrentPath) && File.Exists(target.CurrentPath))
-            return false;
+            return TransferOutcome.AlreadyOwned;
 
         if (file.IsArchive && !string.IsNullOrWhiteSpace(file.CopyProfileId))
         {
             var copy = await db.TrackArchiveCopies.FirstOrDefaultAsync(row =>
                 row.TrackId == target.Id && row.ProfileId == file.CopyProfileId, ct);
             if (copy is not null && !string.IsNullOrWhiteSpace(copy.Path) && File.Exists(copy.Path))
-                return false;
+                return TransferOutcome.AlreadyOwned;
             if (copy is null)
             {
                 copy = new TrackArchiveCopyEntity
@@ -277,7 +314,7 @@ public sealed class PlaylistDeletionService
                 && !PlaylistRules.PathEquals(target.ArchivePath, file.Path)
                 && File.Exists(target.ArchivePath))
             {
-                return false;
+                return TransferOutcome.AlreadyOwned;
             }
             target.ArchivePath = file.Path;
             target.ArchiveSizeBytes = file.SizeBytes;
@@ -303,7 +340,7 @@ public sealed class PlaylistDeletionService
                     : existingFormat.ToUpperInvariant();
                 target.Warning = $"the kept file is {kept} but this playlist wants " +
                     $"{PlaylistRules.DescribeQuality(quality)}; it stays pending for a fresh download";
-                return true;
+                return TransferOutcome.Transferred;
             }
         }
 
@@ -315,7 +352,7 @@ public sealed class PlaylistDeletionService
             target.DownloadError = null;
             target.Warning = null;
         }
-        return true;
+        return TransferOutcome.Transferred;
     }
 
     private async Task<DownloadQuality> RequestedQualityAsync(
@@ -593,6 +630,13 @@ public sealed class PlaylistDeletionService
             }
         }
         return pruned;
+    }
+
+    private enum TransferOutcome
+    {
+        Transferred,
+        AlreadyOwned,
+        Failed,
     }
 
     private sealed record OtherTrack(
