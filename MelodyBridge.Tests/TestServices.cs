@@ -25,9 +25,19 @@ public static class TestServices
         var manager = new DownloadManager(registry,
             NullLogger<DownloadManager>.Instance);
         var changes = new DataChangeTracker();
+        var settingsStore = new SettingsStore(dbFactory);
+        var profiles = new MediaServerProfileStore(settingsStore);
+        var coverOptions = new MelodyBridge.Infrastructure.Services.PlaylistCoverStoreOptions(
+            Path.Combine(Path.GetTempPath(), $"mb-test-covers-{Guid.NewGuid():N}"));
+        var coverStatus = new MelodyBridge.Infrastructure.Services.PlaylistCoverStatusStore(
+            dbFactory, profiles);
+        var coverStore = new MelodyBridge.Infrastructure.Services.PlaylistCoverStore(
+            dbFactory, new HttpClient(), coverOptions, coverStatus, changes,
+            NullLogger<MelodyBridge.Infrastructure.Services.PlaylistCoverStore>.Instance);
         var store = new PlaylistStore(dbFactory,
             Array.Empty<ISourceProvider>(), manager,
-            NullLogger<PlaylistStore>.Instance, changes: changes);
+            NullLogger<PlaylistStore>.Instance, changes: changes,
+            covers: coverStore, coverStatus: coverStatus);
         services.AddSingleton<IDownloadManager>(manager);
         services.AddSingleton(registry);
         services.AddSingleton(changes);
@@ -38,11 +48,13 @@ public static class TestServices
         // provider the TestContext builds, like the real app does.
         services.AddSingleton<DownloadCoordinator>();
         services.AddSingleton<IDownloadCoordinator>(sp => sp.GetRequiredService<DownloadCoordinator>());
-        var settingsStore = new SettingsStore(dbFactory);
         services.AddSingleton(settingsStore);
         services.AddSingleton(new MelodyBridge.Server.Services.InstallState(DatabaseExistedAtStartup: true));
         services.AddSingleton<MelodyBridge.Server.Services.UiModeService>();
-        services.AddSingleton(new MediaServerProfileStore(settingsStore));
+        services.AddSingleton(profiles);
+        services.AddSingleton(coverOptions);
+        services.AddSingleton(coverStatus);
+        services.AddSingleton(coverStore);
         services.AddSingleton(sp => new DownloadsPlaylistService(
             dbFactory, sp.GetRequiredService<MediaServerProfileStore>(), settingsStore,
             NullLogger<DownloadsPlaylistService>.Instance, changes));

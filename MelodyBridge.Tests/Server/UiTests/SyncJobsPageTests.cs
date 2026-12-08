@@ -40,6 +40,8 @@ public class SyncJobsPageTests
                 Name = "Weekly Source",
                 SourceUrl = "stub:src-1",
                 CoverImageUrl = "https://images.example/weekly.jpg",
+                CoverImagePath = "/tmp/weekly-cover.jpg",
+                CoverUpdatedAt = DateTime.UtcNow,
             });
             db.SyncJobs.Add(new SyncJobEntity
             {
@@ -188,7 +190,8 @@ public class SyncJobsPageTests
         Assert.That(cover!.GetAttribute("href"), Is.EqualTo("/playlists/src-1"),
             "the cover is a shortcut to the source playlist");
         Assert.That(cover.QuerySelector("img")?.GetAttribute("src"),
-            Is.EqualTo("https://images.example/weekly.jpg"));
+            Does.StartWith("/api/playlists/src-1/cover"),
+            "the app cache endpoint replaces the source URL");
         Assert.That(folderJob.QuerySelector(".sync-job-cover"), Is.Null,
             "a folder job has no playlist cover");
     }
@@ -208,7 +211,7 @@ public class SyncJobsPageTests
             var cover = row.QuerySelector(".sync-job-row-cover");
             Assert.That(cover, Is.Not.Null, "the compact row keeps the source cover");
             Assert.That(cover!.QuerySelector("img")?.GetAttribute("src"),
-                Is.EqualTo("https://images.example/weekly.jpg"));
+                Does.StartWith("/api/playlists/src-1/cover"));
         }, TimeSpan.FromSeconds(3));
     }
 
