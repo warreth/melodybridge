@@ -1,4 +1,5 @@
 using MelodyBridge.Core;
+using MelodyBridge.Infrastructure.Audio;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Files;
 using Microsoft.EntityFrameworkCore;
@@ -131,21 +132,26 @@ public sealed class PlaylistDeletionService
             };
         }
 
-        var plan = await BuildPlanAsync(db, entity, ct);
+        var plan = await BuildPlanAsync(db, entity, ct, options);
         var failed = new List<string>();
         var transferred = 0;
         var deleting = new List<PlaylistDeleteFile>();
         foreach (var file in plan.Files)
         {
-            if (file.IsArchive ? !options.DeleteArchiveFiles : !options.DeletePrimaryFiles)
-                continue;
             if (file.ExactShared || file.Unreadable) continue;
+            // A planned last-copy transfer runs whatever the file choices
+            // say: the dialog promises the dependent playlist keeps the
+            // bytes, and removing the row otherwise leaves them unowned.
             if (file.Transfer && file.TransferTrackId is { } targetId)
             {
                 if (await TransferAsync(db, file, targetId, ct)) transferred++;
                 else failed.Add(file.Path);
                 continue;
             }
+            var selected = file.IsArchive
+                ? options.DeleteArchiveFiles
+                : options.DeletePrimaryFiles;
+            if (!selected) continue;
             deleting.Add(file);
         }
 
@@ -238,23 +244,68 @@ public sealed class PlaylistDeletionService
         }
         else if (file.IsArchive)
         {
+            // An existing archive is that row's own copy; replacing the
+            // path would leave the file on disk untracked.
+            if (!string.IsNullOrWhiteSpace(target.ArchivePath)
+                && !PlaylistRules.PathEquals(target.ArchivePath, file.Path)
+                && File.Exists(target.ArchivePath))
+            {
+                return false;
+            }
             target.ArchivePath = file.Path;
             target.ArchiveSizeBytes = file.SizeBytes;
         }
         else
         {
+            var quality = await RequestedQualityAsync(db, target, ct);
+            var existingFormat = Path.GetExtension(file.Path).TrimStart('.').ToLowerInvariant();
+            var bitrate = Audio.BitrateProbe.MeasureKbps(file.Path);
+            var qualityMatches = DedupQuality.Matches(existingFormat, bitrate, quality);
             target.CurrentPath = file.Path;
             target.FileSizeBytes = file.SizeBytes;
             target.IsHardLink = false;
+            if (bitrate is > 0) target.Bitrate = bitrate;
+            if (existingFormat.Length > 0) target.MediaType = existingFormat;
+            if (!qualityMatches)
+            {
+                // Keep the bytes owned by the dependent row, but do not
+                // pretend they satisfy its playlist: pending work and the
+                // quality review stay exactly as they were.
+                var kept = existingFormat.Length == 0
+                    ? "an unknown format"
+                    : existingFormat.ToUpperInvariant();
+                target.Warning = $"the kept file is {kept} but this playlist wants " +
+                    $"{PlaylistRules.DescribeQuality(quality)}; it stays pending for a fresh download";
+                return true;
+            }
         }
-        target.DownloadStatus = "downloaded";
-        target.DownloadError = null;
-        target.Warning = null;
+
+        // Only a usable primary completes the dependent row; an archive
+        // path alone is not a local library file the sync can publish.
+        if (!string.IsNullOrWhiteSpace(target.CurrentPath) && File.Exists(target.CurrentPath))
+        {
+            target.DownloadStatus = "downloaded";
+            target.DownloadError = null;
+            target.Warning = null;
+        }
         return true;
     }
 
+    private async Task<DownloadQuality> RequestedQualityAsync(
+        MelodyBridgeDbContext db, TrackEntity target, CancellationToken ct)
+    {
+        var playlist = target.PlaylistEntityId is { Length: > 0 } playlistId
+            ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(row => row.Id == playlistId, ct)
+            : null;
+        var preferred = playlist?.PreferredFormat;
+        if (string.IsNullOrWhiteSpace(preferred))
+            preferred = await _settings.GetAsync("default_quality", "auto", ct);
+        return PlaylistRules.ParseQuality(preferred);
+    }
+
     private async Task<PlaylistDeletePlan> BuildPlanAsync(
-        MelodyBridgeDbContext db, PlaylistEntity entity, CancellationToken ct)
+        MelodyBridgeDbContext db, PlaylistEntity entity, CancellationToken ct,
+        PlaylistDeleteOptions? options = null)
     {
         var ownIds = entity.Tracks.Select(track => track.Id).ToHashSet();
         var otherTracks = await db.Tracks.AsNoTracking()
@@ -268,7 +319,7 @@ public sealed class PlaylistDeletionService
             .ToListAsync(ct);
         var otherCopies = allCopies
             .Where(copy => !ownIds.Contains(copy.TrackId) && !string.IsNullOrWhiteSpace(copy.Path))
-            .Select(copy => new OtherCopy(copy.TrackId, copy.Path!))
+            .Select(copy => new OtherCopy(copy.TrackId, copy.ProfileId, copy.Path!))
             .ToList();
         var ownCopies = allCopies
             .Where(copy => ownIds.Contains(copy.TrackId)
@@ -282,9 +333,8 @@ public sealed class PlaylistDeletionService
             .Select(path => path!)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var files = new List<PlaylistDeleteFile>();
+        var candidates = new List<Candidate>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var assignedTargets = new HashSet<int>();
         foreach (var track in entity.Tracks.OrderBy(track => track.Position))
         {
             if (ownCopies.TryGetValue(track.Id, out var copies))
@@ -316,23 +366,42 @@ public sealed class PlaylistDeletionService
                 var linkCount = _hardLinks.LinkCount(path);
                 var unreadable = linkCount is null;
                 var sharedName = linkCount is > 1;
-                int? targetId = null;
-                if (!exactShared && !unreadable && !sharedName)
-                {
-                    targetId = FindDependent(otherTracks, owner, assignedTargets);
-                    if (targetId is { } id) assignedTargets.Add(id);
-                }
-
-                files.Add(new PlaylistDeleteFile(
-                    path, size, isArchive,
-                    SharedName: sharedName,
-                    Transfer: targetId is not null,
-                    Unreadable: unreadable,
-                    ExactShared: exactShared,
-                    TransferTrackId: targetId,
-                    CopyProfileId: copyProfileId));
+                candidates.Add(new Candidate(
+                    path, size, isArchive, copyProfileId, owner,
+                    sharedName, unreadable, exactShared, candidates.Count));
             }
         }
+
+        // Allocate transfer targets after every candidate is known, so an
+        // unselected archive cannot claim the dependent row ahead of the
+        // primary the user is about to delete. Selected files come first,
+        // then primaries before archives, then the source order.
+        var assignedTargets = new HashSet<int>();
+        var assignments = new Dictionary<int, int?>();
+        foreach (var candidate in candidates
+                     .Where(candidate => !candidate.ExactShared
+                         && !candidate.Unreadable && !candidate.SharedName)
+                     .OrderBy(candidate => options is not null && IsSelected(options, candidate) ? 0 : 1)
+                     .ThenBy(candidate => candidate.IsArchive ? 1 : 0)
+                     .ThenBy(candidate => candidate.Order))
+        {
+            var targetId = FindDependent(
+                otherTracks, otherCopies, candidate, assignedTargets);
+            if (targetId is { } id) assignedTargets.Add(id);
+            assignments[candidate.Order] = targetId;
+        }
+
+        var files = candidates
+            .Select(candidate => new PlaylistDeleteFile(
+                candidate.Path, candidate.SizeBytes, candidate.IsArchive,
+                SharedName: candidate.SharedName,
+                Transfer: assignments.TryGetValue(candidate.Order, out var targetId)
+                    && targetId is not null,
+                Unreadable: candidate.Unreadable,
+                ExactShared: candidate.ExactShared,
+                TransferTrackId: assignments.GetValueOrDefault(candidate.Order),
+                CopyProfileId: candidate.CopyProfileId))
+            .ToList();
 
         var syncJobs = await db.SyncJobs.AsNoTracking()
             .Where(job => job.SourceId == entity.Id)
@@ -364,15 +433,22 @@ public sealed class PlaylistDeletionService
             files, profileNames, syncJobs);
     }
 
+    private static bool IsSelected(PlaylistDeleteOptions options, Candidate candidate)
+        => candidate.IsArchive ? options.DeleteArchiveFiles : options.DeletePrimaryFiles;
+
     private static int? FindDependent(
-        IReadOnlyList<OtherTrack> others, TrackEntity owner, HashSet<int> assigned)
+        IReadOnlyList<OtherTrack> others, IReadOnlyList<OtherCopy> otherCopies,
+        Candidate candidate, HashSet<int> assigned)
     {
+        var owner = candidate.Owner;
         var isrc = MelodyIds.NormalizeIsrc(owner.Isrc);
         foreach (var other in others)
         {
             if (assigned.Contains(other.Id)) continue;
             if (other.DownloadStatus == "in_progress") continue;
             if (!string.IsNullOrWhiteSpace(other.CurrentPath) && File.Exists(other.CurrentPath))
+                continue;
+            if (candidate.IsArchive && !TargetArchiveAvailable(other, candidate, otherCopies))
                 continue;
             var same = !string.IsNullOrWhiteSpace(owner.MelodyId)
                        && string.Equals(other.MelodyId, owner.MelodyId,
@@ -386,6 +462,18 @@ public sealed class PlaylistDeletionService
             if (same) return other.Id;
         }
         return null;
+    }
+
+    private static bool TargetArchiveAvailable(
+        OtherTrack other, Candidate candidate, IReadOnlyList<OtherCopy> otherCopies)
+    {
+        if (candidate.CopyProfileId is { Length: > 0 } profileId)
+        {
+            return !otherCopies.Any(copy => copy.TrackId == other.Id
+                && string.Equals(copy.ProfileId, profileId, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(copy.Path));
+        }
+        return string.IsNullOrWhiteSpace(other.ArchivePath) || !File.Exists(other.ArchivePath);
     }
 
     /// <summary>
@@ -421,7 +509,8 @@ public sealed class PlaylistDeletionService
                      .Concat(otherTargets.Select(target => PlaylistRules.ResolvePlaylistFolder(
                          target.TargetDirectory, musicPath, target.Name, playlistFolders))))
         {
-            if (!string.IsNullOrWhiteSpace(path)) protectedPaths.Add(path);
+            if (!string.IsNullOrWhiteSpace(path))
+                protectedPaths.Add(PlaylistRules.TrimTrailingSeparators(path));
         }
 
         return new Guard(
@@ -442,6 +531,7 @@ public sealed class PlaylistDeletionService
         {
             var directory = Path.GetDirectoryName(path);
             if (string.IsNullOrWhiteSpace(directory)) continue;
+            directory = PlaylistRules.TrimTrailingSeparators(directory);
             var boundary = guard.ArchiveRoots
                 .FirstOrDefault(root => PlaylistRules.PathIsUnder(path, new[] { root }))
                 ?? guard.PlaylistFolder;
@@ -476,7 +566,11 @@ public sealed class PlaylistDeletionService
         int Id, string PlaylistEntityId, string? MelodyId, string? Isrc, string? RecordingMbid,
         string? CurrentPath, string? ArchivePath, string? DownloadStatus, long? FileSizeBytes);
 
-    private sealed record OtherCopy(int TrackId, string Path);
+    private sealed record OtherCopy(int TrackId, string ProfileId, string Path);
+
+    private sealed record Candidate(
+        string Path, long SizeBytes, bool IsArchive, string? CopyProfileId, TrackEntity Owner,
+        bool SharedName, bool Unreadable, bool ExactShared, int Order);
 
     private sealed record Guard(
         HashSet<string> ProtectedPaths, string PlaylistFolder, IReadOnlyList<string> ArchiveRoots);

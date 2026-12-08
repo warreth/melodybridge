@@ -5,11 +5,12 @@
 @if (Show)
 {
     <div class="wizard-overlay" @onclick="Cancel">
-        <div class="wizard-modal delete-modal" @onclick:stopPropagation="true">
+        <div class="wizard-modal delete-modal" role="dialog" aria-modal="true"
+             aria-labelledby="playlist-delete-title" @onclick:stopPropagation="true">
             <div class="wizard-header">
                 <div>
                     <span class="eyebrow">Delete playlist</span>
-                    <h2>Delete '@(plan?.Name ?? Name)'?</h2>
+                    <h2 id="playlist-delete-title">Delete '@(plan?.Name ?? Name)'?</h2>
                 </div>
                 <button type="button" class="icon-button" title="Close" aria-label="Close"
                         @onclick="Cancel" disabled="@_deleting">
