@@ -11,6 +11,15 @@ public readonly record struct AudioFileIdentity(
     TimeSpan? Duration,
     string? Album);
 
+/// <summary>The tags a leftover check matches rows with. Null when the file
+/// cannot be opened, so an unreadable file is never treated as unclaimed.</summary>
+public sealed record AudioTagFacts(
+    string? MelodyId,
+    string? Isrc,
+    string? RecordingMbid,
+    string? Artist,
+    string? Title);
+
 public static class TaglibHelper
 {
     // Marker format used in the Comment fallback: "MELODY_ID={id}" on its own line.
@@ -345,6 +354,28 @@ public static class TaglibHelper
         catch
         {
             return default;
+        }
+    }
+
+    /// <summary>
+    /// All tags the leftover check needs, read in one open. Null means the
+    /// file could not be opened at all.
+    /// </summary>
+    public static AudioTagFacts? ReadTagFacts(string filePath)
+    {
+        try
+        {
+            using var file = TagLib.File.Create(filePath);
+            return new AudioTagFacts(
+                ReadMelodyId(file),
+                ReadExternalId(file, "ISRC"),
+                ReadExternalId(file, "MUSICBRAINZ_TRACKID"),
+                file.Tag.FirstPerformer ?? file.Tag.FirstAlbumArtist,
+                file.Tag.Title);
+        }
+        catch
+        {
+            return null;
         }
     }
 

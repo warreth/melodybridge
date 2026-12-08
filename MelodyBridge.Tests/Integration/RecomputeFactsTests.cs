@@ -384,7 +384,25 @@ public class RecomputeFactsTests
         // Arrange: real store on a real (empty) sqlite database.
         using var ctx = new Bunit.BunitContext();
         ctx.Services.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(_factory);
-        ctx.Services.AddSingleton(new SettingsStore(_factory));
+        var settings = new SettingsStore(_factory);
+        ctx.Services.AddSingleton(settings);
+        var profiles = new ArchiveProfileStore(_factory);
+        var mediaServers = new MediaServerProfileStore(settings);
+        var coverOptions = new PlaylistCoverStoreOptions(
+            Path.Combine(Path.GetTempPath(), $"mb-recompute-covers-{Guid.NewGuid():N}"));
+        var claims = new LiveTrackClaims();
+        var guard = new DestinationGuard(
+            _factory, settings, profiles, mediaServers, coverOptions);
+        var scanner = new LeftoverScanService(
+            guard, _factory, new MelodyBridge.Infrastructure.Files.HardLinkService(), claims,
+            NullLogger<LeftoverScanService>.Instance);
+        ctx.Services.AddSingleton(claims);
+        ctx.Services.AddSingleton<ITrackClaimRegistry>(claims);
+        ctx.Services.AddSingleton(guard);
+        ctx.Services.AddSingleton(scanner);
+        ctx.Services.AddSingleton(new LeftoverCleanupService(
+            guard, scanner, _factory, new MelodyBridge.Infrastructure.Files.HardLinkService(), claims,
+            new DataChangeTracker(), NullLogger<LeftoverCleanupService>.Instance));
         ctx.Services.AddSingleton(new MelodyBridge.Server.Services.NotificationService());
         // The page injects the ntfy notifier now; a plain client is enough
         // because this test never sends.

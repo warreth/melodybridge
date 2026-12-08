@@ -510,6 +510,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ArchiveProfileStore>();
         services.AddSingleton<ArchiveCopyService>();
         services.AddSingleton<PlaylistDeletionService>();
+        // Leftover cleanup: one allowlist builder, one read-only scan and
+        // one reviewed delete service. They share the same root protection.
+        services.AddSingleton<DestinationGuard>();
+        services.AddSingleton<LeftoverScanService>();
+        services.AddSingleton<LeftoverCleanupService>();
         // Playlist covers: one cached file per playlist, served by the app
         // and normalized by the managed ImageSharp path. The default cache
         // lives under the temp folder only for hosts that did not register
@@ -520,6 +525,12 @@ public static class ServiceCollectionExtensions
             client.DefaultRequestHeaders.UserAgent.ParseAdd("MelodyBridge/1.0");
         });
         services.AddSingleton<PlaylistCoverStatusStore>();
+        if (services.All(descriptor =>
+                descriptor.ServiceType != typeof(PlaylistCoverStoreOptions)))
+        {
+            services.AddSingleton(new PlaylistCoverStoreOptions(
+                Path.Combine(Path.GetTempPath(), "melodybridge-covers")));
+        }
         services.AddSingleton(sp => new PlaylistCoverStore(
             sp.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>(),
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("playlist-covers"),

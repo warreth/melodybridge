@@ -64,6 +64,8 @@ public static class TestServices
             changes));
         var claims = new MelodyBridge.Infrastructure.Services.LiveTrackClaims();
         services.AddSingleton(claims);
+        services.AddSingleton<MelodyBridge.Core.ITrackClaimRegistry>(sp =>
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Services.LiveTrackClaims>());
         services.AddSingleton(sp => new MelodyBridge.Infrastructure.Services.TrackLinker(
             dbFactory, settingsStore,
             sp.GetRequiredService<MelodyBridge.Infrastructure.Files.HardLinkService>(),
@@ -100,6 +102,9 @@ public static class TestServices
         services.AddSingleton(new MelodyBridge.Infrastructure.Files.HardLinkService());
         services.AddSingleton<MelodyBridge.Core.IHardLinkService>(sp =>
             sp.GetRequiredService<MelodyBridge.Infrastructure.Files.HardLinkService>());
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.DestinationGuard>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.LeftoverScanService>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.LeftoverCleanupService>();
         services.AddSingleton(sp => new MelodyBridge.Infrastructure.Services.JellyfinLibraryService(
             sp.GetRequiredService<ArchiveProfileStore>(),
             sp.GetRequiredService<SyncRuleProfileStore>(),
