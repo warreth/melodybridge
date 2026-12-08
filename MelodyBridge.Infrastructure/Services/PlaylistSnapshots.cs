@@ -381,20 +381,21 @@ internal sealed class PlaylistSnapshots
 
         // A playlist folder the Library can see: every NEW folder becomes a
         // scan location so freshly downloaded files show up in the library.
-        // A path carrying the token is registered in its expanded form; an
-        // archive root is storage, not a library, and never joins the scan.
+        // A tokenized template registers its stable part before the token,
+        // so a rename cannot leave a stale child behind; an archive root is
+        // storage, not a library, and never joins the scan.
         if (isNew && !string.IsNullOrWhiteSpace(entity.TargetDirectory))
         {
             var folders = await _settings.GetBoolAsync("playlist_folders", true, ct);
             var music = await _settings.GetAsync("music_path", "/music", ct);
-            var resolved = PlaylistRules.ResolvePlaylistFolder(
+            var scanLocation = PlaylistRules.ResolveScanLocation(
                 entity.TargetDirectory, music, entity.Name, folders);
             var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
-            if (!string.IsNullOrWhiteSpace(resolved)
-                && Path.IsPathFullyQualified(resolved)
-                && !TrackLinker.IsArchivePath(resolved, archiveRoots))
+            if (!string.IsNullOrWhiteSpace(scanLocation)
+                && Path.IsPathFullyQualified(scanLocation)
+                && !TrackLinker.IsArchivePath(scanLocation, archiveRoots))
             {
-                await PlaylistQueries.EnsureScanLocationAsync(db, resolved, ct);
+                await PlaylistQueries.EnsureScanLocationAsync(db, scanLocation, ct);
             }
         }
 

@@ -199,7 +199,51 @@ public class AutoAddScanLocationTests
 
             var locations = await LocationsAsync(factory);
             Assert.That(locations, Is.EqualTo(new[] { musicDir }),
-                "the prefilled music_path must appear as a scan location");
+                "the prefilled token registers the stable music root, not a renameable child");
+        }
+        finally { TryDelete(dbPath); }
+    }
+
+    [Test]
+    public async Task RenamingATokenizedPlaylist_DoesNotAddAStaleChildLocation()
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            var musicDir = Path.Combine(Path.GetTempPath(), $"mb-scanloc-g-{Guid.NewGuid():N}");
+            await new SettingsStore(factory).SetAsync("music_path", musicDir);
+            var store = NewStore(factory, new StubSourceProvider());
+
+            var added = await store.AddOrRefreshAsync("stub:pl");
+            await store.UpdateScheduleAsync(
+                added.Id, "Renamed Playlist", ScanSchedule.Manual);
+
+            var locations = await LocationsAsync(factory);
+            Assert.That(locations, Is.EqualTo(new[] { musicDir }),
+                "a rename must not register the new child folder beside the stable root");
+            Assert.That(Directory.Exists(Path.Combine(musicDir, "Renamed Playlist")), Is.False);
+        }
+        finally { TryDelete(dbPath); }
+    }
+
+    [Test]
+    public async Task CustomTokenizedFolder_RegistersTheStableParent()
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            var custom = Path.Combine(Path.GetTempPath(), $"mb-scanloc-h-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(custom);
+            var store = NewStore(factory, new StubSourceProvider());
+
+            await store.AddOrRefreshAsync(
+                "stub:pl", targetDirectory: custom + "/{playlist}");
+
+            var locations = await LocationsAsync(factory);
+            Assert.That(locations, Is.EqualTo(new[] { custom }),
+                "a tokenized custom root registers its stable parent folder");
         }
         finally { TryDelete(dbPath); }
     }

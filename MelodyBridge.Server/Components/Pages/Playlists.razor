@@ -452,6 +452,7 @@ else
                                                MusicPath="@resolvedDefaultMusicPath"
                                                ArchiveRoot="@StorageArchiveRoot"
                                                PlaylistFolders="@playlistFolders"
+                                               QualityWarning="@NewStorageQualityWarning"
                                                ArchiveRoots="@archiveRootOptions" />
                     </div>
                     <div class="quality-field wide">
@@ -569,6 +570,7 @@ else
                                        MusicPath="@resolvedDefaultMusicPath"
                                        ArchiveRoot="@StorageArchiveRoot"
                                        PlaylistFolders="@playlistFolders"
+                                       QualityWarning="@NewStorageQualityWarning"
                                        ArchiveRoots="@archiveRootOptions" />
 
                 <div class="import-archive">
@@ -1414,17 +1416,19 @@ else
     private async Task OnPlaylistDeleted(PlaylistDeleteResult result)
     {
         confirmDeleteId = null;
+        var failedPaths = string.Join(" ", result.FailedPaths.Select(path => $"'{path}'"));
         message = result.FailedPaths.Count > 0
             ? $"Removed '{result.Name}'. {result.FailedPaths.Count} " +
-              $"{(result.FailedPaths.Count == 1 ? "file could" : "files could")} not be deleted and " +
-              $"{(result.FailedPaths.Count == 1 ? "is" : "are")} listed under Leftover files."
+              $"{(result.FailedPaths.Count == 1 ? "file could" : "files could")} not be deleted: " +
+              $"{failedPaths}. {(result.FailedPaths.Count == 1 ? "It stays" : "They stay")} on disk under Leftover files."
             : result.DeletedFiles > 0
                 ? $"Removed '{result.Name}' and deleted {result.DeletedFiles} " +
                   $"{(result.DeletedFiles == 1 ? "file" : "files")}."
                 : $"Removed '{result.Name}'. The music files stay on disk.";
         messageIsError = result.FailedPaths.Count > 0;
         if (result.FailedPaths.Count > 0)
-            Notifications.Warn(message);
+            Notifications.Important(
+                message, "warn", key: $"playlist-delete-failed:{result.PlaylistId}");
         else
             Notifications.Success(message);
         await Load(showSkeleton: false);
@@ -1896,6 +1900,19 @@ else
         ?? archiveRootOptions.FirstOrDefault()?.Root
         ?? string.Empty;
 
+    /// <summary>The archive-format warning from the effective destination and quality.</summary>
+    private string? NewStorageQualityWarning => PlaylistStorageEditor.FormatQualityWarning(
+        newTargetDirectory, resolvedDefaultMusicPath,
+        showAccountPanel ? "Imported Playlist Name" : "New Playlist",
+        playlistFolders, newQuality, archiveRootOptions);
+
+    private string? ValidateNewStorage(string playlistName)
+        => string.IsNullOrWhiteSpace(newTargetDirectory)
+            ? null
+            : PlaylistStore.ValidatePlaylistFolder(
+                newTargetDirectory, resolvedDefaultMusicPath, playlistName, playlistFolders,
+                requireWritable: false);
+
     private async Task OnPlaylistsCardSizeChanged(ChangeEventArgs e)
     {
         var size = e.Value?.ToString() ?? "medium";
@@ -2139,6 +2156,11 @@ else
     private async Task ImportLiked(string providerName)
     {
         if (importingService is not null) return;
+        if (!likedImportMerge && ValidateNewStorage(providerName) is { } storageError)
+        {
+            accountError = storageError;
+            return;
+        }
         var service = importServices.FirstOrDefault(candidate =>
                 string.Equals(candidate.ProviderName, providerName, StringComparison.Ordinal))
             ?? new ImportService(providerName, providerName, "music", true,
@@ -2400,6 +2422,12 @@ else
         var selected = accountPlaylists
             .Where(p => accountSelection.Contains(p.Id))
             .ToList();
+        if (selected.Count == 0) return;
+        if (ValidateNewStorage(selected[0].Name) is { } storageError)
+        {
+            accountError = storageError;
+            return;
+        }
         busy = true;
         accountError = null;
         importFailures.Clear();
@@ -2564,8 +2592,11 @@ else
             }
             var (playlist, newlySaved) = await Store.AddOrRefreshDetailedAsync(
                 newUrl.Trim(), target, storage: NewPlaylistStorage());
-            await Store.UpdateScheduleAsync(playlist.Id, null, newSchedule, target, newSyncMode, newQuality,
-                strictQuality: newStrictQuality, allowContainerChange: newAllowContainerChange);
+            if (newlySaved)
+            {
+                await Store.UpdateScheduleAsync(playlist.Id, null, newSchedule, target, newSyncMode, newQuality,
+                    strictQuality: newStrictQuality, allowContainerChange: newAllowContainerChange);
+            }
             showAddForm = false;
             message = newlySaved
                 ? $"Saved '{playlist.Name}' with {playlist.TrackCount} tracks."

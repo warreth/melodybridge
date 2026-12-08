@@ -879,12 +879,19 @@ public class DefaultDownloadPathTests
                     NullLogger<Application.Services.DownloadManager>.Instance),
                 NullLogger<PlaylistStore>.Instance);
 
-            // No folder passed: the store must prefill the default so the
-            // first download does not surprise.
+            // No folder passed: the store must prefill the tokenized default
+            // so the first download does not surprise and a rename keeps
+            // the playlist's own folder.
             var added = await store.AddOrRefreshAsync("stub:pl");
 
-            Assert.That(added.TargetDirectory, Is.EqualTo(musicDir),
-                "a new playlist without a folder gets the music_path default");
+            var token = musicDir.TrimEnd('/', '\\') + "/{playlist}";
+            Assert.That(added.TargetDirectory, Is.EqualTo(token),
+                "a new playlist without a folder gets the tokenized music_path default");
+            Assert.That(
+                PlaylistStore.EffectivePlaylistFolder(
+                    added.TargetDirectory, musicDir, added.Name),
+                Is.EqualTo(Path.Combine(musicDir, "Stub Playlist")),
+                "the stored token resolves to the playlist's own folder");
 
             // Re-sync with no folder argument: an existing playlist keeps
             // its stored value.
@@ -896,8 +903,51 @@ public class DefaultDownloadPathTests
                 PlatformSongID = new SongID(Platform.Spotify, "t2"),
             });
             var refreshed = await store.AddOrRefreshAsync("stub:pl");
-            Assert.That(refreshed.TargetDirectory, Is.EqualTo(musicDir),
+            Assert.That(refreshed.TargetDirectory, Is.EqualTo(token),
                 "re-sync keeps the stored folder (no null overwrite)");
+        }
+        finally
+        {
+            TryDelete(dbPath);
+        }
+    }
+
+    [Test]
+    public async Task AddOrRefresh_NewPlaylist_WithoutPlaylistFolders_StoresExplicitMusicRoot()
+    {
+        var dbPath = NewDbPath();
+        var musicDir = Path.Combine(Path.GetTempPath(), $"mb-default-flat-{Guid.NewGuid():N}");
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            var settings = new SettingsStore(factory);
+            await settings.SetAsync("music_path", musicDir);
+            await settings.SetAsync("playlist_folders", "false");
+            var provider = new StubMutableSourceProvider(
+                new Track
+                {
+                    Title = "Flat Song",
+                    Artist = "Artist A",
+                    SongID = new SongID(Platform.Spotify, "f1"),
+                    PlatformSongID = new SongID(Platform.Spotify, "f1"),
+                });
+            var store = new PlaylistStore(factory,
+                new[] { provider },
+                new Application.Services.DownloadManager(
+                    new StubRegistry(Array.Empty<IDownloader>()),
+                    NullLogger<Application.Services.DownloadManager>.Instance),
+                NullLogger<PlaylistStore>.Instance);
+
+            var added = await store.AddOrRefreshAsync("stub:pl");
+
+            Assert.That(added.TargetDirectory, Is.EqualTo(musicDir.TrimEnd('/', '\\') + "/"),
+                "without playlist folders the explicit music root is stored");
+            Assert.That(
+                PlaylistStore.EffectivePlaylistFolder(
+                    added.TargetDirectory, musicDir, added.Name, playlistFolders: false)
+                    .TrimEnd('/', '\\'),
+                Is.EqualTo(musicDir),
+                "the flat library keeps the root itself as the download folder");
         }
         finally
         {

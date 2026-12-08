@@ -582,8 +582,10 @@ internal sealed class PlaylistQueries
         }
 
         // A normal library folder is where downloads land and a scan sees
-        // them, so it joins the scan locations. An archive root is storage,
-        // not a library: never register it. The check runs on a real change
+        // them, so it joins the scan locations. A tokenized template
+        // registers its stable part before the token, so a rename cannot
+        // leave a stale child behind. An archive root is storage, not a
+        // library: never register it. The check runs on a real change
         // only, so an auto-saved schedule does not write on every tick.
         var folderChanged = !PlaylistRules.PathEquals(previousTarget, entity.TargetDirectory)
             || !string.Equals(previousName, entity.Name, StringComparison.Ordinal);
@@ -591,13 +593,13 @@ internal sealed class PlaylistQueries
         {
             var musicPath = await _settings.GetAsync("music_path", "/music", ct);
             var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
-            var resolved = PlaylistRules.ResolvePlaylistFolder(
+            var scanLocation = PlaylistRules.ResolveScanLocation(
                 entity.TargetDirectory, musicPath, entity.Name, playlistFolders);
-            if (!string.IsNullOrWhiteSpace(resolved) && Path.IsPathFullyQualified(resolved))
+            if (!string.IsNullOrWhiteSpace(scanLocation) && Path.IsPathFullyQualified(scanLocation))
             {
                 var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
-                if (!TrackLinker.IsArchivePath(resolved, archiveRoots))
-                    await EnsureScanLocationAsync(db, resolved, ct);
+                if (!TrackLinker.IsArchivePath(scanLocation, archiveRoots))
+                    await EnsureScanLocationAsync(db, scanLocation, ct);
             }
         }
 
