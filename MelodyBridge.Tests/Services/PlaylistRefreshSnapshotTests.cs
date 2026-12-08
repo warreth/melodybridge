@@ -356,12 +356,11 @@ public class PlaylistRefreshSnapshotTests
                     Assert.That(new HardLinkService().LinkCount(fileA), Is.EqualTo(2),
                         "playlist A's file gained a second name, no new bytes");
                     var archiveFolderB = Path.Combine(archiveDir, "Stub Playlist");
-                    Assert.That(row.ArchivePath, Is.EqualTo(
-                        Path.Combine(archiveFolderB, "Shared Song.mp3")),
-                        "the archive copy is linked into this playlist's archive folder too");
-                    Assert.That(File.Exists(row.ArchivePath), Is.True);
-                    Assert.That(new HardLinkService().LinkCount(archiveFileA), Is.EqualTo(2),
-                        "the original archive gained a second name, no new bytes");
+                    Assert.That(row.ArchivePath, Is.Null,
+                        "a new playlist starts with no archive copy");
+                    Assert.That(Directory.Exists(archiveFolderB), Is.False);
+                    Assert.That(new HardLinkService().LinkCount(archiveFileA), Is.EqualTo(1),
+                        "the original archive keeps its only name");
                 });
             }
         }

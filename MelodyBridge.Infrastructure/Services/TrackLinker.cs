@@ -845,6 +845,19 @@ public sealed class TrackLinker
         // It only gets the managed Jellyfin link, never the global archive path.
         if (playlist is { IsSystemDownloads: true })
             return new ArchiveTarget(false, null, null);
+
+        // A playlist that downloads into an archive root is already writing
+        // the library copy. A second copy there would duplicate bytes or
+        // transcode a file that is meant to stay as it is, so the default
+        // archive pauses. The saved profile selection is left untouched.
+        var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+        var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+        var downloadFolder = PlaylistRules.ResolvePlaylistFolder(
+            playlist?.TargetDirectory, musicPath, playlist?.Name, playlistFolders);
+        var archiveRoots = await ArchiveRootsAsync(db, ct);
+        if (PlaylistRules.PathIsUnder(downloadFolder, archiveRoots))
+            return new ArchiveTarget(false, null, null);
+
         var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
         if (selection is null && playlist is { ArchiveEnabled: false })
             return new ArchiveTarget(false, null, null);
@@ -859,7 +872,6 @@ public sealed class TrackLinker
             return new ArchiveTarget(false, null, null);
 
         var globalPath = await _settings.GetAsync("archive_path", "", ct);
-        var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         // Legacy keeps its old folder and format. A selected default archive
         // uses the app-wide folder and format. If both are selected, the
         // legacy override wins, exactly as it did before the migration.

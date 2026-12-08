@@ -120,10 +120,15 @@ internal sealed class PlaylistSnapshots
     /// <summary>
     /// Same fetch, plus whether the playlist was newly saved or updated an
     /// existing row. The add form says "updated" instead of "saved" with it.
+    /// Storage options apply to a new row only.
     /// </summary>
     public async Task<(PlaylistEntity Playlist, bool NewlySaved)> AddOrRefreshDetailedAsync(
-        string sourceUrl, string? targetDirectory = null, CancellationToken ct = default)
+        string sourceUrl, string? targetDirectory = null, CancellationToken ct = default,
+        PlaylistStorageOptions? storage = null)
     {
+        storage ??= targetDirectory is null
+            ? null
+            : new PlaylistStorageOptions(targetDirectory, Array.Empty<string>(), false);
         // Liked songs have no public URL: they are fetched through the
         // account they belong to, never through a public provider whose
         // ID extractor would reject the marker and fail every refresh.
@@ -138,7 +143,8 @@ internal sealed class PlaylistSnapshots
                 AppleMusicAccountProvider.ProviderName => Platform.AppleMusic,
                 _ => throw new InvalidOperationException($"Unknown account '{likedAccount.Name}'."),
             };
-            return await SaveSnapshotAsync(likedPlatform, liked, sourceUrl, targetDirectory, ct: ct);
+            return await SaveSnapshotAsync(
+                likedPlatform, liked, sourceUrl, targetDirectory, ct: ct, storage: storage);
         }
 
         // Apple Music library playlists have no public URL. The account
@@ -159,7 +165,7 @@ internal sealed class PlaylistSnapshots
                     "Apple Music did not hand over that library playlist. "
                     + "Reconnect the web session or paste a shared link instead.");
             return await SaveSnapshotAsync(
-                Platform.AppleMusic, libraryPlaylist, sourceUrl, targetDirectory, ct: ct);
+                Platform.AppleMusic, libraryPlaylist, sourceUrl, targetDirectory, ct: ct, storage: storage);
         }
 
         var provider = ResolveProvider(sourceUrl)
@@ -168,7 +174,7 @@ internal sealed class PlaylistSnapshots
 
         var playlist = await FetchWithAccountFallbackAsync(provider, sourceUrl, ct);
         return await SaveSnapshotAsync(
-            provider.Platform, playlist, sourceUrl, targetDirectory, ct: ct);
+            provider.Platform, playlist, sourceUrl, targetDirectory, ct: ct, storage: storage);
     }
 
     /// <summary>
@@ -177,7 +183,8 @@ internal sealed class PlaylistSnapshots
     public async Task<PlaylistEntity> AddOrRefreshLikedAsync(
         string providerName, string? targetDirectory = null,
         string? existingPlaylistId = null, CancellationToken ct = default,
-        IProgress<LikedImportProgress>? progress = null)
+        IProgress<LikedImportProgress>? progress = null,
+        PlaylistStorageOptions? storage = null)
     {
         var account = _accountProviders.FirstOrDefault(
             a => a.Name.Equals(providerName, StringComparison.OrdinalIgnoreCase))
@@ -199,7 +206,8 @@ internal sealed class PlaylistSnapshots
             targetDirectory: targetDirectory,
             existingPlaylistId: existingPlaylistId,
             ct: ct,
-            progress: progress)).Entity;
+            progress: progress,
+            storage: storage)).Entity;
     }
 
     /// <summary>
@@ -209,7 +217,8 @@ internal sealed class PlaylistSnapshots
     /// Returns (importedPlaylists, totalTracks).
     /// </summary>
     public async Task<(int playlists, int tracks)> ImportFileAsync(
-        ImportedFile file, string? targetDirectory = null, CancellationToken ct = default)
+        ImportedFile file, string? targetDirectory = null, CancellationToken ct = default,
+        PlaylistStorageOptions? storage = null)
     {
         var imported = 0;
         var totalTracks = 0;
@@ -236,7 +245,8 @@ internal sealed class PlaylistSnapshots
                 },
                 sourceUrl: $"spotify:import:{slug}",
                 targetDirectory: targetDirectory,
-                ct: ct);
+                ct: ct,
+                storage: storage);
             imported++;
             totalTracks += incoming.Tracks.Count;
         }
@@ -253,13 +263,14 @@ internal sealed class PlaylistSnapshots
     /// file, so a re-upload still updates instead of duplicating.
     /// </summary>
     public async Task<(int playlists, int tracks)> ImportFilesAsync(
-        IEnumerable<ImportedFile> files, string? targetDirectory = null, CancellationToken ct = default)
+        IEnumerable<ImportedFile> files, string? targetDirectory = null, CancellationToken ct = default,
+        PlaylistStorageOptions? storage = null)
     {
         var playlists = 0;
         var tracks = 0;
         foreach (var file in files)
         {
-            var (filePlaylists, fileTracks) = await ImportFileAsync(file, targetDirectory, ct);
+            var (filePlaylists, fileTracks) = await ImportFileAsync(file, targetDirectory, ct, storage);
             playlists += filePlaylists;
             tracks += fileTracks;
         }
@@ -270,7 +281,8 @@ internal sealed class PlaylistSnapshots
         Platform providerPlatform, Playlist playlist, string? sourceUrl,
         string? targetDirectory = null, string? existingPlaylistId = null,
         CancellationToken ct = default,
-        IProgress<LikedImportProgress>? progress = null)
+        IProgress<LikedImportProgress>? progress = null,
+        PlaylistStorageOptions? storage = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
@@ -327,12 +339,36 @@ internal sealed class PlaylistSnapshots
                 entity.Name, playlist.Tracks?.Count ?? 0, playlist.TrackCount);
         }
         else entity.SyncWarning = null;
-        if (targetDirectory is not null)
-            entity.TargetDirectory = targetDirectory;
-        else if (isNew)
-            // Explicit default beats an implicit throw on the first
-            // download: a new playlist knows its folder from day one.
-            entity.TargetDirectory = await _settings.GetAsync("music_path", "/music", ct);
+        // Storage choices belong to a new playlist. A re-import or refresh
+        // keeps the folder, archive selection and quality the saved row
+        // already has; only the track snapshot moves.
+        if (isNew)
+        {
+            if (storage?.TargetDirectory is not null)
+            {
+                entity.TargetDirectory = storage.TargetDirectory;
+            }
+            else if (targetDirectory is not null)
+            {
+                entity.TargetDirectory = targetDirectory;
+            }
+            else
+            {
+                // Explicit default beats an implicit throw on the first
+                // download: a new playlist knows its folder from day one.
+                var music = await _settings.GetAsync("music_path", "/music", ct);
+                var folders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+                entity.TargetDirectory = folders
+                    ? music.TrimEnd('/', '\\') + "/{playlist}"
+                    : music.TrimEnd('/', '\\') + "/";
+            }
+            // A new playlist starts with no archive copies. The explicit
+            // empty selection is different from a legacy null: it means
+            // "no destinations", not "every enabled destination".
+            var archiveIds = storage?.ArchiveProfileIds ?? Array.Empty<string>();
+            entity.ArchiveProfileIds = PlaylistArchiveSelection.Serialize(archiveIds);
+            entity.ArchiveEnabled = storage?.ArchiveEnabled == true && archiveIds.Count > 0;
+        }
 
         // Same for the quality: the app-wide default seeds every new
         // playlist (account import, liked songs, file import), and the
@@ -345,8 +381,22 @@ internal sealed class PlaylistSnapshots
 
         // A playlist folder the Library can see: every NEW folder becomes a
         // scan location so freshly downloaded files show up in the library.
+        // A path carrying the token is registered in its expanded form; an
+        // archive root is storage, not a library, and never joins the scan.
         if (isNew && !string.IsNullOrWhiteSpace(entity.TargetDirectory))
-            await PlaylistQueries.EnsureScanLocationAsync(db, entity.TargetDirectory, ct);
+        {
+            var folders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+            var music = await _settings.GetAsync("music_path", "/music", ct);
+            var resolved = PlaylistRules.ResolvePlaylistFolder(
+                entity.TargetDirectory, music, entity.Name, folders);
+            var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
+            if (!string.IsNullOrWhiteSpace(resolved)
+                && Path.IsPathFullyQualified(resolved)
+                && !TrackLinker.IsArchivePath(resolved, archiveRoots))
+            {
+                await PlaylistQueries.EnsureScanLocationAsync(db, resolved, ct);
+            }
+        }
 
         // Reconcile the snapshot according to the playlist's SyncMode:
         //  Additive: removed-from-source tracks are kept but flagged.
