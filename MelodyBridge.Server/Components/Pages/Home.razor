@@ -611,13 +611,14 @@ else
                     var percent = stats.total > 0 ? 100 * stats.downloaded / stats.total : 0;
                     <div class="panel-card playlist-card dashboard-playlist">
                         <a class="playlist-cover dashboard-cover" href="/playlists/@playlist.Id" title="Open @playlist.Name">
-                            @if (!string.IsNullOrEmpty(playlist.CoverImageUrl))
+                            @if (PlaylistCoverDisplay.CoverUrl(playlist) is { } homeCover)
                             {
-                                <img src="@playlist.CoverImageUrl" alt="@playlist.Name" loading="lazy" />
+                                <img src="@homeCover" alt="@playlist.Name" loading="lazy" />
                             }
                             else
                             {
-                                <span class="playlist-cover-placeholder"><Icon Name="music" Size="24" Class="cover-placeholder-icon" /></span>
+                                <span class="playlist-cover-placeholder cover-initials"
+                                      role="img" aria-label="@playlist.Name">@PlaylistCoverDisplay.Initials(playlist.Name)</span>
                             }
                             @if (stats.total > 0 && stats.downloaded == stats.total)
                             {

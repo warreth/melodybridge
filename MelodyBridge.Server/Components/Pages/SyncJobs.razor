@@ -176,13 +176,14 @@
                        href="/playlists/@source.Id"
                        title="Open @source.Name"
                        aria-label="Open playlist @source.Name">
-                        @if (!string.IsNullOrEmpty(source.CoverImageUrl))
+                        @if (PlaylistCoverDisplay.CoverUrl(source) is { } syncRowCover)
                         {
-                            <img src="@source.CoverImageUrl" alt="" loading="lazy" />
+                            <img src="@syncRowCover" alt="" loading="lazy" />
                         }
                         else
                         {
-                            <Icon Name="list-music" Size="18" />
+                            <span class="cover-initials cover-initials-small"
+                                  role="img" aria-label="@source.Name">@PlaylistCoverDisplay.Initials(source.Name)</span>
                         }
                     </a>
                 }
@@ -250,13 +251,14 @@ else
                                href="/playlists/@source.Id"
                                title="Open @source.Name"
                                aria-label="Open playlist @source.Name">
-                                @if (!string.IsNullOrEmpty(source.CoverImageUrl))
+                                @if (PlaylistCoverDisplay.CoverUrl(source) is { } syncCover)
                                 {
-                                    <img src="@source.CoverImageUrl" alt="" loading="lazy" />
+                                    <img src="@syncCover" alt="" loading="lazy" />
                                 }
                                 else
                                 {
-                                    <Icon Name="list-music" Size="22" />
+                                    <span class="cover-initials cover-initials-small"
+                                          role="img" aria-label="@source.Name">@PlaylistCoverDisplay.Initials(source.Name)</span>
                                 }
                             </a>
                         }

@@ -190,13 +190,14 @@ else if (playlistsView == "rows")
                    aria-disabled="@(selectionMode && busy ? "true" : null)"
                    @onkeydown="e => OnSelectionKeyDown(e, playlist.Id)">
                     <span class="entity-row-cover">
-                        @if (!string.IsNullOrEmpty(playlist.CoverImageUrl))
+                        @if (PlaylistCoverDisplay.CoverUrl(playlist) is { } compactCover)
                         {
-                            <img src="@playlist.CoverImageUrl" alt="@playlist.Name" loading="lazy" />
+                            <img src="@compactCover" alt="@playlist.Name" loading="lazy" />
                         }
                         else
                         {
-                            <Icon Name="@(playlist.IsSystemLiked ? "heart" : "music")" Size="18" />
+                            <span class="cover-initials cover-initials-small"
+                                  role="img" aria-label="@playlist.Name">@PlaylistCoverDisplay.Initials(playlist.Name)</span>
                         }
                     </span>
                     <span class="entity-row-main">
@@ -296,15 +297,14 @@ else
                    aria-pressed="@(selectionMode ? (selected ? "true" : "false") : null)"
                    aria-disabled="@(selectionMode && busy ? "true" : null)"
                    @onkeydown="e => OnSelectionKeyDown(e, playlist.Id)">
-                    @if (!string.IsNullOrEmpty(playlist.CoverImageUrl))
+                    @if (PlaylistCoverDisplay.CoverUrl(playlist) is { } cardCover)
                     {
-                        <img src="@playlist.CoverImageUrl" alt="@playlist.Name" loading="lazy" />
+                        <img src="@cardCover" alt="@playlist.Name" loading="lazy" />
                     }
                     else
                     {
-                        <span class="playlist-cover-placeholder">
-                            <Icon Name="@(playlist.IsSystemLiked ? "heart" : "music")" Size="28" Class="cover-placeholder-icon" />
-                        </span>
+                        <span class="playlist-cover-placeholder cover-initials"
+                              role="img" aria-label="@playlist.Name">@PlaylistCoverDisplay.Initials(playlist.Name)</span>
                     }
                     @if (selectionMode)
                     {
