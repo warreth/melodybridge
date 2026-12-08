@@ -111,7 +111,9 @@ public class ReleasePipelineLiveTests
         // and an opus archive copy.
         await _store.UpdateScheduleAsync(_playlistId, null, ScanSchedule.Manual,
             targetDirectory: _musicDir, preferredFormat: "preset:high",
-            archiveDirectory: _archiveDir, archiveFormat: "opus");
+            archiveDirectory: _archiveDir, archiveFormat: "opus",
+            archiveEnabled: true,
+            archiveProfileIds: new[] { PlaylistArchiveSelection.LegacyId });
 
         await using var db = await _factory.CreateDbContextAsync();
         var tracks = await db.Tracks.AsNoTracking()
