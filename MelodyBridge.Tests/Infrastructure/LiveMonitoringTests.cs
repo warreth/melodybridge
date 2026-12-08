@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Scanning;
@@ -96,9 +97,75 @@ public class LiveMonitoringTests
         return path;
     }
 
+    // FileSystemWatcher's NotifyFilters.FileName, NotifyFilters.DirectoryName
+    // and NotifyFilters.LastWrite on Linux, plus the self events the Linux
+    // backend always registers.
+    private const uint WatcherEventMask =
+        0x00000002 | // IN_MODIFY
+        0x00000040 | // IN_MOVED_FROM
+        0x00000080 | // IN_MOVED_TO
+        0x00000100 | // IN_CREATE
+        0x00000200 | // IN_DELETE
+        0x00000400 | // IN_DELETE_SELF
+        0x00000800;  // IN_MOVE_SELF
+
+    /// <summary>
+    /// Linux FileSystemWatcher is inotify, and the kernel can refuse the
+    /// watch itself: fs.inotify.max_user_watches is spent per uid across the
+    /// whole host, so a container can start with the budget exhausted and no
+    /// watcher can see anything. Installing and closing one real watch with
+    /// the test's event mask separates that environment limit from a product
+    /// regression: only a refused watch skips, a watch that is accepted and
+    /// then misses the event still fails the timeout below. Windows and
+    /// macOS use other backends and run the test unchanged.
+    /// </summary>
+    private static void SkipWhenInotifyUnavailable(string path)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        var fd = InotifyInit1(0);
+        if (fd < 0)
+        {
+            Skip("inotify_init1", Marshal.GetLastPInvokeError());
+            return;
+        }
+
+        try
+        {
+            if (InotifyAddWatch(fd, path, WatcherEventMask) < 0)
+                Skip($"inotify_add_watch on {path}", Marshal.GetLastPInvokeError());
+        }
+        finally
+        {
+            Close(fd);
+        }
+    }
+
+    private static void Skip(string call, int errno)
+    {
+        var reason = errno == 28
+            ? "ENOSPC, no space left on device"
+            : Marshal.GetPInvokeErrorMessage(errno);
+        Assert.Ignore($"inotify is unavailable in this environment: {call} failed with errno {errno} ({reason})");
+    }
+
+    [DllImport("libc", SetLastError = true, EntryPoint = "inotify_init1")]
+    private static extern int InotifyInit1(int flags);
+
+    [DllImport("libc", SetLastError = true, EntryPoint = "inotify_add_watch")]
+    private static extern int InotifyAddWatch(int fd, string pathname, uint mask);
+
+    [DllImport("libc", SetLastError = true, EntryPoint = "close")]
+    private static extern int Close(int fd);
+
     [Test]
     public async Task FileSystemChange_TriggersScan_AndStampsLocation()
     {
+        // A kernel that refuses watches looks exactly like a broken monitor:
+        // no event ever arrives. Probe first so the skip names the real
+        // cause, and keep this test failing for every other reason.
+        SkipWhenInotifyUnavailable(_dir);
+
         // The app wiring, in miniature: monitor singleton + a handler that
         // runs the same rescan the FileSystemMonitoringBackgroundService does.
         var monitor = new FileSystemMonitor(
