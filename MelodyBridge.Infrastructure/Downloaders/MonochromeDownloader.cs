@@ -9,10 +9,10 @@ namespace MelodyBridge.Infrastructure.Downloaders;
 
 /// <summary>
 /// Monochrome downloader plugin: the official Monochrome lossless API
-/// (tracks.monochrome.st). No account needed; the service sources the
-/// audio itself and streams FLAC back over a plain GET. The host is
-/// configurable (community mirror or a local proxy) through the plugin's
-/// base_url setting.
+/// (tracks.monochrome.st). The catalogue is public, but the official host
+/// now asks for a website session before it streams a track, so the host
+/// is configurable (community mirror or a local proxy that adds a session)
+/// through the plugin's base_url setting.
 ///
 /// API shape (their "tracks" provider, live-probed):
 ///   /search/tracks?q={query}&limit={n} → {"tracks":[track objects]}
@@ -36,7 +36,7 @@ public class MonochromeDownloader : IDownloader, IPluginAvailabilityRefresh
 
     public string Id => "monochrome";
     public string Name => "Monochrome (lossless)";
-    public string Description => "Official Monochrome lossless API: FLAC streams, no account needed";
+    public string Description => "Official Monochrome lossless API: FLAC streams over a plain GET";
 
     public DownloaderSearchInfo SearchInfo =>
         DownloaderSearchInfo.ViaProvider(SearchData.Text | SearchData.Isrc,
@@ -44,7 +44,7 @@ public class MonochromeDownloader : IDownloader, IPluginAvailabilityRefresh
 
     public string IconName => "music";
     public string? GuideUrl => null;
-    public IReadOnlyList<string> Notes => new[] { "lossless", "no account" };
+    public IReadOnlyList<string> Notes => new[] { "lossless" };
 
     /// <inheritdoc />
     public string? LastUnavailableReason { get; private set; }
@@ -167,14 +167,26 @@ public class MonochromeDownloader : IDownloader, IPluginAvailabilityRefresh
                     HttpCompletionOption.ResponseHeadersRead, request.Token);
                 if (!resp.IsSuccessStatusCode)
                 {
-                    _logger.LogDebug("Monochrome track {TrackId} returned {Status}", trackId, (int)resp.StatusCode);
-                    if (attempt < attempts && (int)resp.StatusCode >= 500)
+                    var status = (int)resp.StatusCode;
+                    _logger.LogDebug("Monochrome track {TrackId} returned {Status}", trackId, status);
+                    if (status is 401 or 403)
+                    {
+                        // The catalogue probe still succeeds, so without this
+                        // the waterfall would keep trying a host that cannot
+                        // stream until it is given a session.
+                        LastUnavailableReason =
+                            $"Monochrome asks for a session before it streams a track (HTTP {status}); point the base URL at a mirror or proxy that adds one";
+                        _availability.Store(false);
+                        return new DownloaderDownloadResult(false, null,
+                            $"Monochrome track {trackId} returned HTTP {status} (session required)");
+                    }
+                    if (attempt < attempts && status >= 500)
                     {
                         await Task.Delay(500, ct);
                         continue;
                     }
                     return new DownloaderDownloadResult(false, null,
-                        $"Monochrome track {trackId} returned HTTP {(int)resp.StatusCode}");
+                        $"Monochrome track {trackId} returned HTTP {status}");
                 }
 
                 await using (var src = await resp.Content.ReadAsStreamAsync(request.Token))

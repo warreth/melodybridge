@@ -267,6 +267,27 @@ public class MonochromeDownloaderTests
     }
 
     [Test]
+    public async Task DownloadAsync_SessionRequired_ReportsItOnThePlugin()
+    {
+        var handler = new StubHttpMessageHandler();
+        handler.Respond = _ => Json(HttpStatusCode.Unauthorized, new { error = "SESSION_REQUIRED" });
+        var downloader = Create(handler);
+        var dir = NewDir();
+
+        var result = await downloader.DownloadAsync(AroundTheWorldId, dir, "mb-session");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.ErrorMessage, Does.Contain("session required"));
+            Assert.That(downloader.LastUnavailableReason, Does.Contain("session"));
+            Assert.That(Directory.GetFiles(dir), Is.Empty);
+        });
+        Assert.That(await downloader.IsAvailableAsync(), Is.False,
+            "a host that wants a session is not retried on the next waterfall pass");
+    }
+
+    [Test]
     public async Task DownloadAsync_InvalidSource_Fails()
     {
         var handler = new StubHttpMessageHandler();
