@@ -314,6 +314,28 @@ public sealed class DownloadsCleanupService
                     foreach (var ownerCopy in ownerCopies.Where(copy => copy.Path != null))
                         keepPaths.Add(ownerCopy.Path!);
 
+                    // The other playlist still uses this recording but has no
+                    // audio of its own, for example a liked track whose one
+                    // higher-quality download failed. Deleting the Downloads
+                    // copy would leave the user without the track, so the
+                    // owner adopts the file it already has and stays playable.
+                    if (!OwnerHasAFile(ownerRow, ownerCopies)
+                        && track.CurrentPath is { Length: > 0 } adopted
+                        && File.Exists(adopted))
+                    {
+                        ownerRow.CurrentPath = adopted;
+                        ownerRow.MediaType = track.MediaType;
+                        ownerRow.Bitrate = track.Bitrate;
+                        ownerRow.SampleRateHz = track.SampleRateHz;
+                        ownerRow.FileSizeBytes = track.FileSizeBytes;
+                        if (ownerRow.DownloadStatus is "failed" or "pending")
+                            ownerRow.DownloadStatus = "downloaded";
+                        keepPaths.Add(adopted);
+                        _logger.LogInformation(
+                            "Downloads cleanup kept '{Title}' for another playlist that had no copy of its own",
+                            track.Title);
+                    }
+
                     foreach (var copy in downloadCopies)
                     {
                         var path = copy.Path;
@@ -484,6 +506,15 @@ public sealed class DownloadsCleanupService
             if (ownedPaths.Any(path => PathTouches(path, copy.Path))) return owner;
         }
         return null;
+    }
+
+    private static bool OwnerHasAFile(
+        TrackEntity owner, IReadOnlyList<TrackArchiveCopyEntity> ownerCopies)
+    {
+        if (owner.CurrentPath is { Length: > 0 } current && File.Exists(current)) return true;
+        if (owner.ArchivePath is { Length: > 0 } archive && File.Exists(archive)) return true;
+        return ownerCopies.Any(copy =>
+            copy.Path is { Length: > 0 } path && File.Exists(path));
     }
 
     private static bool SameTitle(TrackEntity first, TrackEntity second)

@@ -133,6 +133,69 @@ public class DownloadsCleanupTests
     }
 
     [Test]
+    public async Task PromotedTrackWithoutAnyFile_AdoptsTheDownloadsFile()
+    {
+        await _rig.Downloads.EnsureAsync();
+        await _rig.Downloads.UpdateSettingsAsync(
+            retentionDays: 7, maxBytes: 0, ct: CancellationToken.None);
+
+        var keep = await _rig.AddPlaylistAsync("Keep", quality: "preset:lossless");
+        var source = _rig.AudioFile("cleanup-adopt", "flac");
+        var downloadsPath = DownloadsTestRig.Place(
+            source, Path.Combine(_rig.MusicPath, "Downloads"), "Adopted.flac",
+            "adopt-1", "USRCLEANUP12");
+        // The other playlist asked for a higher quality and its one attempt
+        // failed, so it holds a row but no audio at all.
+        var missingKeepPath = Path.Combine(_rig.MusicPath, "Keep", "Adopted.flac");
+        var managed = Path.Combine(
+            _rig.ManagedPath, "Artist", "Album", "Adopted.flac");
+        Directory.CreateDirectory(Path.GetDirectoryName(managed)!);
+        new HardLinkService().Create(managed, downloadsPath);
+
+        var downloadsRow = await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Adopted", "adopt-1", downloadsPath,
+            isrc: "USRCLEANUP12", addedAt: DateTime.UtcNow.AddDays(-30));
+        var keepRow = await _rig.AddTrackAsync(
+            keep.Id, "Artist", "Adopted", "adopt-1", missingKeepPath,
+            isrc: "USRCLEANUP12", origin: TrackOrigins.MediaServer, pinned: true,
+            downloadStatus: "failed");
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+            {
+                TrackId = downloadsRow.Id,
+                ProfileId = _rig.ManagedProfile.Id,
+                Path = managed,
+                IsHardLink = true,
+                SizeBytes = new FileInfo(managed).Length,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await _rig.Cleanup.RunAsync();
+
+        await using var check = await _rig.DbFactory.CreateDbContextAsync();
+        var adopted = await check.Tracks.AsNoTracking().FirstAsync(t => t.Id == keepRow.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TracksRemoved, Is.EqualTo(1));
+            Assert.That(result.KeptUsedElsewhere, Is.EqualTo(1));
+            Assert.That(check.Tracks.Any(t => t.Id == downloadsRow.Id), Is.False,
+                "the Downloads row goes");
+            Assert.That(File.Exists(downloadsPath), Is.True,
+                "the only copy of the track is not deleted");
+            Assert.That(adopted.CurrentPath, Is.EqualTo(downloadsPath),
+                "the other playlist adopts the file it already had");
+            Assert.That(adopted.DownloadStatus, Is.EqualTo("downloaded"),
+                "an adopted file makes the row playable again");
+            Assert.That(File.Exists(managed), Is.True);
+            Assert.That(check.TrackArchiveCopies.Any(copy =>
+                copy.TrackId == keepRow.Id && copy.Path == managed), Is.True,
+                "the managed copy is transferred with the file");
+        });
+    }
+
+    [Test]
     public async Task PromotedTrackWithoutItsOwnCopy_KeepsTheManagedLinkByTransfer()
     {
         await _rig.Downloads.EnsureAsync();
