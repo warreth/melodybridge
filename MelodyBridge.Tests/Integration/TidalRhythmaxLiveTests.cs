@@ -170,9 +170,9 @@ public class TidalRhythmaxLiveTests
 
     /// <summary>
     /// The public API returns "no playback slot" (its own Tidal 429) when
-    /// the account pool is between requests. That is the service pacing
-    /// itself, not a broken download: retry a few times before calling the
-    /// live check unavailable.
+    /// the account pool is between requests, and it can switch to preview
+    /// accounts mid-run. Both are the service pacing itself, not a broken
+    /// download: retry a few times before calling the live check unavailable.
     /// </summary>
     private static async Task<DownloaderDownloadResult> DownloadWithRetryAsync(
         RhythmaxDownloader downloader, string sourceUrl, string outputDirectory,
@@ -184,11 +184,12 @@ public class TidalRhythmaxLiveTests
             last = await downloader.DownloadAsync(sourceUrl, outputDirectory, melodyId, quality);
             if (last.Success) return last;
             if (last.ErrorMessage?.Contains("429", StringComparison.Ordinal) != true
-                && last.ErrorMessage?.Contains("playback slot", StringComparison.OrdinalIgnoreCase) != true)
+                && last.ErrorMessage?.Contains("playback slot", StringComparison.OrdinalIgnoreCase) != true
+                && last.ErrorMessage?.Contains("only offered a preview", StringComparison.OrdinalIgnoreCase) != true)
                 return last;
             await Task.Delay(TimeSpan.FromSeconds(10));
         }
-        Assert.Ignore("Rhythmax kept answering Tidal 429: " + last?.ErrorMessage);
+        Assert.Ignore("Rhythmax kept answering Tidal 429 or only offered previews: " + last?.ErrorMessage);
         return last!;
     }
 
