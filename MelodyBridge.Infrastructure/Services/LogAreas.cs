@@ -109,6 +109,7 @@ public static class LogAreas
         // Library: scanning the disk, watching folders, the metadata
         // passes and the file links a playlist folder holds.
         ("Library", "Library"),
+        ("LocalScan", "Library"),
         ("Scanner", "Library"),
         ("FileSystemMonitor", "Library"),
         ("FileSystemMonitoring", "Library"),
@@ -125,6 +126,7 @@ public static class LogAreas
         ("SyncEngine", "Sync"),
         ("SyncController", "Sync"),
         ("AutoSync", "Sync"),
+        ("AutoPublish", "Sync"),
         ("Jellyfin", "Sync"),
         ("Plex", "Sync"),
         ("Subsonic", "Sync"),

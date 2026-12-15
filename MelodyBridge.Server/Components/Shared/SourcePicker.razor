@@ -563,7 +563,7 @@
             var codec = CodecLabel(quality.Codec);
             if (codec.Length > 0) parts.Add(codec);
             if (depth is { } bitDepth) parts.Add($"{bitDepth}-bit");
-            if (rate is { } sampleRate) parts.Add($"{sampleRate / 1000.0:0.#} kHz");
+            if (rate is { } sampleRate) parts.Add($"{(sampleRate / 1000.0).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} kHz");
             if (quality.BitrateKbps is { } kbps && !quality.Lossless) parts.Add($"{kbps} kbps");
             if (parts.Count == 0) parts.Add(quality.Lossless ? "lossless" : "unknown");
             var text = string.Join(" · ", parts);

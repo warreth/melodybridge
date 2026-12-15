@@ -230,7 +230,7 @@ public class PlaylistAutoSaveTests
     }
 
     [Test]
-    public void LikedPage_ServerHeartPanelIsAdvancedOnly()
+    public void LikedPage_ServerHeartPanelShowsInSimpleMode()
     {
         using (var db = _factory.CreateDbContext())
         {
@@ -255,8 +255,8 @@ public class PlaylistAutoSaveTests
             Assert.That(cut.Markup, Does.Contain("All your favorites")),
             TimeSpan.FromSeconds(3));
 
-        Assert.That(cut.Markup, Does.Not.Contain("Server hearts"),
-            "the media-server toggles live in Advanced mode");
+        Assert.That(cut.Markup, Does.Contain("Server hearts"),
+            "media-server heart toggles stay accessible in Simple mode");
     }
 
     [Test]
@@ -299,6 +299,13 @@ public class PlaylistAutoSaveTests
                 PreferredFormat = "preset:high",
                 IsSystemLiked = true,
             });
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-legacy-liked",
+                Name = "Old Liked",
+                SourceUrl = "spotify:liked",
+                IsSystemLiked = false,
+            });
             db.SaveChanges();
         }
         _ctx.Services.GetRequiredService<SettingsStore>()
@@ -309,7 +316,7 @@ public class PlaylistAutoSaveTests
         var cut = _ctx.Render<PlaylistDetails>(
             p => p.Add(x => x.PlaylistId, SystemPlaylists.LikedId));
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Server hearts")),
+            Assert.That(cut.Markup, Does.Contain("Keep the old playlist as a normal copy")),
             TimeSpan.FromSeconds(3));
 
         var mode = _ctx.Services.GetRequiredService<
@@ -317,7 +324,7 @@ public class PlaylistAutoSaveTests
         await cut.InvokeAsync(() => mode.SetAsync(false));
 
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Not.Contain("Server hearts")),
+            Assert.That(cut.Markup, Does.Not.Contain("Keep the old playlist as a normal copy")),
             TimeSpan.FromSeconds(3));
     }
 

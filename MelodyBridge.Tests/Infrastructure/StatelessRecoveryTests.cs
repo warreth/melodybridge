@@ -123,12 +123,14 @@ public class StatelessRecoveryTests
         var (first, _) = await storeA.AddOrRefreshDetailedAsync(PlaylistUrl, targetDirectory: _dir);
         playlistId = first.Id;
 
+        var playlistDir = Path.Combine(_dir, PlaylistRules.FolderNameFor(first.Name));
+        Directory.CreateDirectory(playlistDir);
         await using (var db = await factoryA.CreateDbContextAsync())
         {
             foreach (var row in db.Tracks.Where(t => t.PlaylistEntityId == playlistId).ToList())
             {
                 var song = Songs.Single(s => s.Id == row.ExternalId);
-                var path = Path.Combine(_dir, $"{song.Artist} - {song.Title}.mp3");
+                var path = Path.Combine(playlistDir, $"{song.Artist} - {song.Title}.mp3");
                 File.Copy(RealMp3(), path);
                 TaglibHelper.WriteMelodyId(path, row.MelodyId!);
                 row.CurrentPath = path;
@@ -201,7 +203,7 @@ public class StatelessRecoveryTests
 
             foreach (var row in rows)
             {
-                var expectedPath = Path.Combine(_dir,
+                var expectedPath = Path.Combine(playlistDir,
                     $"{Songs.Single(s => s.Id == row.ExternalId).Artist} - {Songs.Single(s => s.Id == row.ExternalId).Title}.mp3");
                 Assert.That(row.CurrentPath, Is.EqualTo(expectedPath),
                     $"track {row.ExternalId} must be relinked to its file");

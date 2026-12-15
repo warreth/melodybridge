@@ -337,7 +337,7 @@ public class DefaultDownloadPathTests
             var settings = new SettingsStore(factory);
             await settings.SetAsync("music_path", musicDir);
             await settings.SetAsync("archive_path", archiveDir);
-            await settings.SetAsync("archive_format", "flac");
+            await settings.SetAsync("archive_format", "opus");
             await SeedPlaylistWithoutFolderAsync(factory);
 
             var (downloaded, failed) = await NewStore(factory, new FileWritingDownloader())
@@ -346,7 +346,7 @@ public class DefaultDownloadPathTests
             Assert.That((downloaded, failed), Is.EqualTo((1, 0)));
             await using var db = await factory.CreateDbContextAsync();
             var track = await db.Tracks.AsNoTracking().SingleAsync(t => t.MelodyId == "mel-d1");
-            var expectedArchive = Path.Combine(archiveDir, "Default Path", "mel-d1.flac");
+            var expectedArchive = Path.Combine(archiveDir, "Default Path", "mel-d1.opus");
             Assert.That(track.ArchivePath, Is.EqualTo(expectedArchive),
                 "the app-wide archive format default reaches the copier, extension included");
             Assert.That(System.IO.File.Exists(expectedArchive), Is.True,
@@ -839,13 +839,14 @@ public class DefaultDownloadPathTests
 
             var (downloaded, failed) = await store.DownloadMissingAsync("pl-own");
 
+            var expectedOwnDir = Path.Combine(ownDir, "Own Folder");
             Assert.That((downloaded, failed), Is.EqualTo((1, 0)));
-            Assert.That(plugin.OutputDirectories, Has.All.EqualTo(ownDir),
+            Assert.That(plugin.OutputDirectories, Has.All.EqualTo(expectedOwnDir),
                 "the playlist's own folder must beat the music_path default");
 
             await using var checkDb = await factory.CreateDbContextAsync();
             var track = await checkDb.Tracks.AsNoTracking().SingleAsync(t => t.MelodyId == "mel-o1");
-            Assert.That(Path.GetDirectoryName(track.CurrentPath), Is.EqualTo(ownDir));
+            Assert.That(Path.GetDirectoryName(track.CurrentPath), Is.EqualTo(expectedOwnDir));
         }
         finally
         {
@@ -879,19 +880,19 @@ public class DefaultDownloadPathTests
                     NullLogger<Application.Services.DownloadManager>.Instance),
                 NullLogger<PlaylistStore>.Instance);
 
-            // No folder passed: the store must prefill the tokenized default
-            // so the first download does not surprise and a rename keeps
-            // the playlist's own folder.
+            // No folder passed: the store stores the clean music root with
+            // automatic playlist subfolder enabled so renames stay tracked cleanly.
             var added = await store.AddOrRefreshAsync("stub:pl");
 
-            var token = musicDir.TrimEnd('/', '\\') + "/{playlist}";
-            Assert.That(added.TargetDirectory, Is.EqualTo(token),
-                "a new playlist without a folder gets the tokenized music_path default");
+            Assert.That(added.TargetDirectory, Is.EqualTo(musicDir),
+                "a new playlist without a folder stores the clean music_path root");
+            Assert.That(added.UsePlaylistSubfolder, Is.True,
+                "a new playlist uses a playlist subfolder by default");
             Assert.That(
                 PlaylistStore.EffectivePlaylistFolder(
-                    added.TargetDirectory, musicDir, added.Name),
+                    added.TargetDirectory, musicDir, added.Name, added.UsePlaylistSubfolder),
                 Is.EqualTo(Path.Combine(musicDir, "Stub Playlist")),
-                "the stored token resolves to the playlist's own folder");
+                "the stored destination resolves to the playlist's own folder");
 
             // Re-sync with no folder argument: an existing playlist keeps
             // its stored value.
@@ -903,7 +904,7 @@ public class DefaultDownloadPathTests
                 PlatformSongID = new SongID(Platform.Spotify, "t2"),
             });
             var refreshed = await store.AddOrRefreshAsync("stub:pl");
-            Assert.That(refreshed.TargetDirectory, Is.EqualTo(token),
+            Assert.That(refreshed.TargetDirectory, Is.EqualTo(musicDir),
                 "re-sync keeps the stored folder (no null overwrite)");
         }
         finally
@@ -940,8 +941,10 @@ public class DefaultDownloadPathTests
 
             var added = await store.AddOrRefreshAsync("stub:pl");
 
-            Assert.That(added.TargetDirectory, Is.EqualTo(musicDir.TrimEnd('/', '\\') + "/"),
-                "without playlist folders the explicit music root is stored");
+            Assert.That(added.TargetDirectory, Is.EqualTo(musicDir),
+                "without playlist folders the clean music root is stored");
+            Assert.That(added.UsePlaylistSubfolder, Is.False,
+                "flat storage disables the per-playlist subfolder");
             Assert.That(
                 PlaylistStore.EffectivePlaylistFolder(
                     added.TargetDirectory, musicDir, added.Name, playlistFolders: false)

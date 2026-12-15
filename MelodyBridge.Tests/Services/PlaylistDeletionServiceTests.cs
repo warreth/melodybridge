@@ -469,6 +469,8 @@ public class PlaylistDeletionServiceTests
         SeedPlaylist("pl-b", "Playlist B", folder);
         using (var db = _factory.CreateDbContext())
         {
+            foreach (var p in db.Playlists.Where(x => x.Id == "pl-a" || x.Id == "pl-b"))
+                p.UsePlaylistSubfolder = false;
             db.ScanLocations.Add(new ScanLocationEntity { Path = folder });
             db.SaveChanges();
         }
@@ -890,6 +892,7 @@ public class PlaylistDeletionServiceTests
             });
         using (var db = _factory.CreateDbContext())
         {
+            db.Playlists.Single(x => x.Id == "pl-a").UsePlaylistSubfolder = false;
             db.ScanLocations.Add(new ScanLocationEntity
             {
                 Path = folder + Path.DirectorySeparatorChar,

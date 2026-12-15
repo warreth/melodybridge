@@ -255,7 +255,7 @@ public class PlaylistDeleteUiTests
             Assert.That(cut.Markup, Does.Contain("What leaves MelodyBridge"));
             Assert.That(cut.Markup, Does.Contain("What is kept"));
             Assert.That(cut.Markup, Does.Contain("The shared archive folder stays."));
-            Assert.That(cut.Markup, Does.Contain("Files you leave behind are not deleted."));
+            Assert.That(cut.Markup, Does.Contain("Files you leave behind are not deleted"));
             Assert.That(cut.Markup, Does.Contain("The Jellyfin playlist is not deleted"));
             Assert.That(cut.Markup, Does.Contain("One sync job points at this playlist"));
             Assert.That(cut.Markup, Does.Contain("Open sync jobs"));

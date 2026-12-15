@@ -25,19 +25,22 @@ public class SyncJobRunner : ISyncJobRunner
     private readonly IEnumerable<IMediaServerSync> _mediaServers;
     private readonly ILogger<SyncJobRunner> _logger;
     private readonly MediaServerProfileStore? _profiles;
+    private readonly PlaylistCoverStore? _covers;
 
     public SyncJobRunner(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
         M3uGenerator m3uGenerator,
         IEnumerable<IMediaServerSync> mediaServers,
         ILogger<SyncJobRunner> logger,
-        MediaServerProfileStore? profiles = null)
+        MediaServerProfileStore? profiles = null,
+        PlaylistCoverStore? covers = null)
     {
         _dbFactory = dbFactory;
         _m3uGenerator = m3uGenerator;
         _mediaServers = mediaServers;
         _logger = logger;
         _profiles = profiles;
+        _covers = covers;
     }
 
     public async Task<SyncJobRunLog> RunJobAsync(SyncJob job, CancellationToken ct = default)
@@ -72,6 +75,33 @@ public class SyncJobRunner : ISyncJobRunner
                         $"Playlist '{sourceId}' not found", 0, 0, ct);
                     return new SyncJobRunLog(DateTime.UtcNow, SyncStatus.Failed,
                         $"Playlist '{sourceId}' not found", 0, 0);
+                }
+                if (_covers is not null && !sourcePlaylist.CoverIsCustom)
+                {
+                    var needsEnsure = (sourcePlaylist.CoverImagePath is null && sourcePlaylist.CoverUpdatedAt is null)
+                        || (!string.IsNullOrWhiteSpace(sourcePlaylist.CoverImagePath)
+                            && !File.Exists(sourcePlaylist.CoverImagePath))
+                        || (!string.IsNullOrWhiteSpace(sourcePlaylist.CoverImageUrl)
+                            && !string.Equals(sourcePlaylist.CachedSourceCoverUrl,
+                                sourcePlaylist.CoverImageUrl, StringComparison.Ordinal));
+                    if (needsEnsure)
+                    {
+                        try
+                        {
+                            await _covers.EnsureSourceCachedAsync(sourcePlaylist.Id, ct: ct);
+                            sourcePlaylist = await db.Playlists.AsNoTracking()
+                                .FirstOrDefaultAsync(p => p.Id == sourceId, ct) ?? sourcePlaylist;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogDebug(ex,
+                                "Cover auto-cache before publish failed for {PlaylistId}", sourceId);
+                        }
+                    }
                 }
                 // Only the columns the publication reads: the row's lyrics
                 // and cover text can be several KB per track, and a sync
@@ -161,6 +191,13 @@ public class SyncJobRunner : ISyncJobRunner
             // Archive copies are loaded once for every target that publishes
             // one. Primary targets pay nothing for this query.
             var archiveCopies = await LoadArchiveCopiesAsync(db, matchedTracks, targets, ct);
+            var archiveProfileRoots = await db.ArchiveProfiles.AsNoTracking()
+                .Where(p => p.RootPath != "")
+                .ToDictionaryAsync(p => p.Id, p => p.RootPath, StringComparer.Ordinal, ct);
+            var defaultArchiveRoot = await db.DownloaderSettings.AsNoTracking()
+                .Where(s => s.Key == "archive_path")
+                .Select(s => s.Value)
+                .FirstOrDefaultAsync(ct);
 
             resolvedTracks = matchedTracks.Count;
             var targetLabels = new List<string>();
@@ -168,9 +205,17 @@ public class SyncJobRunner : ISyncJobRunner
             foreach (var target in targets)
             {
                 ct.ThrowIfCancellationRequested();
+                if (sourcePlaylist is { IsSystem: false, PublishToMediaServer: false }
+                    && target.Kind != OutputTargetType.M3uFile)
+                {
+                    warnings.Add($"{TargetLabel(target)}: publishing is turned off on this playlist");
+                    continue;
+                }
                 try
                 {
-                    var built = BuildPlaylist(job, matchedTracks, target, archiveCopies, sourcePlaylist);
+                    var built = BuildPlaylist(
+                        job, matchedTracks, target, archiveCopies, sourcePlaylist,
+                        archiveProfileRoots, defaultArchiveRoot);
                     var playlist = built.Playlist;
                     warnings.AddRange(built.Warnings);
                     if (playlist.Tracks is not { Count: > 0 } && matchedTracks.Count > 0)
@@ -271,9 +316,12 @@ public class SyncJobRunner : ISyncJobRunner
             Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         // The filesystem root ("/" or "C:\") trims to nothing or a drive
         // letter: every path below it is inside by definition.
+        var separator = normalized.Contains('/') && !normalized.Contains('\\')
+            ? '/'
+            : Path.DirectorySeparatorChar;
         var prefix = normalized.Length == 0
             ? root[..Math.Min(1, root.Length)]
-            : normalized + Path.DirectorySeparatorChar;
+            : normalized + separator;
         return (normalized, prefix);
     }
 
@@ -437,13 +485,15 @@ public class SyncJobRunner : ISyncJobRunner
         List<TrackEntity> tracks,
         SyncTarget target,
         Dictionary<(int TrackId, string ProfileId), string> archiveCopies,
-        PlaylistEntity? sourcePlaylist = null)
+        PlaylistEntity? sourcePlaylist = null,
+        IReadOnlyDictionary<string, string>? archiveProfileRoots = null,
+        string? defaultArchiveRoot = null)
     {
         var playlistTracks = new List<Track>();
         var warnings = new List<string>();
         foreach (var track in tracks)
         {
-            var path = SourcePath(track, target, archiveCopies);
+            var path = SourcePath(track, target, archiveCopies, archiveProfileRoots, defaultArchiveRoot);
             if (string.IsNullOrWhiteSpace(path))
             {
                 warnings.Add(
@@ -491,13 +541,34 @@ public class SyncJobRunner : ISyncJobRunner
     private static string? SourcePath(
         TrackEntity track,
         SyncTarget target,
-        Dictionary<(int TrackId, string ProfileId), string> archiveCopies)
+        Dictionary<(int TrackId, string ProfileId), string> archiveCopies,
+        IReadOnlyDictionary<string, string>? archiveProfileRoots = null,
+        string? defaultArchiveRoot = null)
     {
         var variant = target.SourceArchiveProfileId;
         if (string.IsNullOrWhiteSpace(variant)) return track.CurrentPath;
         if (string.Equals(variant, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
-            return track.ArchivePath;
-        return archiveCopies.TryGetValue((track.Id, variant), out var path) ? path : null;
+        {
+            if (!string.IsNullOrWhiteSpace(track.ArchivePath)) return track.ArchivePath;
+            if (!string.IsNullOrWhiteSpace(defaultArchiveRoot)
+                && !string.IsNullOrWhiteSpace(track.CurrentPath)
+                && PlaylistRules.PathIsUnder(track.CurrentPath, new[] { defaultArchiveRoot }))
+            {
+                return track.CurrentPath;
+            }
+            return null;
+        }
+        if (archiveCopies.TryGetValue((track.Id, variant), out var path))
+            return path;
+        if (archiveProfileRoots is not null
+            && archiveProfileRoots.TryGetValue(variant, out var profileRoot)
+            && !string.IsNullOrWhiteSpace(profileRoot)
+            && !string.IsNullOrWhiteSpace(track.CurrentPath)
+            && PlaylistRules.PathIsUnder(track.CurrentPath, new[] { profileRoot }))
+        {
+            return track.CurrentPath;
+        }
+        return null;
     }
 
     private static string SourceVariantLabel(SyncTarget target)

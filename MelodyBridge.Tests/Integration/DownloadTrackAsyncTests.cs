@@ -236,7 +236,7 @@ public class DownloadTrackAsyncTests
             Assert.Multiple(() =>
             {
                 Assert.That(row.DownloadStatus, Is.EqualTo("downloaded"), row.DownloadError);
-                Assert.That(row.CurrentPath, Is.EqualTo(Path.Combine(outDir, expectedFileName)));
+                Assert.That(row.CurrentPath, Is.EqualTo(Path.Combine(outDir, "One Click", expectedFileName)));
                 Assert.That(File.Exists(row.CurrentPath), Is.True);
             });
         }
