@@ -34,7 +34,10 @@ public static class PlaylistPathMapper
                     var after = mapped[rule.Key.Length];
                     if (after is not '/' and not '\\') continue;
                 }
-                mapped = rule.Value + mapped[rule.Key.Length..];
+                var suffix = mapped[rule.Key.Length..];
+                if (rule.Value.Contains('/') && !rule.Value.Contains('\\'))
+                    suffix = suffix.Replace('\\', '/');
+                mapped = rule.Value + suffix;
                 break;
             }
         }

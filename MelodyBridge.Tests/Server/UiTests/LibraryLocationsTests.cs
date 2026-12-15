@@ -645,7 +645,7 @@ public class LibraryLocationsTests
 
         Assert.That(before, Does.Contain("never"), "jazz location starts never-scanned");
 
-        cut.FindAll("button").First(b => b.TextContent.Contains("Run scan")).Click();
+        cut.FindAll("button").First(b => b.TextContent.Contains("Scan local files")).Click();
         cut.Render();
 
         using var db = _factory.CreateDbContext();

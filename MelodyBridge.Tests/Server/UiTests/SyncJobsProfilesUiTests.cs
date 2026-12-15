@@ -108,7 +108,7 @@ public class SyncJobsProfilesUiTests
         using var db = _factory.CreateDbContext();
         var job = db.SyncJobs.Single(j => j.Name == "Jazz quick");
         Assert.That(SyncJobMapping.TargetsOf(job).Single().M3uPath,
-            Is.EqualTo("/app/playlists/Jazz quick.m3u8"),
+            Is.EqualTo(Path.Combine("/app/playlists", "Jazz quick.m3u8")),
             "the default publish profile owns the path");
     }
 
@@ -167,7 +167,7 @@ public class SyncJobsProfilesUiTests
             .Change(true);
 
         Assert.That(cut.Find(".job-quick-modal").TextContent,
-            Does.Contain("/srv/playlists/Jazz.m3u8"));
+            Does.Contain(Path.Combine("/srv/playlists", "Jazz.m3u8")));
         Assert.That(cut.Markup, Does.Contain("Living room"));
     }
 
@@ -386,7 +386,7 @@ public class SyncJobsProfilesUiTests
         }
 
         var cut = RenderPage();
-        Assert.That(cut.Markup, Does.Contain("/srv/playlists/Old.m3u8"));
+        Assert.That(cut.Markup, Does.Contain(Path.Combine("/srv/playlists", "Old.m3u8")));
         cut.FindAll("button").First(b => b.TextContent.Contains("Publish profiles")).Click();
         cut.FindAll("button").First(b => b.TextContent.Trim() == "Edit").Click();
         cut.Find(".profile-editor-modal input[placeholder='/app/playlists']")
@@ -401,7 +401,7 @@ public class SyncJobsProfilesUiTests
         });
         cut.FindAll("button").First(b => b.TextContent.Contains("Jobs")).Click();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("/new/playlists/Old.m3u8")),
+            Assert.That(cut.Markup, Does.Contain(Path.Combine("/new/playlists", "Old.m3u8"))),
             TimeSpan.FromSeconds(3));
     }
 
@@ -449,6 +449,78 @@ public class SyncJobsProfilesUiTests
                 && db.SyncJobs.ToList().All(job => SyncJobMapping.TargetsOf(job)
                     .Any(target => target.RuleProfileId == "profile-bulk"));
         });
+    }
+
+    [Test]
+    public async Task BulkProfileActions_AppendM3uWithoutWipingExisting_AndBlockRemovingLastTarget()
+    {
+        var store = new SyncRuleProfileStore(_factory);
+        await store.SaveAsync(new SyncRuleProfile
+        {
+            Id = "m3u-a",
+            Name = "M3U A",
+            Kind = OutputTargetType.M3uFile,
+            M3uOutputFolder = "/out/a",
+        });
+        await store.SaveAsync(new SyncRuleProfile
+        {
+            Id = "m3u-b",
+            Name = "M3U B",
+            Kind = OutputTargetType.M3uFile,
+            M3uOutputFolder = "/out/b",
+        });
+        using (var db = _factory.CreateDbContext())
+        {
+            db.SyncJobs.Add(new SyncJobEntity
+            {
+                Id = "j1",
+                Name = "Mix",
+                Schedule = "Manual",
+                RuleProfileId = "m3u-a",
+                OutputTarget = "M3uFile",
+                TargetsJson = System.Text.Json.JsonSerializer.Serialize(new object[]
+                {
+                    new { kind = "M3uFile", ruleProfileId = "m3u-a", m3uPath = "/out/a/Mix.m3u8" },
+                }),
+            });
+            db.SaveChanges();
+        }
+
+        var cut = RenderPage();
+        cut.FindAll("button").First(b => b.TextContent.Contains("Select jobs")).Click();
+        cut.WaitForAssertion(() => Assert.That(cut.FindAll(".row-select").Count, Is.EqualTo(1)),
+            TimeSpan.FromSeconds(3));
+        cut.FindAll(".row-select")[0].Change(true);
+
+        cut.Find("select[aria-label='Publish profile to add']").Change("m3u-b");
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Add profile").Click();
+
+        await WaitForAssertionAsync(() =>
+        {
+            using var db = _factory.CreateDbContext();
+            var targets = SyncJobMapping.TargetsOf(db.SyncJobs.Single(j => j.Id == "j1"));
+            return targets.Any(t => t.RuleProfileId == "m3u-a")
+                && targets.Any(t => t.RuleProfileId == "m3u-b");
+        });
+
+        cut.Find("select[aria-label='Publish profile to remove']").Change("m3u-a");
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Remove profile").Click();
+        await WaitForAssertionAsync(() =>
+        {
+            using var db = _factory.CreateDbContext();
+            var targets = SyncJobMapping.TargetsOf(db.SyncJobs.Single(j => j.Id == "j1"));
+            return targets.Count == 1 && targets[0].RuleProfileId == "m3u-b";
+        });
+
+        // Removing the final remaining target is blocked so no broken 0-target job is written.
+        cut.Find("select[aria-label='Publish profile to remove']").Change("m3u-b");
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Remove profile").Click();
+        await Task.Delay(150);
+        using (var db = _factory.CreateDbContext())
+        {
+            var targets = SyncJobMapping.TargetsOf(db.SyncJobs.Single(j => j.Id == "j1"));
+            Assert.That(targets, Has.Count.EqualTo(1));
+        }
     }
 
     private async Task WaitForJobAsync(string name)

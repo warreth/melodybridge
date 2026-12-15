@@ -54,8 +54,8 @@ public class AdvancedToggleTests
             Assert.That(cut.Markup, Does.Contain("Show the file column")), TimeSpan.FromSeconds(3));
 
         var labels = cut.FindAll("label.toggle-switch.wide");
-        Assert.That(labels.Count, Is.EqualTo(6),
-            "Advanced mode + dedup + official-first + 2-way sync + display + database logs use the wide switch; the toast and ntfy switches moved to Settings - Notifications");
+        Assert.That(labels.Count, Is.EqualTo(5),
+            "dedup + official-first + 2-way sync + display + database logs use the wide switch; mode lives in the sidebar and Settings");
         Assert.That(cut.Markup, Does.Not.Contain("API access"));
 
         foreach (var label in labels)
@@ -128,49 +128,32 @@ public class AdvancedToggleTests
     }
 
     [Test]
-    public async Task Advanced_AdvancedMode_Persists()
+    public void Advanced_DoesNotRenderDuplicateAdvancedModeSwitch()
     {
-        var factory = _ctx.Services.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>();
-        await using (var db = await factory.CreateDbContextAsync())
-        {
-            db.DownloaderSettings.Add(new DownloaderSettingEntity
-            {
-                Key = MelodyBridge.Server.Services.AdvancedMode.SettingKey,
-                Value = "true",
-            });
-            await db.SaveChangesAsync();
-        }
-
         var cut = _ctx.Render<Advanced>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Show advanced options")), TimeSpan.FromSeconds(3));
+            Assert.That(cut.Markup, Does.Contain("Show database activity in the logs")),
+            TimeSpan.FromSeconds(3));
 
-        var toggle = cut.FindAll("label.toggle-switch.wide")
-            .Single(l => l.TextContent.Contains("Show advanced options"))
-            .QuerySelector("input")!;
-        Assert.That(toggle.HasAttribute("checked"), Is.True,
-            "the stored preference loads as checked");
+        Assert.That(cut.Markup, Does.Not.Contain("Show advanced options and technical details"),
+            "interface mode lives once in the sidebar and Settings, not as a duplicate toggle");
+    }
 
-        toggle.Change(false);
+    [Test]
+    public async Task Advanced_InvalidPollInterval_ShowsInlineErrorInsteadOfClamping()
+    {
+        var cut = _ctx.Render<Advanced>();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Media server poll interval")), TimeSpan.FromSeconds(3));
+
+        var pollInput = cut.FindAll("input[type=number]")
+            .Single(i => i.ParentElement!.TextContent.Contains("Media server poll interval"));
+        pollInput.Change("999");
         await cut.InvokeAsync(() => cut.Find("section.page-title button.btn-modern").Click());
-        await using (var db = await factory.CreateDbContextAsync())
-        {
-            Assert.That(await db.DownloaderSettings.AsNoTracking().AnyAsync(s =>
-                s.Key == MelodyBridge.Server.Services.AdvancedMode.SettingKey && s.Value == "false"),
-                Is.True, "the off choice survives a restart");
-        }
 
-        cut.FindAll("label.toggle-switch.wide")
-            .Single(l => l.TextContent.Contains("Show advanced options"))
-            .QuerySelector("input")!
-            .Change(true);
-        await cut.InvokeAsync(() => cut.Find("section.page-title button.btn-modern").Click());
-        await using (var db = await factory.CreateDbContextAsync())
-        {
-            Assert.That(await db.DownloaderSettings.AsNoTracking().AnyAsync(s =>
-                s.Key == MelodyBridge.Server.Services.AdvancedMode.SettingKey && s.Value == "true"),
-                Is.True);
-        }
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Poll interval must be between 1 and 120 minutes.")),
+            TimeSpan.FromSeconds(3));
     }
 
     [Test]

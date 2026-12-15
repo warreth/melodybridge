@@ -97,9 +97,10 @@ public class LibraryFootprintTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(Card("files"), Does.Contain("3"),
-                "two main files plus one archive copy, the untagged file stays out");
-            Assert.That(Card("size"), Does.Contain("3.5 KB"));
+            Assert.That(Card("files"), Does.Contain("2"),
+                "two main files belong to the main library; archive copies and untagged files stay out");
+            Assert.That(Card("size"), Does.Contain("3 KB"),
+                "main library size does not double-count secondary archive copies");
             Assert.That(Card("archive"), Does.Contain("1"));
             Assert.That(Card("archive"), Does.Contain("0.5 KB"));
             Assert.That(Card("folders"), Does.Contain("1"),
@@ -213,8 +214,8 @@ public class LibraryFootprintTests
         var cut = _ctx.Render<Library>();
         var card = cut.Find(".lib-figure[data-figure='size']");
 
-        Assert.That(card.TextContent, Does.Contain("11.5 KB"),
-            "1 KB + 2 KB + 0.5 KB + 8 KB, the shared file counted once with its known size");
+        Assert.That(card.TextContent, Does.Contain("11 KB"),
+            "1 KB + 2 KB + 8 KB, the shared file counted once with its known size and without archive double-count");
     }
 
     [Test]
@@ -251,8 +252,8 @@ public class LibraryFootprintTests
 
         cut.WaitForAssertion(() => Assert.That(cut.Find(".lib-figure[data-figure='size']")
             .TextContent,
-            Does.Contain("6.5 KB"),
-            "3.5 KB of known files plus the measured 3 KB"), TimeSpan.FromSeconds(5));
+            Does.Contain("6 KB"),
+            "3 KB of known main files plus the measured 3 KB"), TimeSpan.FromSeconds(5));
     }
 
     private static void Write(string dir, string name, int bytes)

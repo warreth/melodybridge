@@ -66,6 +66,16 @@ public class AccountTutorialTests
     [Test]
     public void AccountsTab_ShowsNumberedTutorialSteps()
     {
+        var factory = _ctx.Services.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>();
+        using (var db = factory.CreateDbContext())
+        {
+            db.DownloaderSettings.Add(new DownloaderSettingEntity
+            {
+                Key = MelodyBridge.Server.Services.UiModeService.SettingKey,
+                Value = MelodyBridge.Server.Services.UiModeService.Simple,
+            });
+            db.SaveChanges();
+        }
         var cut = _ctx.Render<Settings>();
 
         var ordered = cut.FindAll("ol");
@@ -116,8 +126,8 @@ public class AccountTutorialTests
         {
             db.DownloaderSettings.Add(new DownloaderSettingEntity
             {
-                Key = MelodyBridge.Server.Services.AdvancedMode.SettingKey,
-                Value = "true",
+                Key = MelodyBridge.Server.Services.UiModeService.SettingKey,
+                Value = MelodyBridge.Server.Services.UiModeService.Advanced,
             });
             db.SaveChanges();
         }

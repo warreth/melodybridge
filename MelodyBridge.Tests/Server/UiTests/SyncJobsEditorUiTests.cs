@@ -613,13 +613,13 @@ public class SyncJobsEditorUiTests
         cut.Find(".profile-targets .publish-option.on input[type='checkbox']").Change(false);
         TickProfile(cut, "Living room");
         Assert.That(cut.Find(".job-quick-modal").TextContent,
-            Does.Contain("/srv/playlists/My List.m3u8"),
+            Does.Contain(Path.Combine("/srv/playlists", "My List.m3u8")),
             "the ticked profile owns the folder and the job name fills the file");
 
         cut.Find(".profile-targets .publish-option.on input[type='checkbox']").Change(false);
         TickProfile(cut, "Car");
         Assert.That(cut.Find(".job-quick-modal").TextContent,
-            Does.Contain("/car/My List.m3u8"),
+            Does.Contain(Path.Combine("/car", "My List.m3u8")),
             "another profile brings its own folder and file name");
     }
 

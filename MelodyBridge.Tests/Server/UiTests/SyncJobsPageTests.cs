@@ -823,7 +823,7 @@ public class SyncJobsPageTests
         Assert.That(updated.Name, Is.EqualTo("Weekly Sync"));
         Assert.That(SyncJobMapping.TargetsOf(updated)
                 .Single(t => t.Kind == OutputTargetType.M3uFile).M3uPath,
-            Is.EqualTo("/app/playlists/Weekly Sync.m3u8"),
+            Is.EqualTo(Path.Combine("/app/playlists", "Weekly Sync.m3u8")),
             "the ticked publish profile owns the path");
         Assert.That(updated.LastRunStatus, Is.EqualTo("Completed"), "edit must not reset run status");
     }

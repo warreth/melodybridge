@@ -133,7 +133,7 @@ public class PlaylistDetailsQualityTests
     {
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-1"));
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Strict quality")), TimeSpan.FromSeconds(3));
+            Assert.That(cut.Markup, Does.Contain("Fail instead of stepping down if exact quality is unavailable")), TimeSpan.FromSeconds(3));
 
         Assert.That(cut.Markup, Does.Contain("only the exact quality above is accepted"),
             "the question mark explains what strict means");
@@ -141,7 +141,7 @@ public class PlaylistDetailsQualityTests
             "the container choice only appears when strict is off");
 
         var toggle = cut.FindAll("input[type=checkbox]")
-            .First(i => i.ParentElement!.TextContent.Contains("Strict quality"));
+            .First(i => i.ParentElement!.TextContent.Contains("Fail instead of stepping down if exact quality is unavailable"));
         toggle.Change(false);
 
         cut.WaitForAssertion(() =>

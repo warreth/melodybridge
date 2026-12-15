@@ -75,7 +75,7 @@ public class LibraryPageUiTests
         var cut = _ctx.Render<Library>();
 
         var buttons = cut.FindAll("button").Select(b => b.TextContent.Trim()).ToList();
-        Assert.That(buttons, Does.Contain("Run scan"));
+        Assert.That(buttons, Does.Contain("Scan local files"));
         Assert.That(buttons, Does.Contain("Add music folder"));
     }
 
@@ -129,13 +129,13 @@ public class LibraryPageUiTests
             Assert.That(managed, Is.Not.Null);
             Assert.Multiple(() =>
             {
-                Assert.That(user!.TextContent, Does.Not.Contain("/music/Downloads"),
+                Assert.That(user!.TextContent, Does.Not.Contain("Downloads"),
                     "the managed Downloads folder is not a user music folder");
-                Assert.That(user.TextContent, Does.Not.Contain("/music/Liked Songs"),
+                Assert.That(user.TextContent, Does.Not.Contain("Liked Songs"),
                     "the managed Liked Songs folder is not a user music folder");
-                Assert.That(managed!.TextContent, Does.Contain("/music/Downloads"),
+                Assert.That(managed!.TextContent, Does.Contain(Path.Combine("/music", "Downloads")),
                     "the managed group names the Downloads folder");
-                Assert.That(managed.TextContent, Does.Contain("/music/Liked Songs"),
+                Assert.That(managed.TextContent, Does.Contain(Path.Combine("/music", "Liked Songs")),
                     "the managed group names the Liked Songs folder");
                 Assert.That(managed.TextContent, Does.Contain("not created yet"),
                     "a managed folder that does not exist has a neutral state");

@@ -225,8 +225,8 @@ public class HomePageTests
                 "simple mode keeps the dashboard free of the activity feed");
             Assert.That(cut.Markup, Does.Not.Contain("Accounts and servers"),
                 "simple mode hides the advanced connection panel");
-            Assert.That(cut.FindAll("a[href='/library']"), Is.Empty,
-                "simple mode does not link to the hidden library page");
+            Assert.That(cut.FindAll("a[href='/library']"), Has.Count.EqualTo(1),
+                "simple mode keeps the library page accessible");
         }, TimeSpan.FromSeconds(5));
     }
 
@@ -658,6 +658,41 @@ public class HomePageTests
             "the playlist panel must explain what to do first");
         Assert.That(cut.Markup, Does.Contain("Nothing waiting"),
             "a clean database shows the attention tile at zero instead of a warning band");
+    }
+
+    [Test]
+    public void Dashboard_SimpleMode_PendingJobAndHiddenReviewsDoNotTriggerFalseAttentionHeader()
+    {
+        using (var db = _dbFactory.CreateDbContext())
+        {
+            db.SyncJobs.RemoveRange(db.SyncJobs);
+            db.SyncJobs.Add(new SyncJobEntity { Id = "pending-job", Name = "Fresh Job", LastRunStatus = "Pending" });
+            db.Tracks.Add(new TrackEntity
+            {
+                Id = 99,
+                Title = "DedupOnly",
+                PlaylistEntityId = "p1",
+                DownloadStatus = "needs-review",
+                Warning = "Quality clash",
+            });
+            db.DownloaderSettings.AddRange(
+                new DownloaderSettingEntity { Key = "intro_dismissed", Value = "true" },
+                new DownloaderSettingEntity { Key = UiModeService.SettingKey, Value = UiModeService.Simple });
+            db.SaveChanges();
+        }
+        var settings = new SettingsStore(_dbFactory);
+        _ctx.Services.AddSingleton(new InstallState(DatabaseExistedAtStartup: true));
+        _ctx.Services.AddSingleton(new UiModeService(
+            settings, new InstallState(DatabaseExistedAtStartup: true)));
+
+        var cut = _ctx.Render<Home>();
+        cut.WaitForState(() => cut.Markup.Contains("Nothing waiting") && cut.Markup.Contains("Playlists (1)"),
+            TimeSpan.FromSeconds(5));
+
+        Assert.That(cut.Markup, Does.Not.Contain("items need a look"),
+            "simple mode never shows an attention count when every visible simple-mode tile is zero");
+        Assert.That(cut.Markup, Does.Not.Contain("Failed sync job"),
+            "a never-run Pending sync job never counts as failed");
     }
 
     private sealed class ScriptedDirectory : IMediaServerDirectory

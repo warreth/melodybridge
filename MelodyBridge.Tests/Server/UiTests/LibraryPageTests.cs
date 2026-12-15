@@ -99,7 +99,7 @@ public class LibraryPageTests
                     NullLogger<LibraryScanner>.Instance));
 
             var cut = _ctx.Render<Library>();
-            cut.FindAll("button").First(b => b.TextContent.Trim() == "Run scan").Click();
+            cut.FindAll("button").First(b => b.TextContent.Trim() == "Scan local files").Click();
 
             cut.WaitForAssertion(() =>
             {
