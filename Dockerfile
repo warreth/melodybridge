@@ -40,7 +40,7 @@ RUN npm install -g pnpm@11.23.0 && \
 # folder so the Plugins page can update it), qobuz-dlp and tiddl through
 # pip (Python stays for them), and the deemix CLI on Node.
 FROM mcr.microsoft.com/dotnet/aspnet:8.0-alpine AS runtime
-ARG YTDLP_VERSION=2026.08.19
+ARG YTDLP_VERSION=2026.12.12
 ARG TIDDL_VERSION=3.4.4
 ARG TARGETARCH
 RUN set -eux; \
