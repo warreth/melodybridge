@@ -49,6 +49,11 @@ public class ManualDownloadServiceTests
         /// <summary>Container the stub writes. ".webm" encodes a real one
         /// that TagLib cannot tag, which is the identity-warning case.</summary>
         public string OutputExtension { get; init; } = ".mp3";
+        /// <summary>Album tag the stub writes into the file, when set.</summary>
+        public string? Album { get; init; }
+        /// <summary>Track number tag the stub writes into the file, when set.</summary>
+        public int? TrackNumber { get; init; }
+        public string? LastOutputPath { get; private set; }
         /// <summary>Blocks the plugin until released, for concurrency tests.</summary>
         public TaskCompletionSource? Gate { get; init; }
         public int Entries => _entries;
@@ -104,6 +109,12 @@ public class ManualDownloadServiceTests
                 var path = Path.Combine(outputDirectory, $"{melodyId ?? "x"}{OutputExtension}");
                 if (OutputExtension == ".webm") WriteWebm(path);
                 else File.WriteAllBytes(path, TestAudio.MinimalMp3());
+                LastOutputPath = path;
+                if (Album is not null || TrackNumber is not null)
+                {
+                    TaglibHelper.WriteTags(path, album: Album,
+                        track: TrackNumber is > 0 ? (uint)TrackNumber.Value : null);
+                }
                 return new DownloaderDownloadResult(true, path, null);
             }
             finally
@@ -140,6 +151,26 @@ public class ManualDownloadServiceTests
             manager, registry,
             metadata ?? new StubMetadataResolver(null),
             NullLogger<ManualDownloadService>.Instance, throttle), manager);
+    }
+
+    /// <summary>The same service over a real settings row, so the file
+    /// name pattern under test is the library pattern from the database,
+    /// read the same way the playlist pipeline reads it.</summary>
+    private async Task<ManualDownloadService> ServiceWithPatternAsync(
+        IDownloader plugin, string pattern)
+    {
+        var dbPath = Path.Combine(_dir, $"settings-{Guid.NewGuid():N}.db");
+        var factory = new TestSqliteFactory(dbPath);
+        using (var db = factory.CreateDbContext())
+            await db.Database.EnsureCreatedAsync();
+        var settings = new SettingsStore(factory);
+        await settings.SetAsync(FileNamePattern.SettingKey, pattern);
+
+        var registry = new ListDownloaderRegistry(plugin);
+        var manager = new DownloadManager(registry, NullLogger<DownloadManager>.Instance);
+        return new ManualDownloadService(
+            manager, registry, new StubMetadataResolver(null),
+            NullLogger<ManualDownloadService>.Instance, settings: settings);
     }
 
     /// <summary>A real one second opus-in-webm, a container TagLib cannot tag.</summary>
@@ -530,6 +561,116 @@ public class ManualDownloadServiceTests
             Assert.That(result.FilePath, Is.Not.Null);
             Assert.That(File.Exists(result.FilePath!), Is.True);
             Assert.That(TaglibHelper.ReadMelodyId(result.FilePath!), Does.StartWith("manual-"));
+        });
+    }
+
+    [Test]
+    public async Task DownloadCandidate_CustomPattern_UsesAlbumAndTrackFromTheFileTags()
+    {
+        // The library pattern names playlist files with every token,
+        // album and track included. A manual download has no track row,
+        // so the tokens come from the tags the plugin left in the file.
+        var plugin = new StubPlugin
+        {
+            Album = "Random Access Memories",
+            TrackNumber = 3,
+            Hit = new DownloaderSearchHit(
+                "Get Lucky", "Daft Punk", "https://stub/1", TimeSpan.FromSeconds(2)),
+        };
+        var service = await ServiceWithPatternAsync(
+            plugin, "{track} - {artist} - {title} ({album})");
+        var outcome = await service.SearchAsync("Daft Punk - Get Lucky", DownloadQuality.Any);
+
+        var result = await service.DownloadCandidateAsync(
+            "Daft Punk - Get Lucky", outcome.Candidates.Single(), _dir, DownloadQuality.Any);
+
+        var expected = Path.Combine(
+            _dir, "03 - Daft Punk - Get Lucky (Random Access Memories).mp3");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Error);
+            Assert.That(result.FilePath, Is.EqualTo(expected));
+            Assert.That(Path.GetDirectoryName(result.FilePath!), Is.EqualTo(_dir));
+            Assert.That(File.Exists(expected), Is.True, "the file is on disk under the pattern name");
+        });
+    }
+
+    [Test]
+    public async Task DownloadUrl_SourcePattern_KeepsThePluginFileName()
+    {
+        // {source} is the explicit keep-the-plugin-name choice. The
+        // playlist pipeline leaves that file alone, and a manual
+        // download must not rename it to "Artist - Title" either.
+        var plugin = new StubPlugin();
+        var service = await ServiceWithPatternAsync(plugin, FileNamePattern.SourceToken);
+
+        var result = await service.DownloadUrlAsync(
+            "https://example.com/song", "Given Artist", "Given Title", _dir);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Error);
+            Assert.That(result.FilePath, Is.EqualTo(plugin.LastOutputPath),
+                "the plugin name is kept untouched");
+            Assert.That(Path.GetDirectoryName(result.FilePath!), Is.EqualTo(_dir));
+            Assert.That(Path.GetFileName(result.FilePath!), Does.StartWith("manual-"));
+            Assert.That(File.Exists(Path.Combine(_dir, "Given Artist - Given Title.mp3")), Is.False,
+                "no pattern name is invented over the source name");
+        });
+    }
+
+    [Test]
+    public async Task DownloadUrl_DefaultPattern_SanitizesForbiddenCharacters()
+    {
+        // Artist and title text reaches the file name verbatim through
+        // the pattern, so characters that are separators or reserved
+        // on some platform must become underscores, never a new folder
+        // or a file that Windows refuses.
+        var plugin = new StubPlugin();
+        var service = Service(plugin);
+
+        var result = await service.DownloadUrlAsync(
+            "https://example.com/song", "AC/DC: Live*", "Song? <One> \"Quote\" | Pipe", _dir);
+
+        var expected = Path.Combine(_dir, "AC_DC_ Live_ - Song_ _One_ _Quote_ _ Pipe.mp3");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Error);
+            Assert.That(result.FilePath, Is.EqualTo(expected));
+            Assert.That(Path.GetDirectoryName(result.FilePath!), Is.EqualTo(_dir),
+                "a slash in the artist must not escape into a subfolder");
+            Assert.That(File.Exists(expected), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task DownloadCandidate_TakenPlainName_GetsNumberedSuffixAndKeepsTheOtherFile()
+    {
+        // The plain pattern name is already taken in the folder. Like
+        // the playlist pipeline, the manual download takes the numbered
+        // name and the file that was there keeps its bytes.
+        var plugin = new StubPlugin
+        {
+            Hit = new DownloaderSearchHit(
+                "The Song", "The Artist", "https://stub/1", TimeSpan.FromSeconds(2)),
+        };
+        var service = Service(plugin);
+        var outcome = await service.SearchAsync("The Artist - The Song", DownloadQuality.Any);
+        var plain = Path.Combine(_dir, "The Artist - The Song.mp3");
+        await File.WriteAllTextAsync(plain, "do not touch");
+
+        var result = await service.DownloadCandidateAsync(
+            "The Artist - The Song", outcome.Candidates.Single(), _dir, DownloadQuality.Any);
+
+        var expected = Path.Combine(_dir, "The Artist - The Song (2).mp3");
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Success, Is.True, result.Error);
+            Assert.That(result.FilePath, Is.EqualTo(expected));
+            Assert.That(Path.GetDirectoryName(result.FilePath!), Is.EqualTo(_dir));
+            Assert.That(File.Exists(expected), Is.True);
+            Assert.That(File.ReadAllText(plain), Is.EqualTo("do not touch"),
+                "the file already holding the plain name is never overwritten");
         });
     }
 

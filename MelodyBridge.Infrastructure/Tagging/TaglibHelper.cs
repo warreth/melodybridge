@@ -361,6 +361,26 @@ public static class TaglibHelper
         }
     }
 
+    /// <summary>
+    /// The album and track number a file already carries, read in one open.
+    /// A manual download has no track row to take them from, so the file's
+    /// own tags are the only source for the {album} and {track} tokens.
+    /// An unreadable file, or a track number of zero, comes back as null.
+    /// </summary>
+    public static (string? Album, int? Track) ReadAlbumAndTrack(string filePath)
+    {
+        try
+        {
+            using var file = TagLib.File.Create(filePath);
+            var track = file.Tag.Track;
+            return (file.Tag.Album, track > 0 ? (int)track : null);
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
     private static string? ReadMelodyId(TagLib.File file)
     {
         // ID3v2 TXXX

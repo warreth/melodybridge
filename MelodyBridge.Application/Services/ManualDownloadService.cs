@@ -1,6 +1,7 @@
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Audio;
 using MelodyBridge.Infrastructure.Data;
+using MelodyBridge.Infrastructure.Files;
 using MelodyBridge.Infrastructure.Services;
 using MelodyBridge.Infrastructure.Tagging;
 using Microsoft.Extensions.DependencyInjection;
@@ -371,26 +372,32 @@ public sealed class ManualDownloadService
         }
 
         var extension = Path.GetExtension(path);
-        // The same pattern the playlist pipeline uses. An empty pattern
-        // keeps the plugin's own name.
+        // The same pattern the playlist pipeline uses, with the same
+        // tokens. A manual download has no track row, so {album} and
+        // {track} come from the tags the plugin left in the file; when
+        // the file carries none, Expand collapses those tokens exactly
+        // as it does for a playlist track without an album or position.
+        var (album, trackNumber) = TaglibHelper.ReadAlbumAndTrack(path);
         var pattern = _settings is null
             ? FileNamePattern.Default
             : await _settings.GetAsync(FileNamePattern.SettingKey, FileNamePattern.Default, ct);
-        var baseName = FileNamePattern.Expand(pattern, artist, title)
-            ?? (string.IsNullOrWhiteSpace(artist) ? title : $"{artist} - {title}");
-        var used = Directory.EnumerateFiles(directory).ToList();
-        var destination = SafeFileNames.UniqueFile(directory, baseName, extension, used);
-        if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(destination),
-                StringComparison.OrdinalIgnoreCase))
+        var baseName = FileNamePattern.Expand(pattern, artist, title, album, trackNumber);
+        // Null means the pattern asked to keep the plugin's name
+        // ({source}, or an empty pattern). The playlist pipeline keeps
+        // that name untouched, and so does this path.
+        if (baseName is not null)
         {
-            try
+            // Rename inside the folder the plugin wrote to, under the
+            // shared name lock, exactly as the playlist pipeline does.
+            // The supplied directory is only the fallback for a path
+            // without a folder.
+            var folder = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(folder)) folder = directory;
+            var (renamed, renameFailed) = await RenameToPatternAsync(
+                path, folder, baseName, extension, ct);
+            path = renamed;
+            if (renameFailed)
             {
-                File.Move(path, destination);
-                path = destination;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Could not rename manual download {Path}", path);
                 warning = AppendWarning(warning,
                     "The file kept its temporary name because renaming failed.");
             }
@@ -402,6 +409,57 @@ public sealed class ManualDownloadService
             : null;
         return new ManualDownloadResult(
             true, path, pluginName, null, warning, LibraryIdMissing: libraryIdMissing);
+    }
+
+    /// <summary>
+    /// Renames a downloaded file to the pattern name inside its own
+    /// folder. The plain name comes first, then the numbered suffixes
+    /// the playlist pipeline uses. A name that is taken stays taken:
+    /// this path has no track row that could prove the file there is
+    /// an orphan of the same song, so it never replaces another file.
+    /// Returns the path the file lives at now, and whether a move that
+    /// had to happen failed and the plugin name was kept.
+    /// </summary>
+    private async Task<(string Path, bool Failed)> RenameToPatternAsync(
+        string path, string folder, string baseName, string extension, CancellationToken ct)
+    {
+        for (var suffix = 1; suffix < 100; suffix++)
+        {
+            var candidate = suffix == 1
+                ? Path.Combine(folder, baseName + extension)
+                : Path.Combine(folder, $"{baseName} ({suffix}){extension}");
+            if (PlaylistStore.PathsEqual(candidate, path)) return (path, false);
+
+            using var scope = await PathLockTable.Shared.AcquireAsync(candidate, ct);
+            if (File.Exists(candidate)) continue;
+
+            try
+            {
+                File.Move(path, candidate);
+                return (candidate, false);
+            }
+            catch (IOException) when (suffix < 99)
+            {
+                // The name appeared between the check and the move: try
+                // the next suffix.
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not rename manual download {Path}", path);
+                return (path, true);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not rename manual download {Path}", path);
+                return (path, true);
+            }
+        }
+        _logger.LogWarning("Could not rename manual download {Path}: every numbered name is taken", path);
+        return (path, true);
     }
 
     private async Task<DownloadFallback?> ResolveFallbackAsync(
