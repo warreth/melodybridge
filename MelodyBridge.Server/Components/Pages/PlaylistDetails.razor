@@ -142,77 +142,15 @@ else
         </div>
     }
 
-    <section class="panel-card">
-        <div class="panel-header">
-            <div>
-                <h2>Tracks (@(playlist?.Tracks.Count ?? 0))</h2>
-            </div>
-            <div class="track-filters">
-                <input type="search" class="search-input" placeholder="Filter tracks…"
-                       value="@trackFilter" @oninput="OnFilterChanged" />
-                @if (attentionCount > 0)
-                {
-                    <button class="filter-chip @(attentionOnly ? "active" : "")"
-                            @onclick="ToggleAttentionOnly"
-                            aria-pressed="@(attentionOnly ? "true" : "false")"
-                            title="Only failed tracks and tracks waiting for a quality or dedup decision">
-                        Needs attention (@attentionCount)
-                    </button>
-                }
-            </div>
-        </div>
-        @if (downloadedCount > 0 && reviewCount > 0)
-        {
-            <div class="hint-box review-banner">
-                <Icon Name="alert" Size="16" class="inline-icon" />
-                @reviewSummaryLead a quality decision: the length differs from the playlist, or
-                the bitrate looks inflated. Use <strong>Keep</strong> on the row to accept the
-                file, or <strong>Retry</strong> to download it from another provider.
-                <a href="/attention?kind=review">Review all</a>
-            </div>
-        }
-        @if ((playlist?.Tracks.Count ?? 0) == 0)
-        {
-            <div class="empty-state">No tracks in this snapshot. Refresh the playlist.</div>
-        }
-        else
-        {
-            <TrackTable Tracks="@TrackRows"
-                        ResetKey="@playlist?.Id"
-                        ShowFilenameColumn="@showFilenameColumn"
-                        ShowArchiveState="@HasDefaultArchiveTarget"
-                        ArchiveStates="@archiveStates"
-                        Busy="@busy"
-                        OnVisibleTracksChanged="OnVisibleTracksChanged"
-                        QueueLabel="@TrackQueueLabel"
-                        WarningResolver="@EffectiveTrackWarning"
-                        OnRetry="RetryTrack"
-                        OnChooseSource="OpenSourcePicker"
-                        OnResolveReview="ResolveDedupReview"
-                        OnQualityReview="ResolveQualityReview"
-                        OnRemove="RemoveTrack"
-                        OnArchiveAction="OpenArchiveDialog"
-                        OnWarning="OpenArchiveDialog" />
-        }
-    </section>
-
-    @if (playlist?.IsSystemLiked == true)
-    {
-        <LikedSongsPanel ShowAdvanced="Mode.IsAdvanced" />
-    }
-    <LikedSongsMigrationCard PlaylistId="@playlist!.Id"
-                             ShowAdvanced="Mode.IsAdvanced" />
-
-    <section class="settings-card playlist-settings-card">
-        <div class="settings-head">
-            <div>
-                <span class="eyebrow">Settings</span>
-                <div class="title-with-help">
-                    <h2>Playlist setup</h2>
-                    <HelpTip Path="guide.html#downloads" Text="Quality, archive copy, auto-sync schedule and sync mode for this playlist. Changes save themselves." />
-                </div>
-                <p class="panel-description">Only the parts that differ from the app defaults need a change here.</p>
-            </div>
+    @* Playlist setup sits above the tracks behind one disclosure: the
+       collapsed bar shows the current values, so reaching the controls
+       never means scrolling past the whole track list, and the tracks
+       stay the first thing on the page when it is folded away. Native
+       details keeps keyboard and screen reader behavior. *@
+    <details class="settings-card playlist-settings-card playlist-setup-details">
+        <summary class="playlist-setup-summary">
+            <span class="playlist-setup-title">Playlist setup</span>
+            <span class="playlist-setup-summary-text">@SetupSummaryLine</span>
             @if (saveState != SaveState.Idle)
             {
                 <span class="save-state @saveState.ToString().ToLowerInvariant()">
@@ -224,6 +162,14 @@ else
                     })
                 </span>
             }
+        </summary>
+        <div class="settings-head">
+            <div>
+                <div class="title-with-help">
+                    <p class="panel-description">Only the parts that differ from the app defaults need a change here.</p>
+                    <HelpTip Path="guide.html#downloads" Text="Quality, archive copy, auto-sync schedule and sync mode for this playlist. Changes save themselves." />
+                </div>
+            </div>
         </div>
 
         <div class="playlist-settings-columns">
@@ -542,7 +488,69 @@ else
                 </button>
             </div>
         }
+    </details>
+
+    <section class="panel-card">
+        <div class="panel-header">
+            <div>
+                <h2>Tracks (@(playlist?.Tracks.Count ?? 0))</h2>
+            </div>
+            <div class="track-filters">
+                <input type="search" class="search-input" placeholder="Filter tracks…"
+                       value="@trackFilter" @oninput="OnFilterChanged" />
+                @if (attentionCount > 0)
+                {
+                    <button class="filter-chip @(attentionOnly ? "active" : "")"
+                            @onclick="ToggleAttentionOnly"
+                            aria-pressed="@(attentionOnly ? "true" : "false")"
+                            title="Only failed tracks and tracks waiting for a quality or dedup decision">
+                        Needs attention (@attentionCount)
+                    </button>
+                }
+            </div>
+        </div>
+        @if (downloadedCount > 0 && reviewCount > 0)
+        {
+            <div class="hint-box review-banner">
+                <Icon Name="alert" Size="16" class="inline-icon" />
+                @reviewSummaryLead a quality decision: the length differs from the playlist, or
+                the bitrate looks inflated. Use <strong>Keep</strong> on the row to accept the
+                file, or <strong>Retry</strong> to download it from another provider.
+                <a href="/attention?kind=review">Review all</a>
+            </div>
+        }
+        @if ((playlist?.Tracks.Count ?? 0) == 0)
+        {
+            <div class="empty-state">No tracks in this snapshot. Refresh the playlist.</div>
+        }
+        else
+        {
+            <TrackTable Tracks="@TrackRows"
+                        ResetKey="@playlist?.Id"
+                        ShowFilenameColumn="@showFilenameColumn"
+                        ShowArchiveState="@HasDefaultArchiveTarget"
+                        ArchiveStates="@archiveStates"
+                        Busy="@busy"
+                        OnVisibleTracksChanged="OnVisibleTracksChanged"
+                        QueueLabel="@TrackQueueLabel"
+                        WarningResolver="@EffectiveTrackWarning"
+                        OnRetry="RetryTrack"
+                        OnChooseSource="OpenSourcePicker"
+                        OnResolveReview="ResolveDedupReview"
+                        OnQualityReview="ResolveQualityReview"
+                        OnRemove="RemoveTrack"
+                        OnArchiveAction="OpenArchiveDialog"
+                        OnWarning="OpenArchiveDialog" />
+        }
     </section>
+
+    @if (playlist?.IsSystemLiked == true)
+    {
+        <LikedSongsPanel ShowAdvanced="Mode.IsAdvanced" />
+    }
+    <LikedSongsMigrationCard PlaylistId="@playlist!.Id"
+                             ShowAdvanced="Mode.IsAdvanced" />
+
 
 
     <SourcePicker Request="pickerRequest" OnClose="CloseSourcePicker" />
@@ -808,6 +816,23 @@ else
 
     /// <summary>The Pause/Cancel pair replaces Download missing while a run is live.</summary>
     private bool DownloadGroupVisible => run is { State: not Application.Services.DownloadRunState.Finished };
+
+    /// <summary>Current values on the collapsed setup disclosure, so the
+    /// folded bar still answers what this playlist is set to. Publishing
+    /// is left out for the Downloads playlist, which has no such toggle.</summary>
+    private string SetupSummaryLine
+    {
+        get
+        {
+            var parts = new List<string> { QualityLabel(editQuality) };
+            if (!string.IsNullOrWhiteSpace(editTargetDirectory))
+                parts.Add(editTargetDirectory);
+            if (playlist?.IsSystemDownloads != true)
+                parts.Add(editPublishToMediaServer ? "publishing on" : "publishing off");
+            parts.Add(editSchedule.Describe());
+            return string.Join(" · ", parts);
+        }
+    }
 
     private Application.Services.DownloadRunState CurrentRunState
         => run?.State ?? Application.Services.DownloadRunState.Finished;
