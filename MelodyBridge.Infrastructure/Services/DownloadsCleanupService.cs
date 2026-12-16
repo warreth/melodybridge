@@ -139,7 +139,7 @@ public sealed class DownloadsCleanupService
         {
             var total = rows
                 .Where(track => track.DownloadStatus == "downloaded")
-                .Sum(track => track.FileSizeBytes ?? 0);
+                .Sum(EffectiveSizeBytes);
             foreach (var track in rows)
             {
                 if (total <= maxBytes) break;
@@ -148,7 +148,11 @@ public sealed class DownloadsCleanupService
                 {
                     continue;
                 }
-                total -= track.FileSizeBytes ?? 0;
+                var size = EffectiveSizeBytes(track);
+                // A row that frees nothing does not belong in a size pass:
+                // deleting it only loses the track without moving the total.
+                if (size == 0) continue;
+                total -= size;
                 candidates.Add(track.Id);
             }
         }
@@ -336,11 +340,12 @@ public sealed class DownloadsCleanupService
                         keepPaths.Add(ownerCopy.Path!);
 
                     // The other playlist still uses this recording but has no
-                    // audio of its own, for example a liked track whose one
-                    // higher-quality download failed. Deleting the Downloads
+                    // usable primary file of its own, for example a liked
+                    // track whose one higher-quality download failed, or a
+                    // row holding only an archive copy. Deleting the Downloads
                     // copy would leave the user without the track, so the
                     // owner adopts the file it already has and stays playable.
-                    if (!OwnerHasAFile(ownerRow, ownerCopies)
+                    if (!OwnerHasPrimaryFile(ownerRow)
                         && track.CurrentPath is { Length: > 0 } adopted
                         && File.Exists(adopted))
                     {
@@ -529,13 +534,30 @@ public sealed class DownloadsCleanupService
         return null;
     }
 
-    private static bool OwnerHasAFile(
-        TrackEntity owner, IReadOnlyList<TrackArchiveCopyEntity> ownerCopies)
+    // An archive copy alone does not count: sync needs a usable primary
+    // file, so an owner with only archive copies still adopts the Downloads
+    // primary instead of losing the last playable copy.
+    private static bool OwnerHasPrimaryFile(TrackEntity owner)
+        => owner.CurrentPath is { Length: > 0 } current && File.Exists(current);
+
+    /// <summary>The size the cap counts: the measured DB size, or the real
+    /// file size when the row was never measured. A missing file counts 0.</summary>
+    private static long EffectiveSizeBytes(TrackEntity track)
     {
-        if (owner.CurrentPath is { Length: > 0 } current && File.Exists(current)) return true;
-        if (owner.ArchivePath is { Length: > 0 } archive && File.Exists(archive)) return true;
-        return ownerCopies.Any(copy =>
-            copy.Path is { Length: > 0 } path && File.Exists(path));
+        if (track.FileSizeBytes is > 0) return track.FileSizeBytes.Value;
+        if (track.CurrentPath is { Length: > 0 } path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists) return info.Length;
+            }
+            catch
+            {
+                // An unreadable path counts as no size, like a missing file.
+            }
+        }
+        return 0;
     }
 
     private static bool SameTitle(TrackEntity first, TrackEntity second)

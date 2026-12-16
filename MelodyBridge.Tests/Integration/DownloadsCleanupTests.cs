@@ -661,4 +661,119 @@ public class DownloadsCleanupTests
             Assert.That(File.Exists(newest), Is.True);
         });
     }
+
+    [Test]
+    public async Task SizeCap_UnknownDbSize_CountsTheRealFileSize()
+    {
+        await _rig.Downloads.EnsureAsync();
+        var source = _rig.AudioFile("cleanup-size-unknown", "flac");
+        var folder = Path.Combine(_rig.MusicPath, "Downloads");
+        var oldest = DownloadsTestRig.Place(
+            source, folder, "Oldest.flac", "size-u1", "USRCLEANUP21");
+        var newest = DownloadsTestRig.Place(
+            source, folder, "Newest.flac", "size-u2", "USRCLEANUP22");
+        await _rig.Downloads.UpdateSettingsAsync(
+            retentionDays: 0, maxBytes: new FileInfo(newest).Length, ct: CancellationToken.None);
+        var oldRow = await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Oldest", "size-u1", oldest,
+            isrc: "USRCLEANUP21", lastSeen: DateTime.UtcNow.AddDays(-10));
+        var newRow = await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Newest", "size-u2", newest,
+            isrc: "USRCLEANUP22", lastSeen: DateTime.UtcNow);
+
+        // A row whose size was never measured must not read as free space.
+        await using (var db = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var stored = await db.Tracks.FirstAsync(t => t.Id == oldRow.Id);
+            stored.FileSizeBytes = null;
+            await db.SaveChangesAsync();
+        }
+
+        await _rig.Cleanup.RunAsync();
+
+        await using var check = await _rig.DbFactory.CreateDbContextAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Tracks.Any(t => t.Id == oldRow.Id), Is.False,
+                "the disk is over the cap, so the oldest file goes even though its DB size is missing");
+            Assert.That(check.Tracks.Any(t => t.Id == newRow.Id), Is.True);
+            Assert.That(File.Exists(oldest), Is.False);
+            Assert.That(File.Exists(newest), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task SizeCap_ZeroByteOldestFile_IsNotDeletedForSize()
+    {
+        await _rig.Downloads.EnsureAsync();
+        var source = _rig.AudioFile("cleanup-size-zero", "flac");
+        var folder = Path.Combine(_rig.MusicPath, "Downloads");
+        Directory.CreateDirectory(folder);
+        var zeroPath = Path.Combine(folder, "Empty.flac");
+        File.WriteAllBytes(zeroPath, Array.Empty<byte>());
+        var big = DownloadsTestRig.Place(
+            source, folder, "Big.flac", "size-z2", "USRCLEANUP24");
+        await _rig.Downloads.UpdateSettingsAsync(
+            retentionDays: 0, maxBytes: new FileInfo(big).Length - 1, ct: CancellationToken.None);
+        var zeroRow = await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Empty", "size-z1", zeroPath,
+            lastSeen: DateTime.UtcNow.AddDays(-10));
+        var bigRow = await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Big", "size-z2", big,
+            isrc: "USRCLEANUP24", lastSeen: DateTime.UtcNow);
+
+        await _rig.Cleanup.RunAsync();
+
+        await using var check = await _rig.DbFactory.CreateDbContextAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.Tracks.Any(t => t.Id == bigRow.Id), Is.False,
+                "the file that frees space is the one over the cap");
+            Assert.That(check.Tracks.Any(t => t.Id == zeroRow.Id), Is.True,
+                "deleting a zero byte file frees nothing, so the size pass leaves it");
+            Assert.That(File.Exists(zeroPath), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task PromotedTrackWithOnlyAnArchiveCopy_AdoptsTheDownloadsPrimary()
+    {
+        await _rig.Downloads.EnsureAsync();
+        await _rig.Downloads.UpdateSettingsAsync(
+            retentionDays: 7, maxBytes: 0, ct: CancellationToken.None);
+
+        var keep = await _rig.AddPlaylistAsync("Keep", quality: "preset:lossless");
+        var source = _rig.AudioFile("cleanup-adopt-archive", "flac");
+        var downloadsPath = DownloadsTestRig.Place(
+            source, Path.Combine(_rig.MusicPath, "Downloads"), "Adopted.flac",
+            "adopt-arch-1", "USRCLEANUP31");
+        var archivePath = DownloadsTestRig.Place(
+            source, Path.Combine(_rig.MusicPath, "KeepArchive"), "Adopted.flac",
+            "adopt-arch-1", "USRCLEANUP31");
+        var missingKeepPath = Path.Combine(_rig.MusicPath, "Keep", "Adopted.flac");
+
+        var downloadsRow = await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Adopted", "adopt-arch-1", downloadsPath,
+            isrc: "USRCLEANUP31", addedAt: DateTime.UtcNow.AddDays(-30));
+        var keepRow = await _rig.AddTrackAsync(
+            keep.Id, "Artist", "Adopted", "adopt-arch-1", missingKeepPath,
+            isrc: "USRCLEANUP31", origin: TrackOrigins.MediaServer, pinned: true,
+            downloadStatus: "failed", archivePath: archivePath);
+
+        var result = await _rig.Cleanup.RunAsync();
+
+        await using var check = await _rig.DbFactory.CreateDbContextAsync();
+        var adopted = await check.Tracks.AsNoTracking().FirstAsync(t => t.Id == keepRow.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.TracksRemoved, Is.EqualTo(1));
+            Assert.That(check.Tracks.Any(t => t.Id == downloadsRow.Id), Is.False,
+                "the Downloads row goes");
+            Assert.That(File.Exists(downloadsPath), Is.True,
+                "an archive copy alone is not a usable primary, so the Downloads file stays");
+            Assert.That(adopted.CurrentPath, Is.EqualTo(downloadsPath));
+            Assert.That(adopted.DownloadStatus, Is.EqualTo("downloaded"));
+            Assert.That(File.Exists(archivePath), Is.True, "the archive copy stays too");
+        });
+    }
 }
