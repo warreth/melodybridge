@@ -3,6 +3,7 @@ using Bunit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using MelodyBridge.Application.Services.Tasks;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Services;
@@ -407,6 +408,19 @@ public class RecomputeFactsTests
         ctx.Services.AddSingleton<Application.Services.DownloadCoordinator>();
         ctx.Services.AddSingleton<Application.Services.IDownloadCoordinator>(
             sp => sp.GetRequiredService<Application.Services.DownloadCoordinator>());
+        // The Advanced page injects the task registry for its rename
+        // pass. This test never starts a task, but the registration is
+        // the real registry over the real renamer, not a stub.
+        ctx.Services.AddSingleton(new LoopHeartbeatStore());
+        ctx.Services.AddSingleton(new TaskHistoryStore(_factory));
+        ctx.Services.AddSingleton<ITaskRegistry>(sp => new TaskRegistry(
+            new IBackgroundTask[]
+            {
+                new FileRenameTask(sp.GetRequiredService<FileNameRenamer>()),
+            },
+            sp.GetRequiredService<TaskHistoryStore>(), _factory,
+            sp.GetRequiredService<LoopHeartbeatStore>(),
+            NullLogger<TaskRegistry>.Instance));
 
         // Act: the page must render the button and clicking it must invoke
         // the real store (0 stale tracks here -> the "0 track(s)" toast).
