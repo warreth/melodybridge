@@ -18,21 +18,25 @@ public class SyncJobSchedulingBackgroundService : BackgroundService
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<SyncJobSchedulingBackgroundService> _logger;
+    private readonly LoopHeartbeatStore? _heartbeats;
 
     /// <summary>Check cadence; each job's own schedule decides what is due.</summary>
     internal virtual TimeSpan PollInterval => TimeSpan.FromMinutes(1);
 
     public SyncJobSchedulingBackgroundService(
         IServiceProvider serviceProvider,
-        ILogger<SyncJobSchedulingBackgroundService> logger)
+        ILogger<SyncJobSchedulingBackgroundService> logger,
+        LoopHeartbeatStore? heartbeats = null)
     {
         _serviceProvider = serviceProvider;
         _logger = logger;
+        _heartbeats = heartbeats;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("Sync job scheduling service started");
+        _heartbeats?.Beat(LoopHeartbeatStore.Keys.SyncJobScheduler);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -47,6 +51,8 @@ public class SyncJobSchedulingBackgroundService : BackgroundService
                 var ruleProfiles = await scope.ServiceProvider
                     .GetRequiredService<SyncRuleProfileStore>()
                     .GetAllAsync(stoppingToken);
+
+                _heartbeats?.Beat(LoopHeartbeatStore.Keys.SyncJobScheduler);
 
                 await using var db = await dbFactory.CreateDbContextAsync(stoppingToken);
                 var jobs = await db.SyncJobs.AsNoTracking().ToListAsync(stoppingToken);

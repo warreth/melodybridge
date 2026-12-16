@@ -17,12 +17,15 @@ public sealed class EndpointManifestRefresher : BackgroundService
 
     private readonly EndpointCatalog _catalog;
     private readonly ILogger<EndpointManifestRefresher> _logger;
+    private readonly MelodyBridge.Infrastructure.Services.LoopHeartbeatStore? _heartbeats;
 
     public EndpointManifestRefresher(
-        EndpointCatalog catalog, ILogger<EndpointManifestRefresher> logger)
+        EndpointCatalog catalog, ILogger<EndpointManifestRefresher> logger,
+        MelodyBridge.Infrastructure.Services.LoopHeartbeatStore? heartbeats = null)
     {
         _catalog = catalog;
         _logger = logger;
+        _heartbeats = heartbeats;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -36,10 +39,12 @@ public sealed class EndpointManifestRefresher : BackgroundService
             return;
         }
 
+        _heartbeats?.Beat(MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.EndpointManifest);
         using var timer = new PeriodicTimer(Interval);
         do
         {
             var result = await _catalog.RefreshAsync(stoppingToken);
+            _heartbeats?.Beat(MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.EndpointManifest);
             if (result.Error is not null)
                 _logger.LogDebug("Endpoint manifest refresh: {Error}", result.Error);
         }

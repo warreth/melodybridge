@@ -70,8 +70,27 @@ public sealed class FileNameRenamer
         return plan.Summary;
     }
 
+    // One rename pass at a time: the Advanced page button and the Tasks
+    // page button resolve to the same singleton, and two passes planning
+    // from one snapshot would rename the same files twice.
+    private readonly SemaphoreSlim _runGate = new(1, 1);
+
     /// <summary>Renames the planned files and updates their rows.</summary>
     public async Task<RenameFilesReport> RenameAsync(CancellationToken ct = default)
+    {
+        if (!await _runGate.WaitAsync(0, ct))
+            throw new InvalidOperationException("A file rename pass is already running.");
+        try
+        {
+            return await RenameCoreAsync(ct);
+        }
+        finally
+        {
+            _runGate.Release();
+        }
+    }
+
+    private async Task<RenameFilesReport> RenameCoreAsync(CancellationToken ct)
     {
         var plan = await BuildPlanAsync(ct);
         var summary = plan.Summary;

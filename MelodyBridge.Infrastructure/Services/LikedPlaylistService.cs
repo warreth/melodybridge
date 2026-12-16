@@ -234,18 +234,22 @@ public sealed class LikedPlaylistService
     /// <summary>Source refresh cadence for the background scheduler.</summary>
     public static readonly TimeSpan SourceAutoSyncInterval = TimeSpan.FromHours(1);
 
-    /// <summary>Sources whose automatic refresh is due.</summary>
+    /// <summary>Sources whose automatic refresh is due. ForceAll (a manual
+    /// pass from the Tasks page) drops the due check but keeps every other
+    /// rule, so a manual run syncs the same sources a due cycle would.</summary>
     public async Task<List<PlaylistSourceEntity>> GetDueAutoSyncSourcesAsync(
-        DateTime now, CancellationToken ct = default)
+        DateTime now, CancellationToken ct = default, bool forceAll = false)
     {
         var cutoff = now - SourceAutoSyncInterval;
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await db.PlaylistSources.AsNoTracking()
+        var query = db.PlaylistSources.AsNoTracking()
             .Where(source => source.PlaylistEntityId == SystemPlaylists.LikedId
                 && source.AutoSyncEnabled
-                && !source.SourceUrl.StartsWith("media:")
-                && (source.LastAttemptAt ?? source.LastSyncedAt ?? source.CreatedAt) <= cutoff)
-            .ToListAsync(ct);
+                && !source.SourceUrl.StartsWith("media:"));
+        if (!forceAll)
+            query = query.Where(source =>
+                (source.LastAttemptAt ?? source.LastSyncedAt ?? source.CreatedAt) <= cutoff);
+        return await query.ToListAsync(ct);
     }
 
     /// <summary>Media-server connections whose hearts sync with Liked Songs.</summary>

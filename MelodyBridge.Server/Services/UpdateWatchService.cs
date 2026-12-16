@@ -10,13 +10,15 @@ namespace MelodyBridge.Server.Services;
 /// </summary>
 public sealed class UpdateWatchService(
     UpdateService updates,
-    ILogger<UpdateWatchService> logger) : BackgroundService
+    ILogger<UpdateWatchService> logger,
+    MelodyBridge.Infrastructure.Services.LoopHeartbeatStore? heartbeats = null) : BackgroundService
 {
     private static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan Interval = TimeSpan.FromHours(24);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        heartbeats?.Beat(MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.UpdateWatch);
         try
         {
             await Task.Delay(StartupDelay, stoppingToken);
@@ -32,6 +34,7 @@ public sealed class UpdateWatchService(
             {
                 await updates.EnsureReleaseNotesAsync(stoppingToken);
                 await updates.CheckAndNotifyAsync(stoppingToken);
+                heartbeats?.Beat(MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.UpdateWatch);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

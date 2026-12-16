@@ -17,21 +17,25 @@ public class ScanSchedulingBackgroundService : BackgroundService
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<ScanSchedulingBackgroundService> _logger;
+    private readonly LoopHeartbeatStore? _heartbeats;
 
     /// <summary>Fixed cadence: each location's own schedule decides what is due.</summary>
     internal virtual TimeSpan PollInterval => TimeSpan.FromSeconds(60);
 
     public ScanSchedulingBackgroundService(
         IServiceProvider serviceProvider,
-        ILogger<ScanSchedulingBackgroundService> logger)
+        ILogger<ScanSchedulingBackgroundService> logger,
+        LoopHeartbeatStore? heartbeats = null)
     {
         _serviceProvider = serviceProvider;
         _logger = logger;
+        _heartbeats = heartbeats;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("Scan scheduling service started");
+        _heartbeats?.Beat(LoopHeartbeatStore.Keys.ScanScheduler);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -45,6 +49,8 @@ public class ScanSchedulingBackgroundService : BackgroundService
                 var dbFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>();
                 var scanner = scope.ServiceProvider.GetRequiredService<ILibraryScanner>();
                 var failures = scope.ServiceProvider.GetService<IBackgroundFailureSink>();
+
+                _heartbeats?.Beat(LoopHeartbeatStore.Keys.ScanScheduler);
 
                 await using var db = await dbFactory.CreateDbContextAsync(stoppingToken);
                 var locations = await db.ScanLocations.ToListAsync(stoppingToken);

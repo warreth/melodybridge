@@ -418,8 +418,9 @@ public partial class PlaylistStore
         => _queries.UpdateStoragePolicyAsync(
             playlistId, usePlaylistSubfolder, publishToMediaServer, allowCrossDiskPublishCopy, ct);
 
-    public Task<List<PlaylistEntity>> GetDueForAutoSyncAsync(CancellationToken ct = default)
-        => _queries.GetDueForAutoSyncAsync(ct);
+    public Task<List<PlaylistEntity>> GetDueForAutoSyncAsync(
+        CancellationToken ct = default, bool forceAll = false)
+        => _queries.GetDueForAutoSyncAsync(ct, forceAll);
 
     /// <summary>Stamps an auto-sync attempt (success or failure).</summary>
     public Task RecordSyncAttemptAsync(string playlistId, CancellationToken ct = default)

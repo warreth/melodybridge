@@ -12,7 +12,8 @@ namespace MelodyBridge.Server.Services;
 /// </summary>
 public sealed class MediaServerStatusWatcher(
     IMediaServerStatusProbe probe,
-    ILogger<MediaServerStatusWatcher> logger) : BackgroundService
+    ILogger<MediaServerStatusWatcher> logger,
+    MelodyBridge.Infrastructure.Services.LoopHeartbeatStore? heartbeats = null) : BackgroundService
 {
     /// <summary>How often the servers are asked. A status light does not
     /// need to be fresh to the second, and a server that is offline
@@ -27,6 +28,7 @@ public sealed class MediaServerStatusWatcher(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        heartbeats?.Beat(MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.MediaServerStatus);
         try
         {
             await Task.Delay(StartupDelay, stoppingToken);
@@ -37,6 +39,7 @@ public sealed class MediaServerStatusWatcher(
                     // The probe keeps its own short cache, so this only
                     // asks the servers again when the answer went stale.
                     await probe.SnapshotAsync(ct: stoppingToken);
+                    heartbeats?.Beat(MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.MediaServerStatus);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {

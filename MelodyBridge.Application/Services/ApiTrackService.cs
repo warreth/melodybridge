@@ -39,17 +39,21 @@ public sealed class ApiJobWorker : BackgroundService
     private readonly ApiJobQueue _queue;
     private readonly IServiceScopeFactory _scopes;
     private readonly ILogger<ApiJobWorker> _logger;
+    private readonly LoopHeartbeatStore? _heartbeats;
 
     public ApiJobWorker(
-        ApiJobQueue queue, IServiceScopeFactory scopes, ILogger<ApiJobWorker> logger)
+        ApiJobQueue queue, IServiceScopeFactory scopes, ILogger<ApiJobWorker> logger,
+        LoopHeartbeatStore? heartbeats = null)
     {
         _queue = queue;
         _scopes = scopes;
         _logger = logger;
+        _heartbeats = heartbeats;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _heartbeats?.Beat(LoopHeartbeatStore.Keys.ApiJobWorker);
         while (!stoppingToken.IsCancellationRequested)
         {
             string jobId;
@@ -67,6 +71,7 @@ public sealed class ApiJobWorker : BackgroundService
                 using var scope = _scopes.CreateScope();
                 var service = scope.ServiceProvider.GetRequiredService<ApiTrackService>();
                 await service.ProcessJobAsync(jobId, stoppingToken);
+                _heartbeats?.Beat(LoopHeartbeatStore.Keys.ApiJobWorker);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

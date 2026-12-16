@@ -12,20 +12,25 @@ public sealed class PlaylistCoverWarmupService : BackgroundService
 {
     private readonly PlaylistCoverStore _covers;
     private readonly ILogger<PlaylistCoverWarmupService> _logger;
+    private readonly LoopHeartbeatStore? _heartbeats;
 
     public PlaylistCoverWarmupService(
-        PlaylistCoverStore covers, ILogger<PlaylistCoverWarmupService> logger)
+        PlaylistCoverStore covers, ILogger<PlaylistCoverWarmupService> logger,
+        LoopHeartbeatStore? heartbeats = null)
     {
         _covers = covers;
         _logger = logger;
+        _heartbeats = heartbeats;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _heartbeats?.Beat(LoopHeartbeatStore.Keys.CoverWarmup);
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
             await _covers.WarmMissingAsync(stoppingToken);
+            _heartbeats?.Beat(LoopHeartbeatStore.Keys.CoverWarmup);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

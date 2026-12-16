@@ -719,7 +719,8 @@ internal sealed class PlaylistQueries
     /// saved by an older build in between gets one more interval run).
     /// Used by the background scheduler.
     /// </summary>
-    public async Task<List<PlaylistEntity>> GetDueForAutoSyncAsync(CancellationToken ct = default)
+    public async Task<List<PlaylistEntity>> GetDueForAutoSyncAsync(
+        CancellationToken ct = default, bool forceAll = false)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var now = DateTimeOffset.UtcNow;
@@ -730,6 +731,8 @@ internal sealed class PlaylistQueries
                         // File imports have no live source to pull: never due.
                         && !p.SourceUrl.StartsWith("spotify:import:"))
             .ToListAsync(ct);
+
+        if (forceAll) return candidates;
 
         return candidates
             .Where(p =>

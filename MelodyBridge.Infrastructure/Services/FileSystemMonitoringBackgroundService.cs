@@ -16,6 +16,7 @@ public class FileSystemMonitoringBackgroundService : BackgroundService
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<FileSystemMonitoringBackgroundService> _logger;
+    private readonly LoopHeartbeatStore? _heartbeats;
     private IFileSystemMonitor? _monitor;
     private ITrackClaimRegistry? _claims;
 
@@ -30,10 +31,12 @@ public class FileSystemMonitoringBackgroundService : BackgroundService
 
     public FileSystemMonitoringBackgroundService(
         IServiceProvider serviceProvider,
-        ILogger<FileSystemMonitoringBackgroundService> logger)
+        ILogger<FileSystemMonitoringBackgroundService> logger,
+        LoopHeartbeatStore? heartbeats = null)
     {
         _serviceProvider = serviceProvider;
         _logger = logger;
+        _heartbeats = heartbeats;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -51,6 +54,7 @@ public class FileSystemMonitoringBackgroundService : BackgroundService
 
             // Initial load of monitored paths
             await LoadMonitoredPathsAsync(stoppingToken);
+            _heartbeats?.Beat(LoopHeartbeatStore.Keys.FileMonitoring);
 
             // Check for new/removed monitored paths every 30 seconds and flush any deferred scans once downloads finish.
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
@@ -59,6 +63,7 @@ public class FileSystemMonitoringBackgroundService : BackgroundService
                 try
                 {
                     await LoadMonitoredPathsAsync(stoppingToken);
+                    _heartbeats?.Beat(LoopHeartbeatStore.Keys.FileMonitoring);
                     FlushDeferredScans();
                 }
                 catch (Exception ex)

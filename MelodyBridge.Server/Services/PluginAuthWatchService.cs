@@ -27,21 +27,26 @@ public sealed class PluginAuthWatchService : BackgroundService
     private readonly Dictionary<string, string> _toasted = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _toastGate = new();
 
+    private readonly MelodyBridge.Infrastructure.Services.LoopHeartbeatStore? _heartbeats;
+
     public PluginAuthWatchService(
         IDownloaderRegistry registry,
         PluginAuthMonitor monitor,
         NotificationService notifications,
-        ILogger<PluginAuthWatchService> logger)
+        ILogger<PluginAuthWatchService> logger,
+        MelodyBridge.Infrastructure.Services.LoopHeartbeatStore? heartbeats = null)
     {
         _registry = registry;
         _monitor = monitor;
         _notifications = notifications;
         _logger = logger;
+        _heartbeats = heartbeats;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _monitor.Changed += SyncToasts;
+        _heartbeats?.Beat(MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.PluginAuth);
         try
         {
             await Task.Delay(StartupDelay, stoppingToken);
@@ -49,6 +54,7 @@ public sealed class PluginAuthWatchService : BackgroundService
             do
             {
                 await SweepAsync(stoppingToken);
+                _heartbeats?.Beat(MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.PluginAuth);
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
         }

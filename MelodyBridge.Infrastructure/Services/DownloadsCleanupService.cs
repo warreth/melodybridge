@@ -59,7 +59,25 @@ public sealed class DownloadsCleanupService
         _archiveCopies = archiveCopies;
     }
 
+    // One cleanup pass at a time, process-wide: the hourly scheduler and
+    // a manual run from the Tasks page must never delete side by side.
+    // A caller that loses the gate gets an empty result, not a queue wait.
+    private static readonly SemaphoreSlim RunGate = new(1, 1);
+
     public async Task<DownloadsCleanupResult> RunAsync(CancellationToken ct = default)
+    {
+        if (!await RunGate.WaitAsync(0, ct)) return new DownloadsCleanupResult(0, 0, 0, false);
+        try
+        {
+            return await RunCoreAsync(ct);
+        }
+        finally
+        {
+            RunGate.Release();
+        }
+    }
+
+    private async Task<DownloadsCleanupResult> RunCoreAsync(CancellationToken ct)
     {
         var playlist = await _downloads.GetAsync(ct);
         if (playlist is null) return new DownloadsCleanupResult(0, 0, 0, false);
