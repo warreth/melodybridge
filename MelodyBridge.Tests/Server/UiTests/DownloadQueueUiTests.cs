@@ -197,7 +197,7 @@ public class DownloadQueueUiTests
                 "the finished run refreshes the rows on its own");
             Assert.That(RowText(cut, "Alpha"), Does.Contain("downloaded"));
             Assert.That(RowText(cut, "Beta"), Does.Contain("downloaded"));
-            Assert.That(cut.Markup, Does.Contain("3 / 3"),
+            Assert.That(cut.Markup, Does.Contain("3 of 3 downloaded"),
                 "the downloaded counter follows the refresh too");
         });
     }
