@@ -127,6 +127,92 @@ public class JumoDownloaderTests
         Assert.That(albumRequests[1], Does.Contain("track_offset=2"));
     }
 
+    private static JumoDownloader CreateDownloader(StubJumoHandler handler)
+        => new(
+            new JumoClient(
+                new HttpClient(handler),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<JumoClient>.Instance,
+                (_, _) => Task.CompletedTask),
+            new StubPluginConfig(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<JumoDownloader>.Instance);
+
+    private static HttpResponseMessage StatusText(int status, string body)
+        => new((HttpStatusCode)status)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "text/plain"),
+        };
+
+    [Test]
+    public async Task DownloadAsync_Descriptor502Once_Then200_Succeeds()
+    {
+        // The first descriptor answer is a plain gateway error page, as an
+        // upstream proxy would send; the retry must fetch a fresh descriptor
+        // and complete the download.
+        var handler = new StubJumoHandler
+        {
+            DescriptorResponder = attempt => attempt == 1 ? StatusText(502, "Bad Gateway") : null,
+        };
+        var downloader = CreateDownloader(handler);
+
+        var dir = NewDir();
+        var result = await downloader.DownloadAsync(
+            "jumo:0886443927087:9140024", dir, "mb-jumo-test", new DownloadQuality(AudioFormat.Flac));
+
+        Assert.That(result.Success, Is.True, result.ErrorMessage);
+        Assert.That(File.Exists(result.FilePath!), Is.True, "the downloaded file must exist on disk");
+        Assert.That(File.ReadAllBytes(result.FilePath!), Is.EqualTo(JumoFixtures.ExpectedFlac()));
+
+        var descriptorRequests = handler.Requests.Count(r => r.Contains(JumoClient.FetchPath));
+        Assert.That(descriptorRequests, Is.EqualTo(2),
+            "one 502 descriptor response, then one successful descriptor request");
+    }
+
+    [Test]
+    public async Task DownloadAsync_PersistentDescriptor502_FailsAfterBoundedAttempts()
+    {
+        var handler = new StubJumoHandler
+        {
+            DescriptorResponder = _ => StatusText(502, "Bad Gateway"),
+        };
+        var downloader = CreateDownloader(handler);
+
+        var dir = NewDir();
+        var result = await downloader.DownloadAsync(
+            "jumo:0886443927087:9140024", dir, "mb-jumo-test", new DownloadQuality(AudioFormat.Flac));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage,
+            Is.EqualTo("Jumo descriptor for track 9140024 returned HTTP 502"));
+        Assert.That(result.FilePath, Is.Null);
+        Assert.That(Directory.GetFiles(dir), Is.Empty,
+            "no partial file may be left behind after the bounded retries fail");
+
+        var descriptorRequests = handler.Requests.Count(r => r.Contains(JumoClient.FetchPath));
+        Assert.That(descriptorRequests, Is.EqualTo(6),
+            "the client retry bound is six attempts in total, then the download fails");
+    }
+
+    [TestCase(404)]
+    [TestCase(400)]
+    public async Task DownloadAsync_DescriptorClientError_IsNotRetried(int status)
+    {
+        var handler = new StubJumoHandler
+        {
+            DescriptorResponder = _ => StatusText(status, "client error"),
+        };
+        var downloader = CreateDownloader(handler);
+
+        var dir = NewDir();
+        var result = await downloader.DownloadAsync(
+            "jumo:0886443927087:9140024", dir, "mb-jumo-test", new DownloadQuality(AudioFormat.Flac));
+
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorMessage,
+            Is.EqualTo($"Jumo descriptor for track 9140024 returned HTTP {status}"));
+        Assert.That(handler.Requests.Count(r => r.Contains(JumoClient.FetchPath)), Is.EqualTo(1),
+            "client errors must not be retried");
+    }
+
     /// <summary>
     /// A stubbed Jumo service: regions, a two-page album, one descriptor
     /// and the fixture segments as the "CDN".
@@ -134,6 +220,14 @@ public class JumoDownloaderTests
     private sealed class StubJumoHandler : HttpMessageHandler
     {
         public List<string> Requests { get; } = new();
+
+        /// <summary>
+        /// Optional descriptor responder keyed by the 1-based descriptor
+        /// attempt number. Returning null keeps the default valid descriptor.
+        /// </summary>
+        public Func<int, HttpResponseMessage?>? DescriptorResponder { get; set; }
+
+        private int _descriptorAttempts;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -162,7 +256,13 @@ public class JumoDownloaderTests
             }
 
             if (url.Contains(JumoClient.FetchPath))
-                return Json(JumoFixtures.DescriptorJson());
+            {
+                _descriptorAttempts++;
+                var custom = DescriptorResponder?.Invoke(_descriptorAttempts);
+                return custom is not null
+                    ? Task.FromResult(custom)
+                    : Json(JumoFixtures.DescriptorJson());
+            }
 
             if (url.Contains("cdn.melodybridge.test/seg"))
             {

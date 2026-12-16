@@ -46,6 +46,19 @@ public class JumoClientTests
     private static JumoClient Create(JumoServerStub stub)
         => new(new HttpClient(stub), NullLogger<JumoClient>.Instance);
 
+    /// <summary>
+    /// Creates a client that records the waits it was asked to make instead
+    /// of sleeping, so retry tests stay fast while still proving which wait
+    /// the production backoff logic chose.
+    /// </summary>
+    private static JumoClient CreateFast(JumoServerStub stub, List<TimeSpan> waits)
+        => new(new HttpClient(stub), NullLogger<JumoClient>.Instance,
+            (wait, _) =>
+            {
+                waits.Add(wait);
+                return Task.CompletedTask;
+            });
+
     private static string Header(HttpRequestMessage request, string name)
         => string.Join(",", request.Headers.GetValues(name));
 
@@ -236,6 +249,42 @@ public class JumoClientTests
         // retry, which is what this test is about.
         Assert.That(DateTimeOffset.UtcNow - started, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(900)),
             "a bare 503 must still wait before the retry");
+    }
+
+    [Test]
+    public async Task Gateway504_WithRetryAfter_WaitsAsAnnounced_AndSucceeds()
+    {
+        // A gateway timeout is transient like throttling: the client must
+        // retry it, honor the announced Retry-After wait, and treat the
+        // plain error body as text rather than an encrypted payload.
+        var attempts = 0;
+        var waits = new List<TimeSpan>();
+        var stub = new JumoServerStub
+        {
+            Respond = request =>
+            {
+                attempts++;
+                if (attempts == 1)
+                {
+                    var gateway = new HttpResponseMessage((HttpStatusCode)504)
+                    {
+                        Content = new StringContent("Gateway Timeout", Encoding.UTF8),
+                    };
+                    gateway.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(3));
+                    return gateway;
+                }
+                return EncryptedJson(new { ok = true }, request);
+            },
+        };
+        var client = CreateFast(stub, waits);
+
+        var response = await client.ApiGetAsync(SearchUrl(), CancellationToken.None);
+
+        Assert.That(response.Status, Is.EqualTo(200));
+        Assert.That(attempts, Is.EqualTo(2), "a 504 must be retried");
+        Assert.That(waits, Is.EqualTo(new[] { TimeSpan.FromSeconds(3) }),
+            "the Retry-After wait must be honored for gateway retries too");
+        Assert.That(stub.Requests.Select(r => Header(r, "X-Jumo-Sequence")), Is.EqualTo(new[] { "1", "2" }));
     }
 
     [Test]
