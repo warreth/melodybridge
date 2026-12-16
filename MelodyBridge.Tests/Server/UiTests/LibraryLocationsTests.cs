@@ -54,9 +54,11 @@ public class LibraryLocationsTests
             db.SaveChanges();
         }
 
-        _ctx.Services.AddSingleton<ILibraryScanner>(_scanner.Object);
         _ctx.Services.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(_factory);
         _ctx.Services.AddDownloadPages(_factory);
+        // After AddDownloadPages: its real scanner registration would
+        // otherwise win over this mock and scan the seeded /music paths.
+        _ctx.Services.AddSingleton<ILibraryScanner>(_scanner.Object);
     }
 
     [TearDown]
@@ -640,18 +642,42 @@ public class LibraryLocationsTests
     [Test]
     public void RunScan_StampsLastScannedAt()
     {
-        var cut = _ctx.Render<Library>();
-        var before = cut.Markup;
+        // A real folder: the seeded /music paths do not exist on the test
+        // host, and a missing folder must not read as scanned any more.
+        var scannedDir = Path.Combine(Path.GetTempPath(), $"mb-libscan-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(scannedDir);
+        try
+        {
+            using (var db = _factory.CreateDbContext())
+            {
+                db.ScanLocations.Add(new ScanLocationEntity { Path = scannedDir });
+                db.SaveChanges();
+            }
 
-        Assert.That(before, Does.Contain("never"), "jazz location starts never-scanned");
+            var cut = _ctx.Render<Library>();
+            cut.FindAll("button").First(b => b.TextContent.Contains("Scan local files")).Click();
+            cut.Render();
 
-        cut.FindAll("button").First(b => b.TextContent.Contains("Scan local files")).Click();
-        cut.Render();
-
-        using var db = _factory.CreateDbContext();
-        var all = db.ScanLocations.ToList();
-        Assert.That(all, Has.All.Property("LastScannedAt").Not.Null,
-            "every location gets a last-scan stamp after Run scan");
+            DateTime? stamped = null;
+            var diag = "no task run recorded";
+            for (var attempt = 0; attempt < 100 && stamped is null; attempt++)
+            {
+                using (var db = _factory.CreateDbContext())
+                {
+                    stamped = db.ScanLocations.Single(l => l.Path == scannedDir).LastScannedAt;
+                    var run = db.TaskRuns.OrderByDescending(r => r.StartedAt).FirstOrDefault();
+                    if (run is not null)
+                        diag = $"task run {run.TaskKey} outcome={run.Outcome} summary={run.Summary}";
+                }
+                if (stamped is null) Thread.Sleep(100);
+            }
+            Assert.That(stamped, Is.Not.Null,
+                $"a scanned folder gets a last-scan stamp after Run scan ({diag})");
+        }
+        finally
+        {
+            try { Directory.Delete(scannedDir, recursive: true); } catch { /* best effort */ }
+        }
     }
 
     [Test]
