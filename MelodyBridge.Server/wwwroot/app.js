@@ -233,15 +233,26 @@ window.melody = (() => {
 
     // Enabled items of an open CardMenu, in visual order. Disabled items
     // are skipped: they cannot take focus and the arrow keys must not
-    // land on a control that does nothing.
+    // land on a control that does nothing. The root is the menu wrapper;
+    // the items container inside it is found per call because the menu
+    // may still be rendering when the first focus call lands.
     function menuItems(root) {
         if (!root) return [];
-        return Array.from(root.querySelectorAll('button:not([disabled]), a[href]'));
+        const scope = root.classList.contains('card-menu-items')
+            ? root
+            : (root.querySelector('.card-menu-items') || root);
+        return Array.from(scope.querySelectorAll('button:not([disabled]), a[href]'))
+            .filter(el => el !== root.querySelector('.card-menu-trigger'));
     }
 
-    function focusMenuItem(root, index) {
+    function focusMenuItem(root, index, tries) {
         const items = menuItems(root);
-        if (!items.length) return;
+        if (!items.length) {
+            // The menu opened in the same event: give the renderer a few
+            // frames to commit the items before giving up.
+            if ((tries || 0) < 20) requestAnimationFrame(() => focusMenuItem(root, index, (tries || 0) + 1));
+            return;
+        }
         const i = index < 0 ? items.length + index : index;
         items[Math.min(Math.max(i, 0), items.length - 1)].focus();
     }

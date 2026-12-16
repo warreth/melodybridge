@@ -1,3 +1,11 @@
+/* Wide screens: the title block keeps enough width for the name and
+   meta line on one row, and the actions wrap under it only when the
+   viewport stops fitting both. */
+@media (min-width: 901px) {
+    .detail-header { flex-wrap: wrap; }
+    .playlist-header { flex: 1 1 520px; min-width: 0; }
+}
+
 /* On a phone the primary download action takes the full row first, so
    the next thing on screen is the status line and the tracks, not a
    row of equal buttons competing with it. */

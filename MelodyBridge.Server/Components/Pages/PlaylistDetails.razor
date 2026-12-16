@@ -92,7 +92,7 @@ else
         </MetaLine>
     </PlaylistActionsHeader>
 
-    <p class="playlist-status-sentence"><strong>@StatusSentence.Lead</strong>@if (StatusSentence.Remainder is { Length: > 0 } rest) { <span> @rest</span> }</p>
+    <p class="playlist-status-sentence"><strong>@StatusSentence.Lead</strong>@if (StatusSentence.Remainder is { Length: > 0 } rest) { <span>@(" " + rest)</span> }</p>
 
     @if (playlist.IsSystemDownloads)
     {

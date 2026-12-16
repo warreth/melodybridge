@@ -81,8 +81,8 @@
    under it, and the size and sync date stacked at the right edge. The
    row frame itself comes from the shared app.css entity-row rules. */
 .entity-row-state {
-    flex: 0 1 270px;
-    min-width: 170px;
+    flex: 0 1 360px;
+    min-width: 255px;
     display: grid;
     gap: .3rem;
     align-content: center;
@@ -117,6 +117,11 @@
     white-space: normal;
 }
 
+/* Wide enough for the verdict sentence on one line; the name column
+   gives the width up, it truncates with an ellipsis instead. */
+@media (min-width: 721px) {
+    .playlist-verdict { white-space: nowrap; }
+}
 @media (max-width: 720px) {
     .entity-row-state { flex: 1 1 100%; min-width: 0; }
     .entity-row-meta { justify-items: start; text-align: left; }

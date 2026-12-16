@@ -3,7 +3,7 @@
    and the state stays testable in bUnit. The trigger's focus handoff is
    the one part that needs the browser. *@
 @inject IJSRuntime JS
-<div class="card-menu @(_open ? "open" : null)" @onkeydown="OnKeyDown">
+<div class="card-menu @(_open ? "open" : null)" @onkeydown="OnKeyDown" @ref="_root">
     <button type="button" class="card-menu-trigger @(TriggerText is not null ? "has-text" : null)" title="@Label" aria-label="@Label"
             aria-expanded="@(_open ? "true" : "false")" aria-haspopup="menu" @onclick="Toggle" @ref="_trigger">
         @if (TriggerText is not null)
@@ -14,7 +14,7 @@
     </button>
     @if (_open)
     {
-        <div class="card-menu-items" role="menu" aria-label="@Label" @onclick="Close" @ref="_items">
+        <div class="card-menu-items" role="menu" aria-label="@Label" @onclick="Close">
             @ChildContent
         </div>
     }
@@ -38,7 +38,9 @@
 
     private bool _open;
     private ElementReference _trigger;
-    private ElementReference _items;
+    /// <summary>The wrapper is always rendered, so its reference is valid
+    /// before the menu items exist (the ArrowDown-open path).</summary>
+    private ElementReference _root;
 
     private void Toggle() => _open = !_open;
 
@@ -79,7 +81,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("melody.focusMenuItem", _items, index);
+            await JS.InvokeVoidAsync("melody.focusMenuItem", _root, index);
         }
         catch
         {
@@ -91,7 +93,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("melody.moveMenuFocus", _items, delta);
+            await JS.InvokeVoidAsync("melody.moveMenuFocus", _root, delta);
         }
         catch
         {
