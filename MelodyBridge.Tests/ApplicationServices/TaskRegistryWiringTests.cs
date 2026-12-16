@@ -45,7 +45,10 @@ public class TaskRegistryWiringTests
     private sealed class FakeRepairRunner : IAttentionRepairRunner
     {
         private AttentionRepairRun? _current;
+        private int _generation;
         public AttentionRepairPlan? StartedPlan { get; private set; }
+        public TimeSpan FinishDelay { get; set; } = TimeSpan.FromMilliseconds(60);
+        public int StopCalls { get; private set; }
         public event Action? Changed;
         public AttentionRepairRun? Current => _current;
         public bool IsRunning => _current?.State == AttentionRepairState.Running;
@@ -53,14 +56,17 @@ public class TaskRegistryWiringTests
         public bool Start(AttentionRepairPlan plan)
         {
             StartedPlan = plan;
+            var generation = Interlocked.Increment(ref _generation);
             _current = new AttentionRepairRun(
                 plan.Total, 0, 0, 0, "Working", AttentionRepairState.Running,
                 DateTime.UtcNow, null, null, null, Array.Empty<string>());
             Changed?.Invoke();
             _ = Task.Run(async () =>
             {
-                await Task.Delay(60);
-                _current = _current! with
+                await Task.Delay(FinishDelay);
+                if (Volatile.Read(ref _generation) != generation) return;
+                if (_current?.State != AttentionRepairState.Running) return;
+                _current = _current with
                 {
                     State = AttentionRepairState.Finished,
                     FinishedAtUtc = DateTime.UtcNow,
@@ -71,7 +77,21 @@ public class TaskRegistryWiringTests
             return true;
         }
 
-        public void Stop() { }
+        public void Stop()
+        {
+            StopCalls++;
+            Interlocked.Increment(ref _generation);
+            if (_current?.State == AttentionRepairState.Running)
+            {
+                _current = _current with
+                {
+                    State = AttentionRepairState.Stopped,
+                    FinishedAtUtc = DateTime.UtcNow,
+                    Summary = "Stopped by test.",
+                };
+            }
+            Changed?.Invoke();
+        }
     }
 
     [SetUp]
@@ -408,6 +428,55 @@ public class TaskRegistryWiringTests
             return db.Tracks.AsNoTracking()
                 .Single(t => t.MelodyId == melodyId).Id;
         }
+    }
+
+    [Test]
+    public async Task RegistryStop_AttentionRepair_RecordsCancelledNotFailed()
+    {
+        using (var db = _factory.CreateDbContext())
+        {
+            var playlist = new PlaylistEntity
+            {
+                Id = "pl-attention-stop", Name = "Stop test",
+                SourceUrl = "https://example.com/list",
+            };
+            db.Playlists.Add(playlist);
+            db.Tracks.Add(new TrackEntity
+            {
+                MelodyId = "att-stop", Title = "Stop song", Artist = "Artist",
+                PlaylistEntityId = playlist.Id, DownloadStatus = "failed",
+                DownloadError = "no source had this track",
+            });
+            db.SaveChanges();
+        }
+
+        var runner = new FakeRepairRunner { FinishDelay = TimeSpan.FromMinutes(1) };
+        var task = new AttentionRepairTask(runner, new AttentionService(_factory),
+            NullLogger<AttentionRepairTask>.Instance);
+        var registry = Registry(task);
+
+        Assert.That(registry.TryStart("attention-repair"), Is.True);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!runner.IsRunning && DateTime.UtcNow < deadline)
+            await Task.Delay(25);
+        Assert.That(runner.IsRunning, Is.True, "the fake repair must be running before the stop");
+
+        // The Tasks page and Attention page stop path: registry stop
+        // cancels the run token, which stops the runner through the
+        // task's own registration.
+        registry.Stop("attention-repair");
+        await registry.WaitForRunAsync("attention-repair");
+
+        var recent = await _history.GetRecentAsync("attention-repair", 5);
+        Assert.Multiple(() =>
+        {
+            Assert.That(runner.StopCalls, Is.GreaterThanOrEqualTo(1),
+                "registry stop must reach the runner through the task token");
+            Assert.That(recent, Has.Count.EqualTo(1));
+            Assert.That(recent[0].Outcome, Is.EqualTo(TaskRunOutcomes.Cancelled),
+                "a user stop is cancelled, not failed");
+            Assert.That(recent[0].Trigger, Is.EqualTo(TaskRunOutcomes.Manual));
+        });
     }
 
     [Test]

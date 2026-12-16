@@ -939,6 +939,16 @@ else
 
     private void StopAction()
     {
+        // A repair started through the registry (Fix all, re-sync) stops
+        // through the registry token, so the run ends as cancelled in
+        // the history instead of failed. The runner fallback covers a
+        // repair started outside the registry; the token covers the
+        // per-track bulk actions.
+        if (TaskRegistry.IsRunning("attention-repair"))
+        {
+            TaskRegistry.Stop("attention-repair");
+            return;
+        }
         if (Repair.IsRunning) Repair.Stop();
         else _actionCts?.Cancel();
     }

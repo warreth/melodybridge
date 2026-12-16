@@ -127,6 +127,56 @@ public class AttentionPageTests
             => Task.FromResult(new AttentionBulkResult(trackIds.Count, 0, new List<string>()));
     }
 
+    /// <summary>A repair runner already mid-run, as a registry-started
+    /// Fix all leaves it. Stop calls are counted so the test can prove
+    /// the page did not stop it directly.</summary>
+    private sealed class RunningRepairRunner : IAttentionRepairRunner
+    {
+        public int StopCalls { get; private set; }
+
+        public event Action? Changed { add { } remove { } }
+
+        public AttentionRepairRun? Current { get; } = new(
+            2, 1, 0, 1, "Retrying downloads", AttentionRepairState.Running,
+            DateTime.UtcNow, null, null, null, Array.Empty<string>());
+
+        public bool IsRunning => true;
+
+        public bool Start(AttentionRepairPlan plan) => false;
+
+        public void Stop() => StopCalls++;
+    }
+
+    /// <summary>Registry spy: the repair is registry-owned, and every
+    /// Stop call is recorded. Registered after AddDownloadPages, so it
+    /// wins the page's ITaskRegistry injection.</summary>
+    private sealed class SpyRegistry : MelodyBridge.Application.Services.Tasks.ITaskRegistry
+    {
+        public List<string> Stopped { get; } = new();
+
+        public event Action? Changed { add { } remove { } }
+
+        public bool TryStart(string taskId) => false;
+        public bool TryStart(string taskId, MelodyBridge.Application.Services.Tasks.TaskTrigger trigger) => false;
+        public bool TryStart(string taskId, MelodyBridge.Application.Services.Tasks.TaskTrigger trigger, string? argument) => false;
+
+        public void Stop(string taskId) => Stopped.Add(taskId);
+
+        public bool IsRunning(string taskId) => taskId == "attention-repair";
+
+        public Task WaitForRunAsync(string taskId, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public Task<IReadOnlyList<MelodyBridge.Application.Services.Tasks.BackgroundTaskSnapshot>>
+            GetSnapshotsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<MelodyBridge.Application.Services.Tasks.BackgroundTaskSnapshot>>(
+                Array.Empty<MelodyBridge.Application.Services.Tasks.BackgroundTaskSnapshot>());
+
+        public Task<MelodyBridge.Application.Services.Tasks.ApiQueueSnapshot> GetApiQueueAsync(
+            CancellationToken ct = default)
+            => Task.FromResult(new MelodyBridge.Application.Services.Tasks.ApiQueueSnapshot(0, 0, null));
+    }
+
     [Test]
     public void Page_ShowsGroupedFailuresAndPlaylistWarnings()
     {
@@ -542,6 +592,42 @@ public class AttentionPageTests
             Assert.That(retry.HasAttribute("disabled"), Is.False,
                 "the buttons come back once the repair has finished");
         }, TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
+    public void RepairStopButton_StopsThroughRegistry_WhenRegistryOwnsTheRun()
+    {
+        // A repair the registry started (Fix all) must stop through the
+        // registry token, so its history ends cancelled. Stopping the
+        // runner directly would leave the registry run to end failed.
+        var runner = new RunningRepairRunner();
+        var spy = new SpyRegistry();
+        var runnerDescriptor = _ctx.Services.FirstOrDefault(
+            d => d.ServiceType == typeof(IAttentionRepairRunner));
+        if (runnerDescriptor is not null) _ctx.Services.Remove(runnerDescriptor);
+        _ctx.Services.AddSingleton<IAttentionRepairRunner>(runner);
+        _ctx.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.ITaskRegistry>(spy);
+
+        var cut = _ctx.Render<Attention>();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.FindAll(".attention-progress").Count, Is.GreaterThan(0),
+                "the running repair shows its progress block");
+            Assert.That(cut.FindAll(".attention-progress button")
+                .Any(b => b.TextContent.Contains("Stop")), Is.True,
+                "the repair progress block carries the Stop button");
+        }, TimeSpan.FromSeconds(5));
+
+        cut.FindAll(".attention-progress button")
+            .First(b => b.TextContent.Contains("Stop")).Click();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(spy.Stopped, Is.EqualTo(new[] { "attention-repair" }),
+                "the page stop goes through the registry");
+            Assert.That(runner.StopCalls, Is.EqualTo(0),
+                "the runner is not stopped directly while the registry owns the run");
+        });
     }
 
     [Test]
