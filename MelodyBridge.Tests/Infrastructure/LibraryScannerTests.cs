@@ -320,4 +320,61 @@ public class LibraryScannerTests
         finally { Directory.Delete(musicDir, recursive: true); }
     }
 
+    [Test]
+    public async Task Scan_FileAtRememberedPathTaggedForAnotherSong_ClearsThatRow()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-scan-replaced-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var dbPath = Path.Combine(root, "scan.db");
+            var factory = new TestSqliteFactory(dbPath);
+            var filePath = Path.Combine(root, "song.mp3");
+            await File.WriteAllBytesAsync(filePath, SilenceMp3());
+            MelodyBridge.Infrastructure.Tagging.TaglibHelper.WriteMelodyId(filePath, "mel-other");
+            MelodyBridge.Infrastructure.Tagging.TaglibHelper.WriteTags(
+                filePath, title: "Other Song", artist: "Other Artist");
+
+            using (var db = factory.CreateDbContext())
+            {
+                db.Database.EnsureCreated();
+                db.Playlists.Add(new PlaylistEntity
+                {
+                    Id = "pl-1",
+                    Name = "Mix",
+                    SourceUrl = "https://example.com/mix",
+                    Tracks = new List<TrackEntity>
+                    {
+                        new()
+                        {
+                            MelodyId = "mel-mine",
+                            Title = "My Song",
+                            Artist = "My Artist",
+                            DownloadStatus = "downloaded",
+                            CurrentPath = filePath,
+                        },
+                    },
+                });
+                db.SaveChanges();
+            }
+
+            using (var db = factory.CreateDbContext())
+            {
+                var scanner = new LibraryScanner(db, NullLogger<LibraryScanner>.Instance);
+                await scanner.ScanAsync(new[] { new ScanLocation(root) });
+            }
+
+            using var check = factory.CreateDbContext();
+            var track = check.Tracks.AsNoTracking().Single(t => t.MelodyId == "mel-mine");
+            Assert.Multiple(() =>
+            {
+                Assert.That(track.CurrentPath, Is.Null,
+                    "the file at the remembered path carries another song id, so it is not this track file");
+                Assert.That(track.DownloadStatus, Is.EqualTo("pending"));
+                Assert.That(File.Exists(filePath), Is.True, "the other song file itself is untouched");
+            });
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
 }

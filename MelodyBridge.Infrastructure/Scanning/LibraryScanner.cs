@@ -184,6 +184,8 @@ public class LibraryScanner : ILibraryScanner
             .GroupBy(t => t.MelodyId!)
             .ToDictionary(g => g.Key, g => g.ToList());
 
+        await ClearReplacedPathsAsync(chunk, counters, ct);
+
         foreach (var (filePath, id) in chunk)
         {
             if (!existing.ContainsKey(id))
@@ -256,6 +258,8 @@ public class LibraryScanner : ILibraryScanner
         {
             try
             {
+                await ClearReplacedPathsAsync(
+                    new List<(string Path, string MelodyId)> { (filePath, id) }, counters, ct);
                 var changed = StageOneFile(filePath, id, counters, existing);
                 if (changed) await _db.SaveChangesAsync(ct);
             }
@@ -266,6 +270,43 @@ public class LibraryScanner : ILibraryScanner
                 // A row that stays in the change tracker poisons the
                 // context: detach whatever is pending after a failed save.
                 _db.ChangeTracker.Clear();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Rows whose remembered path now holds a file tagged for another song:
+    /// the file at that path was replaced, so the row has no file any more.
+    /// Without this the row stays downloaded on the wrong bytes while the
+    /// scan registers the new tag at the same path as its own row.
+    /// </summary>
+    private async Task ClearReplacedPathsAsync(
+        List<(string Path, string MelodyId)> chunk, ScanRowChanges counters,
+        CancellationToken ct)
+    {
+        var scannedIdByPath = new Dictionary<string, string>(FileRelocator.PathComparer);
+        foreach (var (path, id) in chunk)
+            scannedIdByPath.TryAdd(path, id);
+        var paths = scannedIdByPath.Keys.ToList();
+
+        var rows = await _db.Tracks
+            .Where(t => t.CurrentPath != null && paths.Contains(t.CurrentPath!))
+            .ToListAsync(ct);
+        foreach (var row in rows)
+        {
+            if (string.IsNullOrWhiteSpace(row.MelodyId)) continue;
+            if (!scannedIdByPath.TryGetValue(row.CurrentPath!, out var scannedId)) continue;
+            if (string.Equals(row.MelodyId, scannedId, StringComparison.Ordinal)) continue;
+
+            row.CurrentPath = null;
+            counters.TouchedRows++;
+            if (row.DownloadStatus is "downloaded" or "upgradeable")
+            {
+                row.DownloadStatus = "pending";
+                row.Warning = "file missing on disk, will re-download";
+                row.ReviewKind = null;
+                row.ReviewText = null;
+                row.SpectrumAccepted = false;
             }
         }
     }
