@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Deliberately not part of MelodyBridge.sln: this project is a manual
+         harness, not a test project, and must never join the fast suite. -->
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\MelodyBridge.Infrastructure\MelodyBridge.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\MelodyBridge.Core\MelodyBridge.Core.csproj" />
+  </ItemGroup>
+</Project>

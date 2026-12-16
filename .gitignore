@@ -102,3 +102,6 @@ core.*
 # Python cache from the live E2E cache helper
 __pycache__/
 *.pyc
+
+# Benchmark harness output (benchmarks/)
+/benchmark-results.json
