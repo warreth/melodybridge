@@ -27,8 +27,11 @@ public class TasksPageTests
         public bool TryStart(string taskId) => TryStart(taskId, TaskTrigger.Manual);
 
         public bool TryStart(string taskId, TaskTrigger trigger)
+            => TryStart(taskId, trigger, null);
+
+        public bool TryStart(string taskId, TaskTrigger trigger, string? argument)
         {
-            Started.Add(taskId);
+            Started.Add(argument is null ? taskId : $"{taskId}:{argument}");
             return true;
         }
 
@@ -36,6 +39,9 @@ public class TasksPageTests
 
         public bool IsRunning(string taskId)
             => snapshots.Any(s => s.Id == taskId && s.State == BackgroundTaskState.Running);
+
+        public Task WaitForRunAsync(string taskId, CancellationToken ct = default)
+            => Task.CompletedTask;
 
         public Task<IReadOnlyList<BackgroundTaskSnapshot>> GetSnapshotsAsync(
             CancellationToken ct = default)

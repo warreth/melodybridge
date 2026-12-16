@@ -64,6 +64,9 @@ public sealed class DownloadsCleanupService
     // A caller that loses the gate gets an empty result, not a queue wait.
     private static readonly SemaphoreSlim RunGate = new(1, 1);
 
+    /// <summary>True while a cleanup pass (scheduled or manual) holds the run gate.</summary>
+    public static bool IsRunning => RunGate.CurrentCount == 0;
+
     public async Task<DownloadsCleanupResult> RunAsync(CancellationToken ct = default)
     {
         if (!await RunGate.WaitAsync(0, ct)) return new DownloadsCleanupResult(0, 0, 0, false);

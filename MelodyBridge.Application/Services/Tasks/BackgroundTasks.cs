@@ -1,5 +1,6 @@
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
+using MelodyBridge.Infrastructure.Scanning;
 using MelodyBridge.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -50,6 +51,9 @@ public sealed class LibraryScanTask(
     public bool CanStart => true;
     public string ScheduleLabel => "Manual, plus per-folder schedules";
 
+    /// <summary>A scheduled or watcher scan holds the same process-wide scan gate.</summary>
+    public bool IsRunningExternally => LibraryScanner.AnyScanRunning;
+
     public async Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
     {
         using var scope = scopes.CreateScope();
@@ -87,13 +91,14 @@ public sealed class LibraryScanTask(
             "Full library scan done: {Locations} folder(s), {Tagged} tagged, {Untagged} untagged",
             report.Locations, report.TaggedFiles, report.UntaggedFiles);
 
+        var localSummary = $" Linked {local.LinkedReady} ready, {local.LinkedUpgradeable} lower quality.";
         var summary = report.MissingPaths.Count > 0
-            ? $"Scanned {report.Locations} folder(s): {report.TaggedFiles} with MELODY_ID, "
-              + $"{report.UntaggedFiles} without. Missing: {string.Join(", ", report.MissingPaths)}. "
-              + $"Linked {local.LinkedReady} ready, {local.LinkedUpgradeable} lower quality."
-            : $"Scanned {report.Locations} folder(s): {report.TaggedFiles} with MELODY_ID, "
-              + $"{report.UntaggedFiles} without. "
-              + $"Linked {local.LinkedReady} ready, {local.LinkedUpgradeable} lower quality.";
+            ? $"Scanned {report.Locations} location(s): {report.TaggedFiles} files with MELODY_ID, "
+              + $"{report.UntaggedFiles} without.{localSummary} "
+              + $"Path not found: {string.Join(", ", report.MissingPaths)}. "
+              + "Edit or remove that folder in the list."
+            : $"Scanned {report.Locations} location(s): {report.TaggedFiles} files with MELODY_ID, "
+              + $"{report.UntaggedFiles} without.{localSummary}";
         return new TaskRunResult(summary);
     }
 }
@@ -112,6 +117,9 @@ public sealed class DownloadsCleanupTask(
         "Removes Downloads tracks past their retention days or over the size cap, and frees their files.";
     public bool CanStart => true;
     public string ScheduleLabel => "Hourly";
+
+    /// <summary>The hourly pass holds the same process-wide run gate.</summary>
+    public bool IsRunningExternally => DownloadsCleanupService.IsRunning;
 
     public async Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
     {
@@ -142,6 +150,9 @@ public sealed class TwoWaySyncTask(
         "Polls media servers for new favorites and playlist items, imports them, and links or downloads what is missing.";
     public bool CanStart => true;
     public string ScheduleLabel => "Every few minutes";
+
+    /// <summary>The scheduled poll holds the same process-wide poll gate.</summary>
+    public bool IsRunningExternally => TwoWaySyncService.IsRunning;
 
     public async Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
     {
@@ -224,6 +235,9 @@ public sealed class FileRenameTask(FileNameRenamer renamer) : IBackgroundTask
     public bool CanStart => true;
     public string ScheduleLabel => "Manual only";
 
+    /// <summary>The Advanced page pass holds the same singleton gate.</summary>
+    public bool IsRunningExternally => renamer.IsRunning;
+
     public async Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
     {
         progress.Report(new TaskProgress(0, 0, "Renaming files to the pattern", null));
@@ -242,6 +256,9 @@ public sealed class FileRenameTask(FileNameRenamer renamer) : IBackgroundTask
 /// Archive backfill: builds every missing archive copy, one enabled
 /// profile at a time, through the same background service the Library
 /// page buttons drive. Stop cancels the running pass cooperatively.
+/// The Library page starts one profile; it passes that profile id as
+/// the run argument, and this task runs only that profile. Without an
+/// argument every enabled profile runs, as the Tasks page does.
 /// </summary>
 public sealed class ArchiveBackfillTask(
     ArchiveBackfillService backfill,
@@ -268,19 +285,30 @@ public sealed class ArchiveBackfillTask(
         }
     }
 
-    public async Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
+    public Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
+        => RunAsync(ct, progress, null);
+
+    public async Task<TaskRunResult> RunAsync(
+        CancellationToken ct, IProgress<TaskProgress> progress, string? argument)
     {
         List<(string Id, string Name)> profiles;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
-            profiles = await db.ArchiveProfiles.AsNoTracking()
-                .Where(p => p.Enabled)
+            var query = db.ArchiveProfiles.AsNoTracking()
+                .Where(p => p.Enabled);
+            if (!string.IsNullOrWhiteSpace(argument))
+                query = query.Where(p => p.Id == argument);
+            profiles = await query
                 .OrderBy(p => p.Priority).ThenBy(p => p.Name)
                 .Select(p => new ValueTuple<string, string>(p.Id, p.Name))
                 .ToListAsync(ct);
         }
         if (profiles.Count == 0)
-            return new TaskRunResult("No archive profiles are enabled. Add one on the Library page first.");
+        {
+            return new TaskRunResult(!string.IsNullOrWhiteSpace(argument)
+                ? "That archive profile was not found or is not enabled."
+                : "No archive profiles are enabled. Add one on the Library page first.");
+        }
 
         using var stopRegistration = ct.Register(() => backfill.Stop());
         var done = 0;

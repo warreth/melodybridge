@@ -36,8 +36,11 @@ public sealed class TaskRegistry(
         public required CancellationTokenSource Cts { get; init; }
         public required TaskTrigger Trigger { get; init; }
         public required DateTimeOffset StartedUtc { get; init; }
+        public string? Argument { get; init; }
         public TaskProgress? Progress { get; set; }
         public long LastNotifyUtcTicks;
+        public TaskCompletionSource Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private sealed class ThrottledProgress(RunningEntry entry, Action notify) : IProgress<TaskProgress>
@@ -58,6 +61,9 @@ public sealed class TaskRegistry(
     public bool TryStart(string taskId) => TryStart(taskId, TaskTrigger.Manual);
 
     public bool TryStart(string taskId, TaskTrigger trigger)
+        => TryStart(taskId, trigger, null);
+
+    public bool TryStart(string taskId, TaskTrigger trigger, string? argument)
     {
         var task = Find(taskId);
         if (task is null || !task.CanStart) return false;
@@ -68,6 +74,7 @@ public sealed class TaskRegistry(
             Cts = new CancellationTokenSource(),
             Trigger = trigger,
             StartedUtc = DateTimeOffset.UtcNow,
+            Argument = argument,
         };
         if (!_running.TryAdd(taskId, entry)) return false;
 
@@ -84,6 +91,12 @@ public sealed class TaskRegistry(
 
     public bool IsRunning(string taskId) => _running.ContainsKey(taskId);
 
+    public async Task WaitForRunAsync(string taskId, CancellationToken ct = default)
+    {
+        if (!_running.TryGetValue(taskId, out var entry)) return;
+        await entry.Completion.Task.WaitAsync(ct);
+    }
+
     private IBackgroundTask? Find(string taskId)
         => _tasks.FirstOrDefault(t => string.Equals(t.Id, taskId, StringComparison.Ordinal));
 
@@ -95,7 +108,7 @@ public sealed class TaskRegistry(
         try
         {
             var result = await task.RunAsync(
-                entry.Cts.Token, new ThrottledProgress(entry, () => Changed?.Invoke()));
+                entry.Cts.Token, new ThrottledProgress(entry, () => Changed?.Invoke()), entry.Argument);
             summary = result.Summary;
             outcome = entry.Cts.IsCancellationRequested
                 ? TaskRunOutcomes.Cancelled
@@ -134,6 +147,7 @@ public sealed class TaskRegistry(
         {
             _running.TryRemove(task.Id, out _);
             entry.Cts.Dispose();
+            entry.Completion.TrySetResult();
             Changed?.Invoke();
         }
     }

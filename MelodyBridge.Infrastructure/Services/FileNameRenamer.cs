@@ -75,6 +75,9 @@ public sealed class FileNameRenamer
     // from one snapshot would rename the same files twice.
     private readonly SemaphoreSlim _runGate = new(1, 1);
 
+    /// <summary>True while a rename pass holds the run gate.</summary>
+    public bool IsRunning => _runGate.CurrentCount == 0;
+
     /// <summary>Renames the planned files and updates their rows.</summary>
     public async Task<RenameFilesReport> RenameAsync(CancellationToken ct = default)
     {

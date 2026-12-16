@@ -9,7 +9,10 @@ namespace MelodyBridge.Server.Services;
 /// plan the Attention page Fix all button builds (every group step plus
 /// a re-sync of each resyncable playlist) and hands it to the same
 /// runner, so a manual run here and a Fix all click there are one code
-/// path. Stop cancels the runner cooperatively.
+/// path. The Attention page passes its mode as the run argument:
+/// "safe" (Simple mode: only safe fixes) or "playlists-only" (the
+/// re-sync button); no argument runs the full plan. Stop cancels the
+/// runner cooperatively.
 /// </summary>
 public sealed class AttentionRepairTask(
     IAttentionRepairRunner runner,
@@ -36,15 +39,22 @@ public sealed class AttentionRepairTask(
         }
     }
 
-    public async Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
+    public Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
+        => RunAsync(ct, progress, null);
+
+    public async Task<TaskRunResult> RunAsync(
+        CancellationToken ct, IProgress<TaskProgress> progress, string? argument)
     {
         var snapshot = await attention.GetAsync(ct);
-        var steps = snapshot.Groups
-            .Where(group => group.Tracks.Count > 0)
-            .Select(group => new AttentionRepairStep(
-                AttentionFixPolicy.ForKind(group.Kind),
-                group.Tracks.Select(track => track.TrackId).ToList()))
-            .ToList();
+        var steps = argument == "playlists-only"
+            ? new List<AttentionRepairStep>()
+            : snapshot.Groups
+                .Where(group => group.Tracks.Count > 0
+                    && (argument != "safe" || AttentionFixPolicy.IsSafeAutoFix(group.Kind)))
+                .Select(group => new AttentionRepairStep(
+                    AttentionFixPolicy.ForKind(group.Kind),
+                    group.Tracks.Select(track => track.TrackId).ToList()))
+                .ToList();
         var playlists = snapshot.Playlists
             .Where(playlist => !string.IsNullOrWhiteSpace(playlist.SourceUrl)
                 && !playlist.SourceUrl.StartsWith("spotify:import:", StringComparison.OrdinalIgnoreCase))

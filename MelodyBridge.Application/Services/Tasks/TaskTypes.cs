@@ -63,6 +63,17 @@ public interface IBackgroundTask
     Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress);
 
     /// <summary>
+    /// Runs the work with an optional caller argument (an archive
+    /// profile id, an attention fix mode). Tasks that need no argument
+    /// ignore it through this default; tasks with a narrower start
+    /// override it. The existing page buttons pass the same argument
+    /// the Tasks page passes implicitly (none), so both entry points
+    /// run one code path.
+    /// </summary>
+    Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress, string? argument)
+        => RunAsync(ct, progress);
+
+    /// <summary>
     /// Live progress of a run this task owns outside the registry (the
     /// archive backfill and attention repair runners). Null when the
     /// registry run (or nothing) is the source of truth.
@@ -121,10 +132,25 @@ public interface ITaskRegistry
     /// <summary>Starts a run with an explicit trigger (schedulers use Schedule).</summary>
     bool TryStart(string taskId, TaskTrigger trigger);
 
+    /// <summary>
+    /// Starts a run with an optional argument (an archive profile id, an
+    /// attention fix mode). This is the overload the existing page
+    /// buttons use, so a Library or Attention page run gets the same
+    /// gate and history row as a Tasks page run.
+    /// </summary>
+    bool TryStart(string taskId, TaskTrigger trigger, string? argument);
+
     /// <summary>Asks a running task to stop. Its run ends as cancelled.</summary>
     void Stop(string taskId);
 
     bool IsRunning(string taskId);
+
+    /// <summary>
+    /// Waits until the current run of a task ends (its history row is
+    /// written). Completes at once when nothing runs. Pages that start
+    /// a run and then report its outcome await this.
+    /// </summary>
+    Task WaitForRunAsync(string taskId, CancellationToken ct = default);
 
     Task<IReadOnlyList<BackgroundTaskSnapshot>> GetSnapshotsAsync(CancellationToken ct = default);
 

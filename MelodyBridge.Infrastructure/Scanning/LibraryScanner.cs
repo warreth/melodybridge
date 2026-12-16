@@ -20,6 +20,10 @@ public class LibraryScanner : ILibraryScanner
     /// one's rows.
     /// </summary>
     private static readonly SemaphoreSlim ScanGate = new(1, 1);
+
+    /// <summary>True while any scan (scheduled, watcher or manual) holds the scan gate.</summary>
+    public static bool AnyScanRunning => ScanGate.CurrentCount == 0;
+
     private readonly HardLinkService _hardLinks = new();
 
     private readonly MelodyBridgeDbContext _db;

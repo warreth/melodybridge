@@ -70,6 +70,9 @@ public sealed class TwoWaySyncService
         _logger = logger;
     }
 
+    /// <summary>True while a poll (scheduled or manual) holds the poll gate.</summary>
+    public static bool IsRunning => PollGate.CurrentCount == 0;
+
     /// <summary>One poll over every enabled connection and playlist.</summary>
     public async Task PollAsync(CancellationToken ct = default)
     {
