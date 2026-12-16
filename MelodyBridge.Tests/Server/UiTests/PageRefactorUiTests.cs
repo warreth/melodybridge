@@ -103,9 +103,9 @@ public class PageRefactorUiTests
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Menu Mix")), TimeSpan.FromSeconds(3));
 
-        var card = cut.Find(".playlist-card");
+        var card = cut.Find(".entity-row");
         Assert.That(card.QuerySelector("div.card-menu"), Is.Not.Null,
-            "the card carries the shared action menu");
+            "the row carries the shared action menu");
         Assert.That(card.QuerySelector("button.card-menu-trigger"), Is.Not.Null,
             "the trigger is the three-dot button");
         card.QuerySelector("button.card-menu-trigger")!.Click();

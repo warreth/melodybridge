@@ -83,13 +83,13 @@ public class ImportPlaylistUiTests
 
         cut.WaitForAssertion(() =>
         {
-            var card = cut.FindAll(".playlist-card, .content-grid > div")
+            var row = cut.FindAll(".entity-row")
                 .FirstOrDefault(d => d.TextContent.Contains("Summer 2024"));
-            Assert.That(card, Is.Not.Null, "the imported playlist renders a card");
-            Assert.That(card!.TextContent, Does.Contain("Imported"),
-                "the card eyebrow says where this list came from");
-            Assert.That(card.QuerySelector(".eyebrow")!.TextContent.Trim(),
-                Is.EqualTo("Imported"), "the eyebrow is the label, not Spotify");
+            Assert.That(row, Is.Not.Null, "the imported playlist renders a row");
+            Assert.That(row!.TextContent, Does.Contain("Imported"),
+                "the row subline says where this list came from");
+            Assert.That(row.QuerySelector(".entity-row-main small")!.TextContent.Trim(),
+                Does.StartWith("Imported"), "the subline leads with Imported, not Spotify");
         }, TimeSpan.FromSeconds(3));
     }
 

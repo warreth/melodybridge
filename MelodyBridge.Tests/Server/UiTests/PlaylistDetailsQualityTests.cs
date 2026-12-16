@@ -446,6 +446,55 @@ public class PlaylistDetailsQualityTests
     }
 
     [Test]
+    public void StatusSentence_SummarizesCountsWithoutChips()
+    {
+        var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-1"));
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("2 of 2 downloaded.")), TimeSpan.FromSeconds(3));
+
+        var sentence = cut.Find(".playlist-status-sentence");
+        Assert.That(sentence.TextContent, Does.Contain("1 waiting for a quality review"),
+            "the flagged track is named in the sentence, not a chip");
+        Assert.That(sentence.TextContent, Does.Contain("publishing to media servers is on"));
+        Assert.That(cut.FindAll(".status-chip"), Is.Empty,
+            "the five settings-head chips are gone");
+    }
+
+    [Test]
+    public void TracksPanel_RendersBeforeTheSettingsCard()
+    {
+        var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-1"));
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Tracks (2)")), TimeSpan.FromSeconds(3));
+
+        Assert.That(cut.Markup.IndexOf("Tracks (2)", StringComparison.Ordinal),
+            Is.LessThan(cut.Markup.IndexOf("Playlist setup", StringComparison.Ordinal)),
+            "tracks come first, settings after");
+        Assert.That(cut.Markup.IndexOf("playlist-status-sentence", StringComparison.Ordinal),
+            Is.LessThan(cut.Markup.IndexOf("Tracks (2)", StringComparison.Ordinal)),
+            "the status sentence sits between the header and the tracks");
+    }
+
+    [Test]
+    public void SyncSection_IsCollapsedAndKeepsItsControls()
+    {
+        var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-1"));
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Sync schedule, sync mode and two-way sync")),
+            TimeSpan.FromSeconds(3));
+
+        var section = cut.Find("details.playlist-sync-section");
+        Assert.That(section.HasAttribute("open"), Is.False,
+            "the sync controls start folded away");
+        Assert.That(section.QuerySelector("summary")!.TextContent,
+            Does.Contain("Sync schedule, sync mode and two-way sync"));
+        Assert.That(section.QuerySelectorAll("select"), Is.Not.Empty,
+            "the schedule and sync mode controls keep their shapes inside");
+        Assert.That(section.TextContent, Does.Contain("Download new tracks after auto-sync"),
+            "the auto-download toggle stays in the collapsed section");
+    }
+
+    [Test]
     public void DownloadButtons_ReachTheCoordinator()
     {
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-1"));

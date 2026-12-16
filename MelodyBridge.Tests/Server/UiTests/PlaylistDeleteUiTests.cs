@@ -341,11 +341,11 @@ public class PlaylistDeleteUiTests
 
         var cut = RenderLoaded();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(3));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(3));
 
         cut.FindAll(".list-toolbar button").Single(b => b.TextContent.Contains("Select")).Click();
-        cut.FindAll(".playlist-card a.playlist-cover")[0].Click();
-        cut.FindAll(".playlist-card a.playlist-cover")[1].Click();
+        cut.FindAll(".entity-row a.entity-row-link")[0].Click();
+        cut.FindAll(".entity-row a.entity-row-link")[1].Click();
         cut.WaitForAssertion(() =>
             Assert.That(cut.Find(".selection-all").TextContent, Does.Contain("2 selected")),
             TimeSpan.FromSeconds(3));

@@ -92,6 +92,8 @@ else
         </MetaLine>
     </PlaylistActionsHeader>
 
+    <p class="playlist-status-sentence"><strong>@StatusSentence.Lead</strong>@if (StatusSentence.Remainder is { Length: > 0 } rest) { <span> @rest</span> }</p>
+
     @if (playlist.IsSystemDownloads)
     {
         <section class="hint-box downloads-intro">
@@ -109,10 +111,7 @@ else
             Liked songs from streaming services and media servers come together here
             in the quality you choose. A song that is already here is never downloaded twice.
         </section>
-        <LikedSongsPanel ShowAdvanced="Mode.IsAdvanced" />
     }
-    <LikedSongsMigrationCard PlaylistId="@playlist.Id"
-                             ShowAdvanced="Mode.IsAdvanced" />
 
     @if (retryingFailed)
     {
@@ -143,6 +142,68 @@ else
         </div>
     }
 
+    <section class="panel-card">
+        <div class="panel-header">
+            <div>
+                <span class="eyebrow">Tracks</span>
+                <h2>Tracks (@(playlist?.Tracks.Count ?? 0))</h2>
+            </div>
+            <div class="track-filters">
+                <input type="search" class="search-input" placeholder="Filter tracks…"
+                       value="@trackFilter" @oninput="OnFilterChanged" />
+                @if (attentionCount > 0)
+                {
+                    <button class="filter-chip @(attentionOnly ? "active" : "")"
+                            @onclick="ToggleAttentionOnly"
+                            aria-pressed="@(attentionOnly ? "true" : "false")"
+                            title="Only failed tracks and tracks waiting for a quality or dedup decision">
+                        Needs attention (@attentionCount)
+                    </button>
+                }
+            </div>
+        </div>
+        @if (downloadedCount > 0 && reviewCount > 0)
+        {
+            <div class="hint-box review-banner">
+                <Icon Name="alert" Size="16" class="inline-icon" />
+                @reviewSummaryLead a quality decision: the length differs from the playlist, or
+                the bitrate looks inflated. Use <strong>Keep</strong> on the row to accept the
+                file, or <strong>Retry</strong> to download it from another provider.
+                <a href="/attention?kind=review">Review all</a>
+            </div>
+        }
+        @if ((playlist?.Tracks.Count ?? 0) == 0)
+        {
+            <div class="empty-state">No tracks in this snapshot. Refresh the playlist.</div>
+        }
+        else
+        {
+            <TrackTable Tracks="@TrackRows"
+                        ResetKey="@playlist?.Id"
+                        ShowFilenameColumn="@showFilenameColumn"
+                        ShowArchiveState="@HasDefaultArchiveTarget"
+                        ArchiveStates="@archiveStates"
+                        Busy="@busy"
+                        OnVisibleTracksChanged="OnVisibleTracksChanged"
+                        QueueLabel="@TrackQueueLabel"
+                        WarningResolver="@EffectiveTrackWarning"
+                        OnRetry="RetryTrack"
+                        OnChooseSource="OpenSourcePicker"
+                        OnResolveReview="ResolveDedupReview"
+                        OnQualityReview="ResolveQualityReview"
+                        OnRemove="RemoveTrack"
+                        OnArchiveAction="OpenArchiveDialog"
+                        OnWarning="OpenArchiveDialog" />
+        }
+    </section>
+
+    @if (playlist?.IsSystemLiked == true)
+    {
+        <LikedSongsPanel ShowAdvanced="Mode.IsAdvanced" />
+    }
+    <LikedSongsMigrationCard PlaylistId="@playlist!.Id"
+                             ShowAdvanced="Mode.IsAdvanced" />
+
     <section class="settings-card playlist-settings-card">
         <div class="settings-head">
             <div>
@@ -153,34 +214,17 @@ else
                 </div>
                 <p class="panel-description">Only the parts that differ from the app defaults need a change here.</p>
             </div>
-            <div class="playlist-status-strip">
-                <span class="status-chip"><strong>@(playlist?.Tracks.Count ?? 0)</strong> tracks</span>
-                <span class="status-chip"><strong>@downloadedCount / @(playlist?.Tracks.Count ?? 0)</strong> downloaded</span>
-                @if (upgradeableCount > 0)
-                {
-                    <span class="status-chip warn"><strong>@upgradeableCount</strong> lower quality</span>
-                    <span class="status-chip"><strong>@missingCount</strong> missing</span>
-                }
-                @if (FailedCount > 0)
-                {
-                    <span class="status-chip bad"><strong>@FailedCount</strong> failed</span>
-                }
-                @if (attentionCount > 0)
-                {
-                    <span class="status-chip warn"><strong>@attentionCount</strong> attention</span>
-                }
-                @if (saveState != SaveState.Idle)
-                {
-                    <span class="save-state @saveState.ToString().ToLowerInvariant()">
-                        @(saveState switch
-                        {
-                            SaveState.Saving => "Saving…",
-                            SaveState.Saved => "Saved",
-                            _ => "Failed to save"
-                        })
-                    </span>
-                }
-            </div>
+            @if (saveState != SaveState.Idle)
+            {
+                <span class="save-state @saveState.ToString().ToLowerInvariant()">
+                    @(saveState switch
+                    {
+                        SaveState.Saving => "Saving…",
+                        SaveState.Saved => "Saved",
+                        _ => "Failed to save"
+                    })
+                </span>
+            }
         </div>
 
         <div class="playlist-settings-columns">
@@ -436,8 +480,9 @@ else
 
         @if (playlist?.IsSystem != true)
         {
-            <div class="settings-section">
-                <span class="eyebrow">Sync</span>
+            <details class="settings-section playlist-sync-section">
+                <summary>Sync schedule, sync mode and two-way sync</summary>
+                <div class="sync-section-body">
                 <div class="form-grid single">
                     @if (playlist?.IsManualImport != true)
                     {
@@ -481,7 +526,8 @@ else
                 {
                     <span class="text-muted">Imported snapshot: re-import the file to update the track list.</span>
                 }
-            </div>
+                </div>
+            </details>
         }
         </div>
         </div>
@@ -499,60 +545,6 @@ else
         }
     </section>
 
-    <section class="panel-card">
-        <div class="panel-header">
-            <div>
-                <span class="eyebrow">Tracks</span>
-                <h2>Tracks (@(playlist?.Tracks.Count ?? 0))</h2>
-            </div>
-            <div class="track-filters">
-                <input type="search" class="search-input" placeholder="Filter tracks…"
-                       value="@trackFilter" @oninput="OnFilterChanged" />
-                @if (attentionCount > 0)
-                {
-                    <button class="filter-chip @(attentionOnly ? "active" : "")"
-                            @onclick="ToggleAttentionOnly"
-                            aria-pressed="@(attentionOnly ? "true" : "false")"
-                            title="Only failed tracks and tracks waiting for a quality or dedup decision">
-                        Needs attention (@attentionCount)
-                    </button>
-                }
-            </div>
-        </div>
-        @if (downloadedCount > 0 && reviewCount > 0)
-        {
-            <div class="hint-box review-banner">
-                <Icon Name="alert" Size="16" class="inline-icon" />
-                @reviewSummaryLead a quality decision: the length differs from the playlist, or
-                the bitrate looks inflated. Use <strong>Keep</strong> on the row to accept the
-                file, or <strong>Retry</strong> to download it from another provider.
-                <a href="/attention?kind=review">Review all</a>
-            </div>
-        }
-        @if ((playlist?.Tracks.Count ?? 0) == 0)
-        {
-            <div class="empty-state">No tracks in this snapshot. Refresh the playlist.</div>
-        }
-        else
-        {
-            <TrackTable Tracks="@TrackRows"
-                        ResetKey="@playlist?.Id"
-                        ShowFilenameColumn="@showFilenameColumn"
-                        ShowArchiveState="@HasDefaultArchiveTarget"
-                        ArchiveStates="@archiveStates"
-                        Busy="@busy"
-                        OnVisibleTracksChanged="OnVisibleTracksChanged"
-                        QueueLabel="@TrackQueueLabel"
-                        WarningResolver="@EffectiveTrackWarning"
-                        OnRetry="RetryTrack"
-                        OnChooseSource="OpenSourcePicker"
-                        OnResolveReview="ResolveDedupReview"
-                        OnQualityReview="ResolveQualityReview"
-                        OnRemove="RemoveTrack"
-                        OnArchiveAction="OpenArchiveDialog"
-                        OnWarning="OpenArchiveDialog" />
-        }
-    </section>
 
     <SourcePicker Request="pickerRequest" OnClose="CloseSourcePicker" />
 
@@ -767,6 +759,7 @@ else
     private int bulkRetryTotal;
     private bool handlingRetryTrack;
     private int reviewCount;
+    private int dedupCount;
     private int failedCount;
     private int upgradeableCount;
     private int missingCount;
@@ -1164,6 +1157,7 @@ else
         downloadedCount = 0;
         downloadedSizeBytes = 0;
         reviewCount = 0;
+        dedupCount = 0;
         failedCount = 0;
         upgradeableCount = 0;
         missingCount = 0;
@@ -1172,6 +1166,7 @@ else
         {
             if (NeedsAttention(track)) attentionCountValue++;
             if (track.DownloadStatus == "failed") failedCount++;
+            else if (track.DownloadStatus == "needs-review") dedupCount++;
             else if (track.DownloadStatus == "upgradeable") upgradeableCount++;
             else if (track.DownloadStatus is null or "pending") missingCount++;
             if (track.DownloadStatus != "downloaded") continue;
@@ -2395,6 +2390,41 @@ else
     private static bool NeedsAttention(TrackEntity t)
         => t.DownloadStatus is "failed" or "needs-review"
            || (t.DownloadStatus == "downloaded" && t.ReviewKind is not null);
+
+    /// <summary>
+    /// The one status sentence under the header, replacing the five
+    /// settings-head chips: what downloaded, then every clause that
+    /// still needs a human or says how this playlist publishes.
+    /// </summary>
+    private (string Lead, string Remainder) StatusSentence
+    {
+        get
+        {
+            var total = playlist?.Tracks.Count ?? 0;
+            var lead = total == 0
+                ? "No tracks yet."
+                : $"{downloadedCount} of {total} downloaded.";
+            var clauses = new List<string>();
+            if (FailedCount > 0) clauses.Add($"{FailedCount} failed");
+            if (reviewCount > 0) clauses.Add($"{reviewCount} waiting for a quality review");
+            if (dedupCount > 0) clauses.Add($"{dedupCount} waiting for a dedup decision");
+            if (upgradeableCount > 0) clauses.Add($"{upgradeableCount} at lower quality");
+            if (total > 0 && downloadedCount == 0 && FailedCount == 0 && missingCount > 0)
+                clauses.Add($"{missingCount} missing");
+            if (playlist?.LastSyncStatus == SyncStatus.Failed)
+                clauses.Add("last source sync failed");
+            else if (!string.IsNullOrWhiteSpace(playlist?.SyncWarning))
+                clauses.Add("last source sync was partial");
+            if (playlist?.IsSystemDownloads != true)
+            {
+                clauses.Add(editPublishToMediaServer
+                    ? "publishing to media servers is on"
+                    : "publishing to media servers is off");
+            }
+            var remainder = clauses.Count > 0 ? string.Join(", ", clauses) + "." : string.Empty;
+            return (lead, remainder);
+        }
+    }
 
     /// <summary>The sentence lead of the review hint box, singular or plural.</summary>
     private string reviewSummaryLead

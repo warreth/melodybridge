@@ -202,23 +202,23 @@ public class LayoutFixUITests
     // ── Playlists page cards ───────────────────────────────────────
 
     [Test]
-    public void PlaylistCard_OnlyCoverAndTitleNavigate()
+    public void PlaylistRow_OnlyTheRowLinkNavigates()
     {
         var cut = _ctx.Render<Playlists>();
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Techno Mix")), TimeSpan.FromSeconds(3));
 
-        var card = cut.Find(".playlist-card");
-        Assert.That(card.TagName, Is.EqualTo("DIV"),
-            "the card itself is a plain div, not one giant link");
+        var row = cut.Find(".entity-row");
+        Assert.That(row.TagName, Is.EqualTo("DIV"),
+            "the row itself is a plain div, not one giant link");
 
-        var links = card.QuerySelectorAll("a").Select(a => a.GetAttribute("href")).ToList();
-        Assert.That(links, Is.EqualTo(new[] { "/playlists/pl-1", "/playlists/pl-1" }),
-            "only the cover and the title link to the playlist");
+        var links = row.QuerySelectorAll("a").Select(a => a.GetAttribute("href")).ToList();
+        Assert.That(links, Is.EqualTo(new[] { "/playlists/pl-1" }),
+            "only the row link navigates to the playlist");
 
         Assert.That(cut.Markup, Does.Not.Contain(">CSV<"),
-            "the CSV export lives on the playlist page, not on the cards");
+            "the CSV export lives on the playlist page, not on the rows");
     }
 
     // ── Dashboard ──────────────────────────────────────────────────
