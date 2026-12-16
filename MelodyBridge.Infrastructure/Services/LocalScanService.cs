@@ -161,10 +161,22 @@ public sealed class LocalScanService
                 // Verify currently linked track file first.
                 if (track.CurrentPath is { Length: > 0 } currentPath)
                 {
+                    ScannedFile? probed = null;
+                    var identityMismatch = false;
                     if (File.Exists(currentPath)
                         && !(forbiddenArchives.Count > 0 && PlaylistRules.PathIsUnder(currentPath, forbiddenArchives)))
                     {
-                        var probed = GetOrProbeFile(currentPath, cache);
+                        probed = GetOrProbeFile(currentPath, cache);
+                        // The file at the remembered path may have been
+                        // replaced by another song. Its tag decides, not
+                        // the path: a mismatch means this row has no file.
+                        identityMismatch = !string.IsNullOrWhiteSpace(track.MelodyId)
+                            && !string.IsNullOrWhiteSpace(probed.Identity.MelodyId)
+                            && !string.Equals(probed.Identity.MelodyId, track.MelodyId,
+                                StringComparison.Ordinal);
+                    }
+                    if (probed is not null && !identityMismatch)
+                    {
                         matchedFiles.Add(currentPath);
                         ApplyFacts(track, probed);
                         if (isAutoQuality || track.SpectrumAccepted || FileSatisfies(probed, requested))
@@ -199,7 +211,8 @@ public sealed class LocalScanService
                         continue;
                     }
 
-                    // Remembered path is missing or sits in a forbidden secondary archive.
+                    // Remembered path is missing, sits in a forbidden secondary
+                    // archive, or now holds a file tagged for another song.
                     track.CurrentPath = null;
                     if (track.DownloadStatus is "downloaded" or "upgradeable")
                     {
@@ -223,7 +236,7 @@ public sealed class LocalScanService
                 track.ReviewText = null;
                 ApplyFacts(track, match);
 
-                if (isAutoQuality || FileSatisfies(match, requested))
+                if (isAutoQuality || track.SpectrumAccepted || FileSatisfies(match, requested))
                 {
                     track.DownloadStatus = "downloaded";
                     if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
@@ -275,12 +288,15 @@ public sealed class LocalScanService
                 return PickBestCandidate(byMelody, ownFolder, requested, isAutoQuality);
         }
 
-        // 2. ISRC / RecordingMbid tag match.
-        if (!string.IsNullOrWhiteSpace(track.Isrc) || !string.IsNullOrWhiteSpace(track.RecordingMbid))
+        // 2. ISRC / RecordingMbid tag match. ISRCs compare in normalized
+        // form, so NL-B93-11-00460 and NLB931100460 are the same code.
+        var trackIsrc = MelodyIds.NormalizeIsrc(track.Isrc);
+        if (trackIsrc.Length > 0 || !string.IsNullOrWhiteSpace(track.RecordingMbid))
         {
             var byExternal = candidates
-                .Where(f => (!string.IsNullOrWhiteSpace(track.Isrc)
-                             && string.Equals(f.Isrc, track.Isrc, StringComparison.OrdinalIgnoreCase))
+                .Where(f => (trackIsrc.Length > 0
+                             && string.Equals(MelodyIds.NormalizeIsrc(f.Isrc), trackIsrc,
+                                 StringComparison.Ordinal))
                          || (!string.IsNullOrWhiteSpace(track.RecordingMbid)
                              && string.Equals(f.Mbid, track.RecordingMbid, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
@@ -324,6 +340,7 @@ public sealed class LocalScanService
                     .Where(f => FileRelocator.IsUnder(f.Path, ownFolder)
                         && !ownClaimedPaths.Contains(f.Path)
                         && string.IsNullOrWhiteSpace(f.Identity.Title)
+                        && string.IsNullOrWhiteSpace(f.Identity.MelodyId)
                         && NormalizeToken(Path.GetFileNameWithoutExtension(f.Path)).Contains(normTitle, StringComparison.Ordinal))
                     .ToList();
                 if (untaggedMatches.Count == 1)

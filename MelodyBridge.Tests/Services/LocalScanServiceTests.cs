@@ -205,4 +205,161 @@ public class LocalScanServiceTests
         Assert.That(tracks[1].DownloadStatus, Is.EqualTo("pending"));
         Assert.That(result.LinkedReady, Is.EqualTo(1));
     }
+
+    /// <summary>Silence MP3 recipe shared with the scanner tests: TagLib parses it as audio.</summary>
+    private static byte[] SilenceMp3()
+    {
+        var id3Header = new byte[] { 0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        var frame = new byte[417];
+        frame[0] = 0xFF; frame[1] = 0xFB; frame[2] = 0x90; frame[3] = 0x00;
+        var fileBytes = new byte[id3Header.Length + frame.Length * 40];
+        Array.Copy(id3Header, fileBytes, id3Header.Length);
+        for (var i = 0; i < 40; i++)
+            Array.Copy(frame, 0, fileBytes, id3Header.Length + frame.Length * i, frame.Length);
+        return fileBytes;
+    }
+
+    [Test]
+    public async Task ScanPlaylistAsync_IsrcSpellingDifference_MatchesByNormalizedIsrc()
+    {
+        var playlistFolder = Path.Combine(_music, "Isrc Mix");
+        Directory.CreateDirectory(playlistFolder);
+        var file = Path.Combine(playlistFolder, "mystery.mp3");
+        File.WriteAllBytes(file, SilenceMp3());
+        TaglibHelper.WriteExternalIds(file, "NLB931100460", null);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-isrc",
+                Name = "Isrc Mix",
+                SourceUrl = "https://example.com/isrc",
+                TargetDirectory = _music,
+                UsePlaylistSubfolder = true,
+                PreferredFormat = "auto",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "spotify:isotest",
+                        Title = "Hyphen Song",
+                        Artist = "Some Artist",
+                        Isrc = "NL-B93-11-00460",
+                        Position = 0,
+                        DownloadStatus = "pending",
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await _scan.ScanPlaylistAsync("pl-isrc");
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var track = await check.Tracks.AsNoTracking().SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.LinkedReady, Is.EqualTo(1),
+                "NL-B93-11-00460 and NLB931100460 are the same ISRC");
+            Assert.That(track.CurrentPath, Is.EqualTo(file));
+            Assert.That(track.DownloadStatus, Is.EqualTo("downloaded"));
+        });
+    }
+
+    [Test]
+    public async Task ScanPlaylistAsync_CurrentPathFileTaggedForAnotherSong_IsNotKeptDownloaded()
+    {
+        var playlistFolder = Path.Combine(_music, "Mismatch");
+        Directory.CreateDirectory(playlistFolder);
+        var file = Path.Combine(playlistFolder, "song.mp3");
+        File.WriteAllBytes(file, SilenceMp3());
+        TaglibHelper.WriteMelodyId(file, "mel-other");
+        TaglibHelper.WriteTags(file, title: "Other Song", artist: "Other Artist");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-mismatch",
+                Name = "Mismatch",
+                SourceUrl = "https://example.com/mismatch",
+                TargetDirectory = _music,
+                UsePlaylistSubfolder = true,
+                PreferredFormat = "auto",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "mel-mine",
+                        Title = "My Song",
+                        Artist = "My Artist",
+                        Position = 0,
+                        DownloadStatus = "downloaded",
+                        CurrentPath = file,
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await _scan.ScanPlaylistAsync("pl-mismatch");
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var track = await check.Tracks.AsNoTracking().SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(track.DownloadStatus, Is.EqualTo("pending"),
+                "the file at the remembered path is another song, so this row has no file");
+            Assert.That(track.CurrentPath, Is.Null);
+            Assert.That(File.Exists(file), Is.True, "the other song file itself is untouched");
+        });
+    }
+
+    [Test]
+    public async Task ScanPlaylistAsync_SpectrumAcceptedNewMatch_LinksAsDownloaded()
+    {
+        var playlistFolder = Path.Combine(_music, "Spectrum Mix");
+        Directory.CreateDirectory(playlistFolder);
+        var file = Path.Combine(playlistFolder, "s.mp3");
+        File.WriteAllBytes(file, SilenceMp3());
+        TaglibHelper.WriteMelodyId(file, "mel-spec");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-spec",
+                Name = "Spectrum Mix",
+                SourceUrl = "https://example.com/spec",
+                TargetDirectory = _music,
+                UsePlaylistSubfolder = true,
+                PreferredFormat = "flac",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "mel-spec",
+                        Title = "Spec Song",
+                        Artist = "Spec Artist",
+                        Position = 0,
+                        DownloadStatus = "pending",
+                        SpectrumAccepted = true,
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await _scan.ScanPlaylistAsync("pl-spec");
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var track = await check.Tracks.AsNoTracking().SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(track.CurrentPath, Is.EqualTo(file));
+            Assert.That(track.DownloadStatus, Is.EqualTo("downloaded"),
+                "an accepted spectrum file links as downloaded, same as the verify branch");
+        });
+    }
 }
