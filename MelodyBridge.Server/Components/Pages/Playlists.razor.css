@@ -77,38 +77,30 @@
 .archive-empty a:hover { text-decoration: underline; }
 .import-storage-notice { margin-top: .35rem; }
 
-/* Compact playlist rows: one verdict sentence with its progress bar
-   under it, and the size and sync date stacked at the right edge. The
-   row frame itself comes from the shared app.css entity-row rules. */
+/* Compact playlist rows: the download summary is a quiet fraction next
+   to the meta column, in the same small muted text. Only the failed
+   count keeps a color, and it is spelled out in words. The row frame
+   itself comes from the shared app.css entity-row rules. */
 .entity-row-state {
-    flex: 0 1 360px;
-    min-width: 255px;
-    display: grid;
-    gap: .3rem;
-    align-content: center;
+    flex: 0 0 auto;
+    min-width: 0;
+    display: block;
+    text-align: right;
 }
 .playlist-verdict {
-    display: inline-flex;
-    align-items: center;
-    gap: .4rem;
+    display: inline;
     min-width: 0;
-    font-size: .86rem;
+    color: var(--muted);
+    font-size: .8rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+    white-space: nowrap;
+}
+.playlist-verdict .verdict-failed {
+    color: var(--danger);
     font-weight: 600;
-    line-height: 1.25;
 }
-.playlist-verdict-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: currentColor;
-    flex: none;
-}
-.playlist-verdict.ok { color: var(--success); }
-.playlist-verdict.warn { color: var(--warning); }
-.playlist-verdict.err { color: var(--danger); }
-.playlist-verdict.neutral { color: var(--muted); }
-.playlist-row-progress { display: block; width: 100%; }
-.playlist-row-progress .progress-fill { display: block; }
 .entity-row-meta {
     display: grid;
     gap: .1rem;
@@ -117,17 +109,16 @@
     white-space: normal;
 }
 
-/* Wide enough for the verdict sentence on one line; the name column
-   gives the width up, it truncates with an ellipsis instead. */
-@media (min-width: 721px) {
-    .playlist-verdict { white-space: nowrap; }
-}
+/* On narrow screens the fraction drops to its own line under the name
+   instead of squeezing the name column, and the meta column (size and
+   sync date) gives way first, so nothing collides or clips. */
 @media (max-width: 720px) {
-    .entity-row-state { flex: 1 1 100%; min-width: 0; }
+    .entity-row-state { flex: 1 1 100%; min-width: 0; text-align: left; }
     .entity-row-meta { justify-items: start; text-align: left; }
 }
 @media (max-width: 640px) {
     .entity-row-meta { display: none; }
+    .playlist-verdict { white-space: normal; }
 }
 
 /* The quick publish dialog uses two columns on desktop: playlists on
