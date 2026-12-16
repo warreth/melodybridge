@@ -105,13 +105,19 @@ public sealed class FileNameRenamer
         var renamedRows = new HashSet<int>();
         var failedRows = new HashSet<int>();
 
+        // One context for the whole pass instead of one per move: the
+        // row updates are set-based ExecuteUpdates, which hit the
+        // database per move either way, so the claim check and the
+        // undo decision see the same data as with a fresh context.
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+
         // Main files first: when one cannot move, its archive copy stays
         // with the old name too. Shared paths appear once and carry every
         // row that follows the move.
         foreach (var move in plan.Moves.Where(m => !m.Archive))
         {
             ct.ThrowIfCancellationRequested();
-            if (await ExecuteMoveAsync(move, ct)) renamedRows.UnionWith(move.TrackIds);
+            if (await ExecuteMoveAsync(move, db, ct)) renamedRows.UnionWith(move.TrackIds);
             else failedRows.UnionWith(move.TrackIds);
         }
 
@@ -125,7 +131,7 @@ public sealed class FileNameRenamer
                 failedRows.UnionWith(move.TrackIds);
                 continue;
             }
-            if (await ExecuteMoveAsync(move, ct)) renamedRows.UnionWith(move.TrackIds);
+            if (await ExecuteMoveAsync(move, db, ct)) renamedRows.UnionWith(move.TrackIds);
             else failedRows.UnionWith(move.TrackIds);
         }
 
@@ -137,11 +143,12 @@ public sealed class FileNameRenamer
         return new RenameFilesReport(renamed, skipped, failed, summary.ArchiveSkipped);
     }
 
-    private async Task<bool> ExecuteMoveAsync(PlannedMove move, CancellationToken ct)
+    private async Task<bool> ExecuteMoveAsync(
+        PlannedMove move, MelodyBridgeDbContext db, CancellationToken ct)
     {
         try
         {
-            return await MoveOneAsync(move, ct);
+            return await MoveOneAsync(move, db, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -156,7 +163,8 @@ public sealed class FileNameRenamer
 
     /// <summary>One file move plus its row updates; undo the move when the
     /// rows changed underneath.</summary>
-    private async Task<bool> MoveOneAsync(PlannedMove move, CancellationToken ct)
+    private async Task<bool> MoveOneAsync(
+        PlannedMove move, MelodyBridgeDbContext db, CancellationToken ct)
     {
         // A stuck download may hold the name lock for a long time; the
         // rename pass must not wait forever on it.
@@ -169,7 +177,7 @@ public sealed class FileNameRenamer
             // the name since the plan was built.
             if (File.Exists(move.NewPath) || !File.Exists(move.OldPath)) return false;
             File.Move(move.OldPath, move.NewPath);
-            if (await UpdateRowsAsync(move, ct)) return true;
+            if (await UpdateRowsAsync(move, db, ct)) return true;
             // The rows moved on between the plan and the update (a
             // re-download): put the file back where they point.
             TryMoveBack(move.NewPath, move.OldPath);
@@ -201,9 +209,13 @@ public sealed class FileNameRenamer
     /// path shared by several rows for the same song must move once and
     /// leave no row on the old name.
     /// </summary>
-    private async Task<bool> UpdateRowsAsync(PlannedMove move, CancellationToken ct)
+    private async Task<bool> UpdateRowsAsync(
+        PlannedMove move, MelodyBridgeDbContext db, CancellationToken ct)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        // The pass shares one context across moves; clear it so the
+        // copy-row read below sees database state, not instances the
+        // previous move tracked.
+        db.ChangeTracker.Clear();
         // A download that started after the plan must win: its row is no
         // longer "downloaded" once it claims the track.
         var query = db.Tracks.Where(t => t.DownloadStatus == "downloaded");
