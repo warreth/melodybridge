@@ -47,7 +47,12 @@ public class YouTubeSourceProvider : ISourceProvider
         {
             _logger.LogWarning("yt-dlp playlist fetch failed (exit {Code}): {Error}; retrying once",
                 exitCode, Truncate(stderr));
-            await Task.Delay(TimeSpan.FromSeconds(2));
+            // A bot-checked extraction stays refused for a short window;
+            // the shared cooldown gives the retry a real chance.
+            var wait = YtDlpProcess.IsBotCheckFailure(stderr)
+                ? YtDlpProcess.BotCheckCooldown
+                : TimeSpan.FromSeconds(2);
+            await Task.Delay(wait);
             (exitCode, stdout, stderr) = await FetchPlaylistJsonAsync(url);
         }
 

@@ -77,7 +77,9 @@ public class SoundCloudDownloader : IDownloader
             // Same policy as the YouTube plugin: audio-only, explicit
             // formats transcode to the cap, Auto keeps the source codec.
             var args = YtDlpProcess.BuildDownloadArgs(template, sourceUrl, quality);
-            var (exit, stdout, stderr) = await YtDlpProcess.RunDownloadAsync(args, TimeSpan.FromMinutes(5), ct);
+            var (exit, stdout, stderr) = await YtDlpProcess.RunDownloadAsync(
+                args, TimeSpan.FromMinutes(5), ct,
+                message => _logger.LogWarning(message));
 
             if (exit != 0)
                 return new DownloaderDownloadResult(false, null, $"yt-dlp exited {exit}: {Truncate(stderr, 400)}");

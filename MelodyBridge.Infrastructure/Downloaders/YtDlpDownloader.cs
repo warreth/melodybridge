@@ -78,7 +78,9 @@ public partial class YtDlpDownloader : IDownloader
             quality ??= DownloadQuality.Any;
             var args = YtDlpProcess.BuildDownloadArgs(template, sourceUrl, quality);
 
-            var (exit, stdout, stderr) = await YtDlpProcess.RunDownloadAsync(args, TimeSpan.FromMinutes(5), ct);
+            var (exit, stdout, stderr) = await YtDlpProcess.RunDownloadAsync(
+                args, TimeSpan.FromMinutes(5), ct,
+                message => _logger.LogWarning(message));
 
             if (exit != 0)
             {

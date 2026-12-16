@@ -69,7 +69,7 @@ public sealed class YtDlpSearchProvider : ISearchProvider
     {
         try
         {
-            var (exit, stdout, _) = await YtDlpProcess.RunAsync(new[]
+            var (exit, stdout, _) = await YtDlpProcess.RunWithBotCheckRecoveryAsync(new[]
             {
                 $"{extractor}:{query}",
                 "--flat-playlist",
