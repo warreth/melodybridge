@@ -118,6 +118,33 @@ public sealed class HardLinkService : IHardLinkService
         }
     }
 
+    /// <summary>The filesystem identity of one file (device plus inode,
+    /// or volume plus file index on Windows): two paths with the same
+    /// identity are the same file, the same fact <see cref="SameFile"/>
+    /// proves pairwise. Null when the file cannot be read. Lets a caller
+    /// index a whole set of files once instead of comparing pairs.</summary>
+    public readonly record struct FileIdentity(long Device, ulong Inode);
+
+    public FileIdentity? IdentityOf(string path)
+    {
+        if (!IsSupported) return null;
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return TryReadWindowsFileId(path, out var volume, out var index)
+                    ? new FileIdentity(volume, index)
+                    : null;
+            }
+
+            return Stat(path, out var s) == 0 ? new FileIdentity(s.Device, s.Inode) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>Hard link count of the file, null when it cannot be read.</summary>
     public int? LinkCount(string path)
     {

@@ -127,6 +127,38 @@ public class HardLinkServiceTests
     }
 
     [Test]
+    public void IdentityOf_TwoNamesForOneFile_SameIdentity()
+    {
+        var target = Path.Combine(_dir, "ident-a.mp3");
+        var link = Path.Combine(_dir, "ident-b.mp3");
+        File.WriteAllText(target, "same bytes");
+        _svc.Create(link, target);
+
+        Assert.That(_svc.IdentityOf(target), Is.Not.Null);
+        Assert.That(_svc.IdentityOf(link), Is.EqualTo(_svc.IdentityOf(target)),
+            "hard links share one filesystem identity");
+    }
+
+    [Test]
+    public void IdentityOf_TwoCopies_DifferentIdentities()
+    {
+        var a = Path.Combine(_dir, "ident-copy-a.mp3");
+        var b = Path.Combine(_dir, "ident-copy-b.mp3");
+        File.WriteAllText(a, "same bytes");
+        File.Copy(a, b);
+
+        Assert.That(_svc.IdentityOf(a), Is.Not.Null);
+        Assert.That(_svc.IdentityOf(b), Is.Not.EqualTo(_svc.IdentityOf(a)),
+            "equal contents in two files are two identities");
+    }
+
+    [Test]
+    public void IdentityOf_MissingPath_Null()
+    {
+        Assert.That(_svc.IdentityOf(Path.Combine(_dir, "ghost.mp3")), Is.Null);
+    }
+
+    [Test]
     public void Create_MissingTarget_ThrowsIOException()
     {
         var missing = Path.Combine(_dir, "nope.mp3");

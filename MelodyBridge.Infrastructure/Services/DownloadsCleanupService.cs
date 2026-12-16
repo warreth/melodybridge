@@ -118,6 +118,8 @@ public sealed class DownloadsCleanupService
             otherCopies = await db.TrackArchiveCopies.AsNoTracking().ToListAsync(ct);
         }
 
+        var ownerIndex = OwnerIndex.Build(otherTracks, otherCopies);
+
         var now = DateTime.UtcNow;
         var candidates = new HashSet<int>();
         // A half-finished delete must always be retried, even after the
@@ -172,7 +174,7 @@ public sealed class DownloadsCleanupService
             if (!await MarkDeletingAsync(candidate.Id, ct)) continue;
 
             var outcome = await ProcessDeletingAsync(
-                candidate.Id, roots, managedProfile, otherTracks, otherCopies, ct);
+                candidate.Id, roots, managedProfile, ownerIndex, ct);
             if (outcome is null) continue;
             if (outcome.KeptUsedElsewhere) keptUsedElsewhere++;
             if (outcome.Removed)
@@ -183,8 +185,7 @@ public sealed class DownloadsCleanupService
                 scanNeeded |= outcome.ManagedFileDeleted;
                 if (!string.IsNullOrWhiteSpace(candidate.MelodyId))
                     affectedMelodyIds.Add(candidate.MelodyId);
-                otherTracks.RemoveAll(track => track.Id == candidate.Id);
-                otherCopies.RemoveAll(copy => copy.TrackId == candidate.Id);
+                ownerIndex.RemoveTrack(candidate.Id);
             }
         }
 
@@ -269,7 +270,7 @@ public sealed class DownloadsCleanupService
 
     private async Task<TrackCleanupOutcome?> ProcessDeletingAsync(
         int trackId, CleanupRoots roots, ArchiveProfileEntity? managedProfile,
-        List<TrackEntity> otherTracks, List<TrackArchiveCopyEntity> otherCopies,
+        OwnerIndex ownerIndex,
         CancellationToken ct)
     {
         List<TrackArchiveCopyEntity> copies;
@@ -309,7 +310,7 @@ public sealed class DownloadsCleanupService
             return null;
         }
 
-        var owner = FindOwner(track, ownedPaths, otherTracks, otherCopies);
+        var owner = ownerIndex.FindOwner(track, ownedPaths);
         var locks = new List<IDisposable>();
         try
         {
@@ -378,7 +379,7 @@ public sealed class DownloadsCleanupService
                             }
                             else if (path is { Length: > 0 }
                                 && !PlaylistRules.PathEquals(existing.Path, path)
-                                && !IsReferenced(path, trackId, otherTracks, otherCopies))
+                                && !ownerIndex.IsReferenced(path, trackId))
                             {
                                 if (!TryDeleteFile(path, managedProfile?.RootPath, roots, ct,
                                         out var size, out var deleted, out var wasManaged))
@@ -410,7 +411,7 @@ public sealed class DownloadsCleanupService
 
                     if (track.CurrentPath is { Length: > 0 } primary
                         && !keepPaths.Any(path => PlaylistRules.PathEquals(path, primary))
-                        && !IsReferenced(primary, trackId, otherTracks, otherCopies))
+                        && !ownerIndex.IsReferenced(primary, trackId))
                     {
                         if (!TryDeleteFile(primary, null, roots, ct,
                                 out var size, out var deleted, out var wasManaged))
@@ -426,7 +427,7 @@ public sealed class DownloadsCleanupService
 
                     if (track.ArchivePath is { Length: > 0 } oldArchive
                         && !keepPaths.Any(path => PlaylistRules.PathEquals(path, oldArchive))
-                        && !IsReferenced(oldArchive, trackId, otherTracks, otherCopies))
+                        && !ownerIndex.IsReferenced(oldArchive, trackId))
                     {
                         if (!TryDeleteFile(oldArchive, null, roots, ct,
                                 out var size, out var deleted, out var wasManaged))
@@ -450,7 +451,7 @@ public sealed class DownloadsCleanupService
                 {
                     foreach (var path in ownedPaths)
                     {
-                        if (!IsReferenced(path, trackId, otherTracks, otherCopies))
+                        if (!ownerIndex.IsReferenced(path, trackId))
                         {
                             if (!TryDeleteFile(path, managedProfile?.RootPath, roots, ct,
                                     out var size, out var deleted, out var wasManaged))
@@ -478,60 +479,198 @@ public sealed class DownloadsCleanupService
         }
     }
 
-    private static TrackEntity? FindOwner(
-        TrackEntity track, IReadOnlyList<string> ownedPaths,
-        IReadOnlyList<TrackEntity> otherTracks,
-        IReadOnlyList<TrackArchiveCopyEntity> otherCopies)
+    /// <summary>
+    /// Per-pass indexes over the other playlists' tracks and every
+    /// archive copy row, so finding the owner of one Downloads candidate
+    /// (and asking whether a path is still referenced) costs dictionary
+    /// lookups instead of comparing the candidate with every other track.
+    /// Lookup order mirrors the old linear scan exactly: every hit
+    /// carries the snapshot position of the track (or copy) it came
+    /// from, and the earliest position wins across all criteria.
+    /// Removed tracks are skipped the way dropping their rows and
+    /// copies from the snapshot lists used to hide them.
+    /// </summary>
+    private sealed class OwnerIndex
     {
-        var path = ownedPaths.FirstOrDefault(File.Exists);
-        var melody = track.MelodyId;
-        if (path is not null)
+        private readonly Dictionary<string, List<(int Position, TrackEntity Track)>> _byMelody =
+            new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<(int Position, TrackEntity Track)>> _byIsrc =
+            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<(int Position, TrackEntity Track)>> _byMbid =
+            new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<(int Position, TrackEntity Track)>> _byPath =
+            new(PathComparer);
+        private readonly Dictionary<HardLinkService.FileIdentity, List<(int Position, TrackEntity Track)>> _byInode = new();
+        private readonly Dictionary<string, List<(int Position, int OwnerTrackId)>> _copyByPath =
+            new(PathComparer);
+        private readonly Dictionary<HardLinkService.FileIdentity, List<(int Position, int OwnerTrackId)>> _copyByInode = new();
+        private readonly Dictionary<int, TrackEntity> _trackById = new();
+        private readonly HashSet<int> _removedTrackIds = [];
+        private readonly HardLinkService _hardLinks = new();
+
+        private OwnerIndex()
         {
-            var tag = TaglibHelper.ReadMelodyId(path);
-            if (!string.IsNullOrWhiteSpace(tag)) melody = tag;
-        }
-        var isrc = MelodyIds.NormalizeIsrc(track.Isrc);
-        var mbid = track.RecordingMbid;
-        if (path is not null)
-        {
-            var tagIsrc = TaglibHelper.ReadExternalId(path, "ISRC");
-            if (!string.IsNullOrWhiteSpace(tagIsrc))
-                isrc = MelodyIds.NormalizeIsrc(tagIsrc);
-            var tagMbid = TaglibHelper.ReadExternalId(path, "MUSICBRAINZ_TRACKID");
-            if (!string.IsNullOrWhiteSpace(tagMbid)) mbid = tagMbid;
         }
 
-        foreach (var other in otherTracks)
+        public static OwnerIndex Build(
+            IReadOnlyList<TrackEntity> tracks,
+            IReadOnlyList<TrackArchiveCopyEntity> copies)
         {
-            if (!string.IsNullOrWhiteSpace(melody)
-                && string.Equals(other.MelodyId, melody, StringComparison.OrdinalIgnoreCase))
+            var index = new OwnerIndex();
+            for (var position = 0; position < tracks.Count; position++)
             {
-                return other;
+                var track = tracks[position];
+                index._trackById.TryAdd(track.Id, track);
+                if (!string.IsNullOrEmpty(track.MelodyId))
+                    Add(index._byMelody, track.MelodyId, (position, track));
+                var isrc = MelodyIds.NormalizeIsrc(track.Isrc);
+                if (isrc.Length > 0)
+                    Add(index._byIsrc, isrc, (position, track));
+                if (!string.IsNullOrEmpty(track.RecordingMbid))
+                    Add(index._byMbid, track.RecordingMbid, (position, track));
+
+                var seenPaths = new HashSet<string>(PathComparer);
+                foreach (var path in new[] { track.CurrentPath, track.ArchivePath })
+                {
+                    if (string.IsNullOrWhiteSpace(path)) continue;
+                    var key = NormalizePathKey(path);
+                    if (key.Length == 0 || !seenPaths.Add(key)) continue;
+                    Add(index._byPath, key, (position, track));
+                    if (index._hardLinks.IdentityOf(path) is { } identity)
+                        Add(index._byInode, identity, (position, track));
+                }
             }
-            if (isrc.Length > 0
-                && string.Equals(MelodyIds.NormalizeIsrc(other.Isrc), isrc,
-                    StringComparison.Ordinal))
+
+            for (var position = 0; position < copies.Count; position++)
             {
-                return other;
+                var copy = copies[position];
+                if (string.IsNullOrWhiteSpace(copy.Path)) continue;
+                Add(index._copyByPath, NormalizePathKey(copy.Path), (position, copy.TrackId));
+                if (index._hardLinks.IdentityOf(copy.Path) is { } identity)
+                    Add(index._copyByInode, identity, (position, copy.TrackId));
             }
-            if (!string.IsNullOrWhiteSpace(mbid)
-                && string.Equals(other.RecordingMbid, mbid,
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                return other;
-            }
-            if (SameTitle(track, other) && PathsTouch(ownedPaths, other))
-                return other;
-            if (PathsTouch(ownedPaths, other)) return other;
+
+            return index;
         }
 
-        foreach (var copy in otherCopies)
+        private static void Add<TKey, TValue>(
+            Dictionary<TKey, List<TValue>> map, TKey key, TValue value)
+            where TKey : notnull
         {
-            var owner = otherTracks.FirstOrDefault(candidate => candidate.Id == copy.TrackId);
-            if (owner is null || copy.Path is null) continue;
-            if (ownedPaths.Any(path => PathTouches(path, copy.Path))) return owner;
+            if (!map.TryGetValue(key, out var hits))
+                map[key] = hits = [];
+            hits.Add(value);
         }
-        return null;
+
+        /// <summary>Drop one track (and its copies) from every index, the
+        /// way removing its rows from the snapshot lists did.</summary>
+        public void RemoveTrack(int trackId) => _removedTrackIds.Add(trackId);
+
+        public TrackEntity? FindOwner(TrackEntity track, IReadOnlyList<string> ownedPaths)
+        {
+            var melody = track.MelodyId;
+            var isrc = MelodyIds.NormalizeIsrc(track.Isrc);
+            var mbid = track.RecordingMbid;
+            var tagPath = ownedPaths.FirstOrDefault(File.Exists);
+            if (tagPath is not null)
+            {
+                // One open for all three ids; tag values win over the row
+                // values exactly as the three separate reads did.
+                var ids = TaglibHelper.ReadRecordingIds(tagPath);
+                if (!string.IsNullOrWhiteSpace(ids.MelodyId)) melody = ids.MelodyId;
+                if (!string.IsNullOrWhiteSpace(ids.Isrc))
+                    isrc = MelodyIds.NormalizeIsrc(ids.Isrc);
+                if (!string.IsNullOrWhiteSpace(ids.RecordingMbid)) mbid = ids.RecordingMbid;
+            }
+
+            TrackEntity? bestTrack = null;
+            var bestPosition = int.MaxValue;
+            void Consider((int Position, TrackEntity Track)? hit)
+            {
+                if (hit is { } found && found.Position < bestPosition)
+                {
+                    bestPosition = found.Position;
+                    bestTrack = found.Track;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(melody))
+                Consider(FirstTrackHit(_byMelody, melody));
+            if (isrc.Length > 0)
+                Consider(FirstTrackHit(_byIsrc, isrc));
+            if (!string.IsNullOrWhiteSpace(mbid))
+                Consider(FirstTrackHit(_byMbid, mbid));
+            foreach (var path in ownedPaths)
+            {
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                Consider(FirstTrackHit(_byPath, NormalizePathKey(path)));
+                if (_hardLinks.IdentityOf(path) is { } identity)
+                    Consider(FirstTrackHit(_byInode, identity));
+            }
+
+            if (bestTrack is not null) return bestTrack;
+
+            var bestCopyPosition = int.MaxValue;
+            TrackEntity? copyOwner = null;
+            void ConsiderCopy(List<(int Position, int OwnerTrackId)>? hits)
+            {
+                if (hits is null) return;
+                foreach (var hit in hits)
+                {
+                    if (_removedTrackIds.Contains(hit.OwnerTrackId)) continue;
+                    if (!_trackById.TryGetValue(hit.OwnerTrackId, out var owner)) continue;
+                    if (hit.Position < bestCopyPosition)
+                    {
+                        bestCopyPosition = hit.Position;
+                        copyOwner = owner;
+                    }
+
+                    return;
+                }
+            }
+
+            foreach (var path in ownedPaths)
+            {
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                ConsiderCopy(_copyByPath.GetValueOrDefault(NormalizePathKey(path)));
+                if (_hardLinks.IdentityOf(path) is { } identity)
+                    ConsiderCopy(_copyByInode.GetValueOrDefault(identity));
+            }
+
+            return copyOwner;
+        }
+
+        public bool IsReferenced(string path, int trackId)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            var key = NormalizePathKey(path);
+            if (_byPath.TryGetValue(key, out var trackHits)
+                && trackHits.Any(hit => hit.Track.Id != trackId
+                    && !_removedTrackIds.Contains(hit.Track.Id)))
+            {
+                return true;
+            }
+
+            return _copyByPath.TryGetValue(key, out var copyHits)
+                && copyHits.Any(hit => hit.OwnerTrackId != trackId
+                    && !_removedTrackIds.Contains(hit.OwnerTrackId));
+        }
+
+        private (int Position, TrackEntity Track)? FirstTrackHit<TKey>(
+            Dictionary<TKey, List<(int Position, TrackEntity Track)>> map, TKey key)
+            where TKey : notnull
+        {
+            if (!map.TryGetValue(key, out var hits)) return null;
+            foreach (var hit in hits)
+            {
+                if (!_removedTrackIds.Contains(hit.Track.Id)) return hit;
+            }
+
+            return null;
+        }
+
+        private static string NormalizePathKey(string path)
+            => path.Trim().Replace('\\', '/').TrimEnd('/');
     }
 
     // An archive copy alone does not count: sync needs a usable primary
@@ -558,55 +697,6 @@ public sealed class DownloadsCleanupService
             }
         }
         return 0;
-    }
-
-    private static bool SameTitle(TrackEntity first, TrackEntity second)
-    {
-        if (!string.Equals(Normalize(first.Title), Normalize(second.Title),
-                StringComparison.Ordinal)
-            || !string.Equals(Normalize(first.Artist), Normalize(second.Artist),
-                StringComparison.Ordinal))
-        {
-            return false;
-        }
-        if (first.DurationMs is not > 0 || second.DurationMs is not > 0) return true;
-        return Math.Abs(first.DurationMs.Value - second.DurationMs.Value) <= 5000;
-    }
-
-    private static bool PathsTouch(IEnumerable<string> paths, TrackEntity other)
-    {
-        foreach (var path in paths)
-        {
-            if (PathTouches(path, other.CurrentPath)
-                || PathTouches(path, other.ArchivePath))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool PathTouches(string? first, string? second)
-    {
-        if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second)) return false;
-        if (PlaylistRules.PathEquals(first, second)) return true;
-        if (!File.Exists(first) || !File.Exists(second)) return false;
-        try { return new HardLinkService().SameFile(first, second); }
-        catch { return false; }
-    }
-
-    private static bool IsReferenced(
-        string path, int trackId, IReadOnlyList<TrackEntity> otherTracks,
-        IReadOnlyList<TrackArchiveCopyEntity> otherCopies)
-    {
-        if (otherTracks.Any(track => track.Id != trackId
-                && (PlaylistRules.PathEquals(track.CurrentPath, path)
-                    || PlaylistRules.PathEquals(track.ArchivePath, path))))
-        {
-            return true;
-        }
-        return otherCopies.Any(copy => copy.TrackId != trackId
-            && PlaylistRules.PathEquals(copy.Path, path));
     }
 
     private bool TryDeleteFile(
@@ -764,9 +854,6 @@ public sealed class DownloadsCleanupService
             directory = Path.GetDirectoryName(directory);
         }
     }
-
-    private static string Normalize(string? value)
-        => (value ?? string.Empty).Trim().ToLowerInvariant();
 
     private static StringComparer PathComparer =>
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()

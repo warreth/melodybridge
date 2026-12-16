@@ -171,6 +171,26 @@ public static class TaglibHelper
         }
     }
 
+    /// <summary>
+    /// The recording identifiers one file carries (MELODY_ID, ISRC and
+    /// MUSICBRAINZ_TRACKID), read in a single open for callers that need
+    /// all three per file. Same per-field fallbacks as the single reads;
+    /// an unreadable file comes back as all nulls.
+    /// </summary>
+    public static (string? MelodyId, string? Isrc, string? RecordingMbid) ReadRecordingIds(string filePath)
+    {
+        try
+        {
+            using var file = TagLib.File.Create(filePath);
+            return (ReadMelodyId(file), ReadExternalId(file, "ISRC"),
+                ReadExternalId(file, "MUSICBRAINZ_TRACKID"));
+        }
+        catch
+        {
+            return (null, null, null);
+        }
+    }
+
     private static string? ReadExternalId(TagLib.File file, string field)
     {
         try

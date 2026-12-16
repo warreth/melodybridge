@@ -157,4 +157,33 @@ public class TaglibHelperFormatTests
         Assert.That(TaglibHelper.HasPictures(path), Is.True,
             "an embedded cover must be visible to the pipeline before it fetches another");
     }
+
+    [Test]
+    public void RecordingIds_ReadsMelodyIsrcAndMbidTogether()
+    {
+        var path = MakeMp3();
+        TaglibHelper.WriteMelodyId(path, "mb-ids-1");
+        TaglibHelper.WriteExternalIds(path, "USRC1234567", "11111111-2222-3333-4444-555555555555");
+
+        var ids = TaglibHelper.ReadRecordingIds(path);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ids.MelodyId, Is.EqualTo("mb-ids-1"));
+            Assert.That(ids.Isrc, Is.EqualTo("USRC1234567"));
+            Assert.That(ids.RecordingMbid, Is.EqualTo("11111111-2222-3333-4444-555555555555"));
+        });
+    }
+
+    [Test]
+    public void RecordingIds_MissingFile_ReturnsNulls()
+    {
+        var ids = TaglibHelper.ReadRecordingIds(Path.Combine(_dir, "no-such-file.mp3"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(ids.MelodyId, Is.Null);
+            Assert.That(ids.Isrc, Is.Null);
+            Assert.That(ids.RecordingMbid, Is.Null);
+        });
+    }
 }
