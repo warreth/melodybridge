@@ -293,6 +293,18 @@ public static class SchemaPatcher
             );
             CREATE UNIQUE INDEX IF NOT EXISTS IX_LikedPlaylistConnections_Profile
                 ON LikedPlaylistConnections (PlaylistEntityId, MediaServerProfileId);
+            CREATE TABLE IF NOT EXISTS TaskRuns (
+                Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                TaskKey TEXT NOT NULL DEFAULT '',
+                StartedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00',
+                FinishedAt TEXT NULL,
+                DurationMs INTEGER NULL,
+                Outcome TEXT NOT NULL DEFAULT 'succeeded',
+                Summary TEXT NULL,
+                Trigger TEXT NOT NULL DEFAULT 'manual'
+            );
+            CREATE INDEX IF NOT EXISTS IX_TaskRuns_TaskKey_StartedAt
+                ON TaskRuns (TaskKey, StartedAt);
             """, ct);
 
         foreach (var (table, column, definition) in Columns)

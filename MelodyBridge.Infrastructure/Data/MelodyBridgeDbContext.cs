@@ -26,6 +26,7 @@ public class MelodyBridgeDbContext : DbContext
     public DbSet<PlaylistTrackSourceEntity> PlaylistTrackSources { get; set; }
     public DbSet<PlaylistCoverUploadEntity> PlaylistCoverUploads { get; set; }
     public DbSet<LikedPlaylistConnectionEntity> LikedPlaylistConnections { get; set; }
+    public DbSet<TaskRunEntity> TaskRuns { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -245,6 +246,16 @@ public class MelodyBridgeDbContext : DbContext
             e.Property(c => c.Id).HasMaxLength(64);
             e.Property(c => c.PlaylistEntityId).HasMaxLength(64);
             e.Property(c => c.MediaServerProfileId).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<TaskRunEntity>(e =>
+        {
+            e.HasKey(r => r.Id);
+            e.HasIndex(r => new { r.TaskKey, r.StartedAt });
+            e.Property(r => r.TaskKey).HasMaxLength(64);
+            e.Property(r => r.Outcome).HasMaxLength(32);
+            e.Property(r => r.Summary).HasMaxLength(2048);
+            e.Property(r => r.Trigger).HasMaxLength(16);
         });
     }
 }
@@ -852,6 +863,25 @@ public static class PlaylistCoverUploadStatuses
     public const string Refused = "refused";
     public const string NotPublished = "not_published";
     public const string Failed = "failed";
+}
+
+/// <summary>
+/// One finished background task run (scan, cleanup, sync pass and the
+/// other loops the Tasks page controls). The last 50 rows per task key
+/// stay, so the page can show the last run and its duration after a
+/// restart. Outcome and Trigger carry the words from
+/// <see cref="Core.TaskRunOutcomes"/>.
+/// </summary>
+public class TaskRunEntity
+{
+    public int Id { get; set; }
+    public string TaskKey { get; set; } = string.Empty;
+    public DateTime StartedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? FinishedAt { get; set; }
+    public long? DurationMs { get; set; }
+    public string Outcome { get; set; } = Core.TaskRunOutcomes.Succeeded;
+    public string? Summary { get; set; }
+    public string Trigger { get; set; } = Core.TaskRunOutcomes.Manual;
 }
 
 /// <summary>
