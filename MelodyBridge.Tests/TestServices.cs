@@ -1,4 +1,5 @@
 using MelodyBridge.Application.Services;
+using MelodyBridge.Application.Services.Tasks;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Services;
@@ -120,6 +121,33 @@ public static class TestServices
         services.AddSingleton(new FileNameRenamer(
             dbFactory, settingsStore,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FileNameRenamer>.Instance));
+        // The task registry the Library, Advanced and Attention pages
+        // start their jobs through. Real tasks over this test database;
+        // two-way sync and auto sync stay unregistered here because
+        // their scoped services are not part of the page wiring.
+        services.AddSingleton(new LoopHeartbeatStore());
+        services.AddSingleton(new TaskHistoryStore(dbFactory));
+        services.AddSingleton<ITaskRunRecorder>(sp =>
+            sp.GetRequiredService<TaskHistoryStore>());
+        services.AddSingleton<IBackgroundTask>(sp => new LibraryScanTask(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<LibraryScanTask>.Instance));
+        services.AddSingleton<IBackgroundTask>(sp => new DownloadsCleanupTask(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<LoopHeartbeatStore>()));
+        services.AddSingleton<IBackgroundTask>(sp => new FileRenameTask(
+            sp.GetRequiredService<FileNameRenamer>()));
+        services.AddSingleton<IBackgroundTask>(sp => new ArchiveBackfillTask(
+            sp.GetRequiredService<ArchiveBackfillService>(), dbFactory));
+        services.AddSingleton<IBackgroundTask>(sp => new MelodyBridge.Server.Services.AttentionRepairTask(
+            sp.GetRequiredService<MelodyBridge.Server.Services.IAttentionRepairRunner>(),
+            sp.GetRequiredService<AttentionService>(),
+            NullLogger<MelodyBridge.Server.Services.AttentionRepairTask>.Instance));
+        services.AddSingleton<ITaskRegistry>(sp => new TaskRegistry(
+            sp.GetServices<IBackgroundTask>(),
+            sp.GetRequiredService<TaskHistoryStore>(), dbFactory,
+            sp.GetRequiredService<LoopHeartbeatStore>(),
+            NullLogger<TaskRegistry>.Instance));
         services.AddSingleton(new LibraryPathMover(dbFactory,
             NullLogger<LibraryPathMover>.Instance));
         services.AddSingleton(sp => new PlaylistFileMover(

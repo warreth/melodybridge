@@ -1,6 +1,8 @@
 @page "/attention"
 @using MelodyBridge.Application.Services
+@using MelodyBridge.Application.Services.Tasks
 @using MelodyBridge.Infrastructure.Services
+@inject ITaskRegistry TaskRegistry
 @inject AttentionService AttentionData
 @inject ArchiveBackfillService ArchiveBackfill
 @inject IAttentionActions Actions
@@ -915,24 +917,25 @@ else
         RunFixAllAsync();
     }
 
-    private void RunFixAllAsync() => StartFix(BuildPlan(FixSteps, ResyncablePlaylists));
-
-    private void RunFixPlaylistsAsync() => StartFix(BuildPlan(
-        Array.Empty<AttentionRepairStep>(), ResyncablePlaylists));
-
-    private void StartFix(AttentionRepairPlan plan)
+    // Fix all runs through the task registry, so this page and the
+    // Tasks page share one gate and one history row. The registry task
+    // builds the same plan from the same snapshot; the argument carries
+    // this page's mode the way FixSteps filtered it here ("safe" in
+    // Simple mode, "playlists-only" for the re-sync button).
+    private void RunFixAllAsync()
     {
-        if (Repair.Start(plan)) return;
-        if (Repair.IsRunning) Notifications.Info("A repair is already running.");
+        if (TaskRegistry.TryStart("attention-repair", TaskTrigger.Manual,
+                IsSimple ? "safe" : null)) return;
+        if (Repair.IsRunning || TaskRegistry.IsRunning("attention-repair"))
+            Notifications.Info("A repair is already running.");
     }
 
-    private static AttentionRepairPlan BuildPlan(
-        IReadOnlyList<AttentionRepairStep> steps,
-        IReadOnlyList<AttentionPlaylist> playlists)
-        => new(
-            steps,
-            playlists.Select(playlist => new AttentionRepairPlaylist(
-                playlist.Name, playlist.SourceUrl!)).ToList());
+    private void RunFixPlaylistsAsync()
+    {
+        if (TaskRegistry.TryStart("attention-repair", TaskTrigger.Manual, "playlists-only")) return;
+        if (Repair.IsRunning || TaskRegistry.IsRunning("attention-repair"))
+            Notifications.Info("A repair is already running.");
+    }
 
     private void StopAction()
     {

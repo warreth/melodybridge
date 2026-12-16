@@ -1,7 +1,9 @@
 @page "/advanced"
 @using MelodyBridge.Application.Services
+@using MelodyBridge.Application.Services.Tasks
 @using MelodyBridge.Infrastructure.Services
 @using MelodyBridge.Server.Services
+@inject ITaskRegistry TaskRegistry
 @inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
 @inject SettingsStore Settings
 @inject PlaylistStore PlaylistStore
@@ -691,34 +693,62 @@
         renameSummary = null;
     }
 
-    private async Task RenameFiles()
+    // The pass runs through the task registry: this button and the
+    // Tasks page Run now share one gate and one history row. The
+    // preview above stays a read-only count.
+    private Task RenameFiles()
     {
         renameConfirm = false;
         renameSummary = null;
         renaming = true;
-        try
-        {
-            var report = await Renamer.RenameAsync();
-            var parts = new List<string>
-            {
-                $"Renamed {report.Renamed} {(report.Renamed == 1 ? "track" : "tracks")}",
-            };
-            if (report.Skipped > 0) parts.Add($"{report.Skipped} skipped");
-            if (report.ArchiveSkipped > 0)
-                parts.Add($"{report.ArchiveSkipped} archive {(report.ArchiveSkipped == 1 ? "copy" : "copies")} skipped");
-            if (report.Failed > 0) parts.Add($"{report.Failed} failed");
-            renameResult = string.Join(", ", parts) + ".";
-            Notifications.Success(renameResult);
-        }
-        catch (Exception ex)
-        {
-            renameResult = $"Rename failed: {ex.Message}";
-            Notifications.Error(renameResult);
-        }
-        finally
+        if (!TaskRegistry.TryStart("file-rename"))
         {
             renaming = false;
+            renameResult = "A rename pass is already running. It shows on the Tasks page.";
+            Notifications.Error(renameResult);
+            return Task.CompletedTask;
         }
+
+        _ = FinishRenameAsync();
+        return Task.CompletedTask;
+    }
+
+    private async Task FinishRenameAsync()
+    {
+        await TaskRegistry.WaitForRunAsync("file-rename");
+        await InvokeAsync(async () =>
+        {
+            try
+            {
+                var snapshot = (await TaskRegistry.GetSnapshotsAsync())
+                    .FirstOrDefault(t => t.Id == "file-rename");
+                if (snapshot?.State == BackgroundTaskState.Succeeded)
+                {
+                    renameResult = snapshot.LastSummary ?? "Rename finished.";
+                    Notifications.Success(renameResult);
+                }
+                else if (snapshot?.State == BackgroundTaskState.Cancelled)
+                {
+                    renameResult = "Rename stopped.";
+                    Notifications.Error(renameResult);
+                }
+                else
+                {
+                    renameResult = $"Rename failed: {snapshot?.LastSummary ?? "no summary recorded"}";
+                    Notifications.Error(renameResult);
+                }
+            }
+            catch (Exception ex)
+            {
+                renameResult = $"Rename failed: {ex.Message}";
+                Notifications.Error(renameResult);
+            }
+            finally
+            {
+                renaming = false;
+                StateHasChanged();
+            }
+        });
     }
 
     private async Task RecomputeFacts()

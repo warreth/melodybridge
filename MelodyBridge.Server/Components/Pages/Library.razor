@@ -1,9 +1,10 @@
 @page "/library"
+@using MelodyBridge.Application.Services.Tasks
 @using MelodyBridge.Infrastructure.Audio
 @using MelodyBridge.Infrastructure.Files
 @using MelodyBridge.Server.Components.Library
 @inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
-@inject ILibraryScanner Scanner
+@inject ITaskRegistry TaskRegistry
 @inject SettingsStore Settings
 @inject LibraryPathMover PathMover
 @inject MediaServerProfileStore ServerProfiles
@@ -112,7 +113,7 @@
         </div>
         @if (Backfill.IsRunning)
         {
-            <button class="btn-modern small ghost" @onclick="Backfill.Stop">Stop</button>
+            <button class="btn-modern small ghost" @onclick="StopBackfill">Stop</button>
         }
     </div>
 }
@@ -734,7 +735,6 @@
     [Inject] private ArchiveProfileStore ArchiveProfiles { get; set; } = default!;
     [Inject] private ArchiveBackfillService Backfill { get; set; } = default!;
     [Inject] private ArchiveCopyService ArchiveCopies { get; set; } = default!;
-    [Inject] private LocalScanService LocalScan { get; set; } = default!;
     private bool moveArchiveFilesOnSave = true;
 
     private List<ScanLocationEntity> locations = new();
@@ -1540,10 +1540,12 @@
     }
 
     /// <summary>Build missing from the editor: the save runs first, so a
-    /// just-changed folder is the one that gets filled.</summary>
+    /// just-changed folder is the one that gets filled. Both buttons go
+    /// through the task registry with the profile id as the argument,
+    /// so the pass shares the Tasks page gate and history row.</summary>
     private void BuildManagedLibrary(ManagedJellyfinLibrary managed)
     {
-        Backfill.Start(managed.ManagedProfileId, "Jellyfin library");
+        TaskRegistry.TryStart("archive-backfill", TaskTrigger.Manual, managed.ManagedProfileId);
     }
 
     private async Task BuildMissingFromEditorAsync()
@@ -1551,8 +1553,14 @@
         if (editingDestination is null) return;
         await SaveDestinationAsync();
         if (destinationError is { Length: > 0 }) return;
-        Backfill.Start(editingDestination.Id,
-            string.IsNullOrWhiteSpace(destinationName) ? "archive destination" : destinationName);
+        TaskRegistry.TryStart("archive-backfill", TaskTrigger.Manual, editingDestination.Id);
+    }
+
+    private void StopBackfill()
+    {
+        TaskRegistry.Stop("archive-backfill");
+        if (!TaskRegistry.IsRunning("archive-backfill") && Backfill.IsRunning)
+            Backfill.Stop();
     }
 
     private async Task ToggleDestinationAsync(LibraryDestination destination, bool enabled)
@@ -1594,43 +1602,56 @@
     }
 
     // ── Scan location actions ─────────────────────────────────────
-    private async Task RunScan()
+    // The scan runs through the task registry (the Tasks page gate and
+    // history), not a private call: a click here and a Run now there
+    // are the same run, and a scheduled scan blocks both.
+    private Task RunScan()
     {
-        scanning = true;
         scanResult = null;
-        try
+        if (locations.Count == 0)
         {
-            var scanLocations = locations.Select(l => new ScanLocation(l.Path ?? "")).ToArray();
-            if (scanLocations.Length == 0)
-            {
-                scanResult = "No scan locations configured.";
-                scanResultOk = false;
-                return;
-            }
-
-            var report = await Scanner.ScanAsync(scanLocations);
-            var localReport = await LocalScan.ScanAllAsync();
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var scannedIds = locations.Select(l => l.Id).ToList();
-            foreach (var loc in db.ScanLocations.Where(l => scannedIds.Contains(l.Id)).ToList())
-                loc.LastScannedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
-
-            var localSummary = $" Linked {localReport.LinkedReady} ready, {localReport.LinkedUpgradeable} lower quality.";
-            scanResult = report.MissingPaths.Count > 0
-                ? $"Scanned {report.Locations} location(s): {report.TaggedFiles} files with MELODY_ID, "
-                  + $"{report.UntaggedFiles} without.{localSummary} Path not found: {string.Join(", ", report.MissingPaths)}. "
-                  + "Edit or remove that folder in the list."
-                : $"Scanned {report.Locations} location(s): {report.TaggedFiles} files with MELODY_ID, {report.UntaggedFiles} without.{localSummary}";
-            scanResultOk = report.MissingPaths.Count == 0;
-            await LoadDataAsync();
-        }
-        catch (Exception ex)
-        {
-            scanResult = ex.ToString();
+            scanResult = "No scan locations configured.";
             scanResultOk = false;
+            return Task.CompletedTask;
         }
-        finally { scanning = false; }
+
+        scanning = true;
+        if (!TaskRegistry.TryStart("library-scan"))
+        {
+            scanning = false;
+            scanResult = "A library scan is already running. It shows on the Tasks page.";
+            scanResultOk = false;
+            return Task.CompletedTask;
+        }
+
+        _ = FinishScanAsync();
+        return Task.CompletedTask;
+    }
+
+    private async Task FinishScanAsync()
+    {
+        await TaskRegistry.WaitForRunAsync("library-scan");
+        await InvokeAsync(async () =>
+        {
+            try
+            {
+                var snapshot = (await TaskRegistry.GetSnapshotsAsync())
+                    .FirstOrDefault(t => t.Id == "library-scan");
+                scanResult = snapshot?.LastSummary ?? "The scan finished without a summary.";
+                scanResultOk = snapshot?.State == BackgroundTaskState.Succeeded;
+                await LoadDataAsync();
+            }
+            catch (Exception ex)
+            {
+                scanResult = ex.ToString();
+                scanResultOk = false;
+            }
+            finally
+            {
+                scanning = false;
+                StateHasChanged();
+            }
+        });
     }
 
     private void ShowAddLocation()

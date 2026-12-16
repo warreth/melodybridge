@@ -101,13 +101,16 @@ public class LibraryPageTests
             var cut = _ctx.Render<Library>();
             cut.FindAll("button").First(b => b.TextContent.Trim() == "Scan local files").Click();
 
-            cut.WaitForAssertion(() =>
-            {
-                Assert.That(cut.Markup, Does.Contain("1 files with MELODY_ID"),
-                    "the page reports the honest scan numbers");
-                Assert.That(cut.Markup, Does.Contain("Path not found: /music/test"),
-                    "the seeded phantom path is named instead of silently scanning zero");
-            }, TimeSpan.FromSeconds(5));
+            // The scan finishes on a background task and reports back
+            // through the dispatcher, so poll the markup the way the
+            // download queue tests do instead of WaitForAssertion.
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+            while (DateTime.UtcNow < deadline && !cut.Markup.Contains("1 files with MELODY_ID"))
+                await Task.Delay(250);
+            Assert.That(cut.Markup, Does.Contain("1 files with MELODY_ID"),
+                "the page reports the honest scan numbers");
+            Assert.That(cut.Markup, Does.Contain("Path not found: /music/test"),
+                "the seeded phantom path is named instead of silently scanning zero");
 
             using (var db = _dbFactory.CreateDbContext())
             {
