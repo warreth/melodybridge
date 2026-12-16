@@ -119,30 +119,6 @@
                         <span class="filter-count">@NeedsAttentionCount</span>
                     }
                 </button>
-                @if (playlistsView == "cards")
-                {
-                    <label class="card-size-control" title="Card size">
-                        <Icon Name="layout-grid" Size="14" />
-                        <select aria-label="Playlist card size" value="@playlistsCardSize"
-                                @onchange="OnPlaylistsCardSizeChanged">
-                            <option value="small">Small</option>
-                            <option value="medium">Medium</option>
-                            <option value="large">Large</option>
-                        </select>
-                    </label>
-                }
-                <div class="view-switch" role="group" aria-label="Playlist layout">
-                    <button class="view-chip @(playlistsView == "cards" ? "on" : null)" title="Card view"
-                            aria-pressed="@(playlistsView == "cards" ? "true" : "false")"
-                            @onclick='() => SetPlaylistsView("cards")'>
-                        <Icon Name="layout-grid" Size="15" /> <span>Cards</span>
-                    </button>
-                    <button class="view-chip @(playlistsView == "rows" ? "on" : null)" title="Compact rows"
-                            aria-pressed="@(playlistsView == "rows" ? "true" : "false")"
-                            @onclick='() => SetPlaylistsView("rows")'>
-                        <Icon Name="rows" Size="15" /> <span>Rows</span>
-                    </button>
-                </div>
                 <button class="btn-modern ghost small" @onclick="EnterSelection" title="Select several playlists and act on them">
                     <Icon Name="check-circle" Size="14" /> Select
                 </button>
@@ -153,7 +129,7 @@
 
 @if (loading)
 {
-    <Skeleton Kind="cards" Rows="6" />
+    <Skeleton Kind="rows" Rows="6" />
 }
 else if (playlists.Count == 0)
 {
@@ -165,7 +141,7 @@ else if (visiblePlaylists.Count == 0)
         No playlist has a failed or partial sync, failed downloads, or tracks waiting for a quality or dedup review.
     </EmptyState>
 }
-else if (playlistsView == "rows")
+else
 {
     <section class="entity-rows">
         @foreach (var playlist in visiblePlaylists)
@@ -174,6 +150,8 @@ else if (playlistsView == "rows")
             var run = Coordinator.RunFor(playlist.Id);
             var selectable = !playlist.IsSystem;
             var selected = selectable && selectedPlaylistIds.Contains(playlist.Id);
+            var verdict = PlaylistVerdict(playlist, downloaded, failed, total, attention, run);
+            var verdictPercent = total > 0 ? downloaded * 100 / total : 0;
             <div class="entity-row @(selectionMode && selectable ? "selecting" : null) @(selected ? "selected" : null)" @key="playlist.Id">
                 @if (selectionMode)
                 {
@@ -224,60 +202,31 @@ else if (playlistsView == "rows")
                         </strong>
                         <small>
                             @(playlist.IsSystem ? "Built-in" : playlist.IsMigratedCopy ? "Copy" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
-                            · @playlist.TrackCount track@(playlist.TrackCount == 1 ? "" : "s")
                             @if (!string.IsNullOrEmpty(playlist.Owner))
                             {
-                                <span> · by @playlist.Owner</span>
+                                <span> by @playlist.Owner</span>
+                            }
+                            <span> · @playlist.TrackCount track@(playlist.TrackCount == 1 ? "" : "s")</span>
+                            @if (!string.IsNullOrWhiteSpace(playlist.PreferredFormat) && playlist.PreferredFormat != "auto")
+                            {
+                                <span> · @QualityLabel(playlist.PreferredFormat)</span>
                             }
                         </small>
                     </span>
                     <span class="entity-row-state">
-                        @if (run is { State: Application.Services.DownloadRunState.Running })
+                        <span class="playlist-verdict @verdict.Tone" title="@verdict.Title">
+                            <span class="playlist-verdict-dot" aria-hidden="true"></span>@verdict.Text
+                        </span>
+                        @if (total > 0)
                         {
-                            <StatusPill Variant="warn">@run.Percent% downloading</StatusPill>
-                        }
-                        else if (run is { State: Application.Services.DownloadRunState.Paused })
-                        {
-                            <StatusPill Variant="warn">paused</StatusPill>
-                        }
-                        else if (downloaded == total && total > 0
-                                 && string.IsNullOrWhiteSpace(playlist.SyncWarning)
-                                 && playlist.LastSyncStatus != SyncStatus.CompletedWithWarning
-                                 && playlist.LastSyncStatus != SyncStatus.Failed)
-                        {
-                            <StatusPill Variant="ok">complete</StatusPill>
-                        }
-                        else if (downloaded > 0)
-                        {
-                            <StatusPill Variant="neutral">@downloaded/@total</StatusPill>
-                        }
-                        else
-                        {
-                            <StatusPill Variant="neutral">not downloaded</StatusPill>
-                        }
-                        @if (playlist.SyncWarning is { Length: > 0 })
-                        {
-                            <StatusPill Variant="warn" Title="@playlist.SyncWarning">partial</StatusPill>
-                        }
-                        @if (playlist.LastSyncStatus == SyncStatus.Failed)
-                        {
-                            <StatusPill Variant="err" Title="The last source sync failed">sync failed</StatusPill>
-                        }
-                        @if (failed > 0)
-                        {
-                            <StatusPill Variant="err" Title="Tracks that failed to download">@failed failed</StatusPill>
-                        }
-                        @if (attention > failed)
-                        {
-                            <StatusPill Variant="warn" Title="Downloaded tracks waiting for a quality or dedup decision">@(attention - failed) review@(attention - failed == 1 ? "" : "s")</StatusPill>
+                            <span class="progress-track playlist-row-progress" aria-hidden="true">
+                                <span class="progress-fill" style="width:@verdictPercent%"></span>
+                            </span>
                         }
                     </span>
                     <span class="entity-row-meta">
-                        @if (sizeBytes > 0)
-                        {
-                            <span>@TrackDisplay.Size(sizeBytes)</span>
-                        }
-                        <span>@(playlist.LastSyncAt?.ToLocalTime().ToString("d") ?? "never")</span>
+                        <span>@(sizeBytes > 0 ? $"{TrackDisplay.Size(sizeBytes)} on disk" : "Nothing on disk")</span>
+                        <span>@SyncDateLabel(playlist)</span>
                     </span>
                 </a>
                 @if (!selectionMode)
@@ -287,135 +236,6 @@ else if (playlistsView == "rows")
                         @PlaylistMenu(playlist)
                     </CardMenu>
                 }
-            </div>
-        }
-    </section>
-}
-else
-{
-    <section class="playlist-cards cards-@playlistsCardSize">
-        @foreach (var playlist in visiblePlaylists)
-        {
-            var (downloaded, failed, total, sizeBytes, attention) = downloadStats.GetValueOrDefault(playlist.Id, (0, 0, 0, 0, 0));
-            var run = Coordinator.RunFor(playlist.Id);
-            var selectable = !playlist.IsSystem;
-            var selected = selectable && selectedPlaylistIds.Contains(playlist.Id);
-            <div class="panel-card playlist-card @(selectionMode && selectable ? "selecting" : null) @(selected ? "selected" : null)" @key="playlist.Id">
-                <a class="playlist-cover" href="@(selectionMode && selectable ? null : $"/playlists/{playlist.Id}")"
-                   title="@(selectionMode && selectable ? (selected ? $"Deselect {playlist.Name}" : $"Select {playlist.Name}") : $"Open {playlist.Name}")"
-                   @onclick="() => ToggleSelectionIfSelecting(playlist.Id)"
-                   role="@(selectionMode && selectable ? "button" : null)"
-                   tabindex="@(selectionMode && selectable && !busy ? "0" : null)"
-                   aria-pressed="@(selectionMode && selectable ? (selected ? "true" : "false") : null)"
-                   aria-disabled="@(selectionMode && selectable && busy ? "true" : null)"
-                   @onkeydown="e => OnSelectionKeyDown(e, playlist.Id)">
-                    @if (PlaylistCoverDisplay.CoverUrl(playlist) is { } cardCover)
-                    {
-                        <img src="@cardCover" alt="@playlist.Name" loading="lazy" />
-                    }
-                    else
-                    {
-                        <span class="playlist-cover-placeholder cover-initials"
-                              role="img" aria-label="@playlist.Name">@PlaylistCoverDisplay.Initials(playlist.Name)</span>
-                    }
-                    @if (selectionMode && selectable)
-                    {
-                        <span class="select-check @(selected ? "on" : null)" aria-hidden="true"><Icon Name="check" Size="15" /></span>
-                    }
-                    @if (run is { State: Application.Services.DownloadRunState.Running })
-                    {
-                        <span class="cover-badge downloading" title="Downloading: @run.Done of @run.Total done">@run.Percent% downloading</span>
-                    }
-                    else if (run is { State: Application.Services.DownloadRunState.Paused })
-                    {
-                        <span class="cover-badge paused" title="Download paused">paused</span>
-                    }
-                    else if (downloaded == total && total > 0
-                             && string.IsNullOrWhiteSpace(playlist.SyncWarning)
-                             && playlist.LastSyncStatus != SyncStatus.CompletedWithWarning
-                             && playlist.LastSyncStatus != SyncStatus.Failed)
-                    {
-                        <span class="cover-badge complete" title="All tracks downloaded"><Icon Name="check-circle" Size="12" /> complete</span>
-                    }
-                    else if (downloaded > 0)
-                    {
-                        <span class="cover-badge partial" title="@downloaded of @total downloaded">@downloaded/@total</span>
-                    }
-                </a>
-                <div class="panel-header">
-                    <div>
-                        <span class="eyebrow">
-                            @if (playlist.IsPinned)
-                            {
-                                <Icon Name="pin" Size="12" Class="pin-mark" />
-                                <span class="visually-hidden">Pinned: </span>
-                            }
-                            @(playlist.IsSystem ? "Built-in" : playlist.IsMigratedCopy ? "Copy" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
-                        </span>
-                        <h2>
-                            <a href="@(selectionMode ? null : $"/playlists/{playlist.Id}")"
-                               title="@(selectionMode ? (selected ? $"Deselect {playlist.Name}" : $"Select {playlist.Name}") : $"Open {playlist.Name}")"
-                               role="@(selectionMode ? "button" : null)"
-                               tabindex="@(selectionMode && !busy ? "0" : null)"
-                               aria-pressed="@(selectionMode ? (selected ? "true" : "false") : null)"
-                               aria-disabled="@(selectionMode && busy ? "true" : null)"
-                               @onclick="() => ToggleSelectionIfSelecting(playlist.Id)"
-                               @onkeydown="e => OnSelectionKeyDown(e, playlist.Id)">
-                                @if (playlist.IsSystemLiked)
-                                {
-                                    <Icon Name="heart" Size="12" Class="heart-mark" />
-                                    <span class="visually-hidden">Liked Songs: </span>
-                                }
-                                @playlist.Name
-                            </a>
-                        </h2>
-                    </div>
-                    @if (!selectionMode)
-                    {
-                        <CardMenu Label="Playlist actions"
-                                  ShouldFocusTriggerOnClose="() => ShouldReturnMenuFocus(playlist.Id)">
-                            @PlaylistMenu(playlist)
-                        </CardMenu>
-                    }
-                </div>
-                <div class="card-tags">
-                    <span class="quality-badge">@playlist.TrackCount track@(playlist.TrackCount == 1 ? "" : "s")</span>
-                    @if (!string.IsNullOrEmpty(playlist.Owner))
-                    {
-                        <span class="quality-badge">by @playlist.Owner</span>
-                    }
-                    @if (!string.IsNullOrWhiteSpace(playlist.PreferredFormat) && playlist.PreferredFormat != "auto")
-                    {
-                        <span class="quality-badge">@QualityLabel(playlist.PreferredFormat)</span>
-                    }
-                    @if (sizeBytes > 0)
-                    {
-                        <span class="quality-badge">@TrackDisplay.Size(sizeBytes) on disk</span>
-                    }
-                    @if (playlist.LastSyncStatus == SyncStatus.Failed)
-                    {
-                        <span class="quality-badge warn" title="The last source sync failed">sync failed</span>
-                    }
-                    @if (failed > 0)
-                    {
-                        <span class="quality-badge warn" title="Tracks that failed to download">@failed failed</span>
-                    }
-                    @if (attention > failed)
-                    {
-                        <span class="quality-badge warn" title="Downloaded tracks waiting for a quality or dedup decision">@(attention - failed) review@(attention - failed == 1 ? "" : "s")</span>
-                    }
-                </div>
-                <small class="job-meta">
-                    @(playlist.IsMigratedCopy ? "Static copy" : playlist.IsManualImport ? "Imported" : "Last synced"): @(playlist.LastSyncAt?.ToLocalTime().ToString("g") ?? "never")
-                    @if (!playlist.IsManualImport)
-                    {
-                        <span> · @ScheduleOf(playlist).Describe()</span>
-                    }
-                    @if (playlist.SyncWarning is { Length: > 0 })
-                    {
-                        <span class="sync-warn" title="@playlist.SyncWarning">partial sync</span>
-                    }
-                </small>
             </div>
         }
     </section>
@@ -1130,10 +950,6 @@ else
         new("SoundCloud", "soundcloud", "https://soundcloud.com/…/sets/…"),
         new("ListenBrainz", "listenbrainz", "https://listenbrainz.org/playlist/…"),
     ];
-    /// <summary>Card grid or compact rows, kept in settings across visits.</summary>
-    private string playlistsView = "cards";
-    /// <summary>Small, medium or large cards, kept in settings.</summary>
-    private string playlistsCardSize = "medium";
     /// <summary>Sort order for the saved playlists, kept in settings.</summary>
     private string playlistSort = "recent";
     /// <summary>Narrows the list to playlists with failures or warnings.</summary>
@@ -1498,6 +1314,51 @@ else
 
     /// <summary>Quality presets shared with the settings page: one list, one truth.</summary>
     private static string QualityLabel(string preferredFormat) => QualityPresets.LabelFor(preferredFormat);
+
+    /// <summary>
+    /// The one verdict sentence a row carries. Every fact the old pill
+    /// stack showed (downloaded count, failures, reviews, a partial or
+    /// failed sync) folds into the sentence or its parenthetical, so the
+    /// row stays one line of height at desktop width.
+    /// </summary>
+    private static (string Text, string Tone, string? Title) PlaylistVerdict(
+        PlaylistEntity playlist, int downloaded, int failed, int total, int attention,
+        Application.Services.DownloadRun? run)
+    {
+        if (run is { State: Application.Services.DownloadRunState.Running })
+            return ($"{run.Percent}% downloading", "warn", $"Downloading: {run.Done} of {run.Total} done");
+        if (run is { State: Application.Services.DownloadRunState.Paused })
+            return ("Paused", "warn", "Download paused");
+
+        var review = Math.Max(0, attention - failed);
+        var parts = new List<string>();
+        if (failed > 0) parts.Add($"{failed} failed");
+        if (review > 0) parts.Add($"{review} to review");
+        var suffix = parts.Count > 0 ? $" ({string.Join(", ", parts)})" : string.Empty;
+
+        if (playlist.LastSyncStatus == SyncStatus.Failed)
+            return ($"Sync failed{suffix}", "err", "The last source sync failed");
+
+        var partial = !string.IsNullOrWhiteSpace(playlist.SyncWarning)
+            || playlist.LastSyncStatus == SyncStatus.CompletedWithWarning;
+        if (partial) parts.Insert(0, "partial sync");
+        suffix = parts.Count > 0 ? $" ({string.Join(", ", parts)})" : string.Empty;
+        var partialTitle = playlist.SyncWarning is { Length: > 0 } warning ? warning : null;
+
+        if (total > 0 && downloaded == total && !partial)
+            return ($"Complete{suffix}", review > 0 ? "warn" : "ok", "All tracks downloaded");
+        if (total == 0)
+            return ($"No tracks{suffix}", "neutral", partialTitle);
+        if (downloaded == 0)
+            return ($"Not downloaded{suffix}", "neutral", partialTitle);
+        return ($"{downloaded} of {total} downloaded{suffix}", "warn", partialTitle);
+    }
+
+    /// <summary>Sync date for the row meta line: readable, or why there is none.</summary>
+    private static string SyncDateLabel(PlaylistEntity playlist)
+        => playlist.IsSystemDownloads
+            ? "Not applicable"
+            : playlist.LastSyncAt?.ToLocalTime().ToString("d MMM, HH:mm") ?? "Never";
 
     /// <summary>The page order; pinned playlists stay above every sort
     /// order, then the toolbar choice applies. The filter narrows the
@@ -2015,21 +1876,6 @@ else
             newAutoDownload = true;
     }
 
-    private async Task OnPlaylistsCardSizeChanged(ChangeEventArgs e)
-    {
-        var size = e.Value?.ToString() ?? "medium";
-        if (size is not ("small" or "medium" or "large")) size = "medium";
-        playlistsCardSize = size;
-        await Settings.SetAsync("playlists_card_size", size);
-    }
-
-    private async Task SetPlaylistsView(string view)
-    {
-        if (playlistsView == view) return;
-        playlistsView = view;
-        await Settings.SetAsync("playlists_view", view);
-    }
-
     protected override async Task OnInitializedAsync()
     {
         if (string.Equals(QueryFilter, "attention", StringComparison.OrdinalIgnoreCase))
@@ -2047,8 +1893,8 @@ else
         // opening a context per setting.
         var settingsTask = Settings.GetManyAsync(new[]
         {
-            "default_quality", "music_path", "playlist_folders", "playlists_view", "playlists_sort",
-            "playlists_card_size", "archive_path", "archive_format",
+            "default_quality", "music_path", "playlist_folders", "playlists_sort",
+            "archive_path", "archive_format",
         });
         await Load();
         var settings = await settingsTask;
@@ -2082,13 +1928,8 @@ else
                 profile.RootPath, profile.Format, profile.ManagedBy is not null,
                 Id: profile.Id, Name: profile.Name));
         }
-        playlistsView = settings.GetValueOrDefault("playlists_view", "cards");
-        if (playlistsView is not ("cards" or "rows")) playlistsView = "cards";
         playlistSort = settings.GetValueOrDefault("playlists_sort", "recent");
         if (playlistSort is not ("recent" or "name" or "tracks")) playlistSort = "recent";
-        playlistsCardSize = settings.GetValueOrDefault("playlists_card_size", "medium");
-        if (playlistsCardSize is not ("small" or "medium" or "large"))
-            playlistsCardSize = "medium";
 
         // Live badge refresh while any run is active. Idle ticks do no
         // database work unless a write actually moved the store stamp.
@@ -2667,14 +2508,6 @@ else
                     StringComparison.Ordinal)
                 || string.Equals(playlist.ExternalId, SpotifyUnofficialAccountProvider.LikedId,
                     StringComparison.Ordinal)));
-
-    /// <summary>The playlist's schedule, legacy rows included (interval kept working).</summary>
-    private static ScanSchedule ScheduleOf(PlaylistEntity playlist)
-        => playlist.ScheduleCron is { Length: > 0 }
-            ? ScanSchedule.Parse(playlist.ScheduleCron)
-            : playlist.AutoSyncEnabled
-                ? ScanSchedule.FromInterval(playlist.AutoSyncIntervalMinutes ?? 60)
-                : ScanSchedule.Manual;
 
     private async Task Add()
     {

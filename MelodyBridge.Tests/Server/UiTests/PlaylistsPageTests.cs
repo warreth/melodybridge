@@ -120,7 +120,7 @@ public class PlaylistsPageTests
     }
 
     [Test]
-    public void Playlists_WithSavedPlaylist_CardLinksToDetails()
+    public void Playlists_WithSavedPlaylist_RowLinksToDetails()
     {
         SeedOnePlaylist("Another Mix", 3, Platform.Spotify);
 
@@ -128,14 +128,14 @@ public class PlaylistsPageTests
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Another Mix")), TimeSpan.FromSeconds(3));
-        var card = cut.Find(".playlist-card");
-        Assert.That(card.TagName, Is.EqualTo("DIV"),
-            "the card is a plain div now");
-        var links = card.QuerySelectorAll("a").Select(a => a.GetAttribute("href")).ToList();
+        var row = cut.Find(".entity-row");
+        Assert.That(row.TagName, Is.EqualTo("DIV"),
+            "the row is a plain div now");
+        var links = row.QuerySelectorAll("a").Select(a => a.GetAttribute("href")).ToList();
         Assert.That(links, Has.All.Contains("playlists/"),
-            "the cover and the title link to the playlist page");
-        Assert.That(links.Count, Is.EqualTo(2),
-            "only the cover and the title are clickable");
+            "the row links to the playlist page");
+        Assert.That(links.Count, Is.EqualTo(1),
+            "only the row itself is clickable, the menu stays a button");
     }
 
     [Test]
@@ -147,7 +147,7 @@ public class PlaylistsPageTests
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Mosaic Mix")), TimeSpan.FromSeconds(3));
-        var cover = cut.Find(".playlist-card a.playlist-cover");
+        var cover = cut.Find(".entity-row a.entity-row-link");
         var img = cover.QuerySelector("img");
         Assert.That(img, Is.Not.Null,
             "a playlist with a cover url shows the image");
@@ -157,12 +157,12 @@ public class PlaylistsPageTests
             "the version busts the cache when the cover changes");
         Assert.That(img.GetAttribute("alt"), Is.EqualTo("Mosaic Mix"),
             "the image names the playlist for screen readers");
-        Assert.That(cover.QuerySelector(".cover-badge"), Is.Null,
-            "a playlist with no run and no downloads shows no badge over the mosaic");
+        Assert.That(cover.QuerySelector(".playlist-verdict")!.TextContent, Does.Contain("Not downloaded"),
+            "a playlist with no downloads says so in its verdict sentence");
     }
 
     [Test]
-    public void Playlists_TrackCountAndOwner_RenderAsSeparateBadges()
+    public void Playlists_TrackCountAndOwner_RenderInTheRowSubline()
     {
         SeedOnePlaylist("Badge Mix", 89, Platform.Spotify, owner: "Warre");
 
@@ -170,18 +170,18 @@ public class PlaylistsPageTests
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Badge Mix")), TimeSpan.FromSeconds(3));
-        var tags = cut.FindAll(".playlist-card .card-tags .quality-badge")
-            .Select(b => b.TextContent.Trim()).ToList();
-        Assert.That(tags, Has.Member("89 tracks"),
-            "the track count is its own badge");
-        Assert.That(tags, Has.Member("by Warre"),
-            "the owner is its own badge so a CSS gap can keep them apart");
-        Assert.That(string.Join("|", tags), Does.Not.Contain("tracksby"),
-            "the count and the owner must never merge into one string");
+        var subline = cut.Find(".entity-row .entity-row-main small");
+        Assert.That(subline.TextContent, Does.Contain("89 tracks"),
+            "the row subline carries the track count");
+        Assert.That(subline.TextContent, Does.Contain("by Warre"),
+            "the row subline carries the owner");
+        Assert.That(subline.QuerySelectorAll("span").Select(s => s.TextContent.Trim()),
+            Has.Member("by Warre").And.Member("· 89 tracks"),
+            "the owner and the count stay separate spans so CSS can keep them apart");
     }
 
     [Test]
-    public void Playlists_CardMenu_SitsInHeaderWithActions()
+    public void Playlists_RowMenu_SitsBesideTheRowLink()
     {
         SeedOnePlaylist("Menu Mix", 5, Platform.Spotify);
 
@@ -189,11 +189,11 @@ public class PlaylistsPageTests
 
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Menu Mix")), TimeSpan.FromSeconds(3));
-        var header = cut.Find(".playlist-card .panel-header");
-        Assert.That(header.QuerySelector("h2 a")!.GetAttribute("href"), Does.Contain("playlists/"),
-            "the title link stays in the header");
-        Assert.That(header.QuerySelector("[class*=menu], [class*=Menu]"), Is.Not.Null,
-            "the (...) action menu lives in the header next to the title");
+        var row = cut.Find(".entity-row");
+        Assert.That(row.QuerySelector("a.entity-row-link")!.GetAttribute("href"), Does.Contain("playlists/"),
+            "the row link carries the name, cover and verdict");
+        Assert.That(row.QuerySelector("button.card-menu-trigger"), Is.Not.Null,
+            "the (...) action menu lives at the end of the row");
     }
 
     [Test]
@@ -398,7 +398,7 @@ public class PlaylistsPageTests
     }
 
     [Test]
-    public void Playlists_Card_ShowsSizeOnDiskAndSyncSchedule()
+    public void Playlists_Row_ShowsSizeOnDiskAndSyncDate()
     {
         SeedOnePlaylist("Sized Mix", 2, Platform.Spotify);
 
@@ -416,9 +416,9 @@ public class PlaylistsPageTests
         cut.WaitForAssertion(() =>
         {
             Assert.That(cut.Markup, Does.Contain("5 MB on disk"),
-                "the card adds up the finished files and shows the size");
-            Assert.That(cut.Markup, Does.Contain("· manual"),
-                "the card states the sync schedule like the sync jobs do");
+                "the row adds up the finished files and shows the size");
+            Assert.That(cut.Find(".entity-row-meta").TextContent, Does.Contain("Never"),
+                "the row meta states when the playlist last synced (never, here)");
         }, TimeSpan.FromSeconds(3));
     }
 
@@ -689,50 +689,64 @@ public class PlaylistsPageTests
     public Task SetConfigAsync(string id, string key, string? value, CancellationToken ct = default) => Task.CompletedTask;
     }
     [Test]
-    public void Playlists_RowsToggle_RendersCompactRows_AndPersists()
+    public void Playlists_RendersRowsOnly_WithoutCardsViewSwitchOrCardSize()
     {
         SeedOnePlaylist("Test Mix", 12, Platform.Spotify);
         var cut = _ctx.Render<Playlists>();
 
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".panel-card"), Is.Not.Empty), TimeSpan.FromSeconds(5));
-
-        cut.FindAll(".view-chip").Single(b => b.TextContent.Contains("Rows")).Click();
-
-        cut.WaitForAssertion(() =>
         {
             Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(1),
-                "the compact row replaces the card");
-            Assert.That(cut.FindAll(".panel-card"), Is.Empty);
+                "every playlist is one compact row");
+            Assert.That(cut.FindAll(".playlist-card"), Is.Empty);
+            Assert.That(cut.FindAll(".view-chip"), Is.Empty,
+                "the cards/rows switch is gone");
+            Assert.That(cut.FindAll("select[aria-label='Playlist card size']"), Is.Empty,
+                "the card size picker is gone");
         }, TimeSpan.FromSeconds(5));
-
-        using var db = new SqliteFactory(_dbPath).CreateDbContext();
-        Assert.That(db.DownloaderSettings.Any(s => s.Key == "playlists_view" && s.Value == "rows"),
-            Is.True, "the choice sticks for the next visit");
     }
 
     [Test]
-    public void Playlists_CardSize_ChangesTheGrid_AndPersists()
+    public void Playlists_RowVerdict_SummarizesDownloadsFailuresAndProgress()
     {
-        SeedOnePlaylist("Size Mix", 3, Platform.Spotify);
+        SeedOnePlaylist("Complete Mix", 2, Platform.Spotify);
+        SeedOnePlaylist("Partial Mix", 3, Platform.Spotify);
+        using (var db = new SqliteFactory(_dbPath).CreateDbContext())
+        {
+            var completeId = db.Playlists.Single(p => p.Name == "Complete Mix").Id;
+            var partialId = db.Playlists.Single(p => p.Name == "Partial Mix").Id;
+            foreach (var track in db.Tracks.Where(t => t.PlaylistEntityId == completeId))
+            {
+                track.DownloadStatus = "downloaded";
+                track.FileSizeBytes = 1_000_000;
+            }
+            var partial = db.Tracks.Where(t => t.PlaylistEntityId == partialId).ToList();
+            partial[0].DownloadStatus = "downloaded";
+            partial[0].FileSizeBytes = 2_000_000;
+            partial[1].DownloadStatus = "failed";
+            db.SaveChanges();
+        }
+
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(1)), TimeSpan.FromSeconds(5));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
 
-        Assert.That(cut.Find(".playlist-cards").ClassList, Does.Contain("cards-medium"),
-            "the default is the medium grid");
-        cut.Find("select[aria-label='Playlist card size']").Change("large");
+        var complete = cut.FindAll(".entity-row")
+            .Single(r => r.TextContent.Contains("Complete Mix"));
+        Assert.That(complete.QuerySelector(".playlist-verdict")!.TextContent.Trim(),
+            Is.EqualTo("Complete"), "a finished playlist says so in one word");
+        Assert.That(complete.QuerySelector(".playlist-verdict")!.ClassList, Does.Contain("ok"));
 
-        cut.WaitForAssertion(() =>
-        {
-            Assert.That(cut.Find(".playlist-cards").ClassList, Does.Contain("cards-large"),
-                "the grid class changes with the picker");
-            Assert.That(cut.Find(".playlist-cards").ClassList, Does.Not.Contain("cards-medium"));
-        }, TimeSpan.FromSeconds(3));
-
-        using var db = new SqliteFactory(_dbPath).CreateDbContext();
-        Assert.That(db.DownloaderSettings.Any(s => s.Key == "playlists_card_size" && s.Value == "large"),
-            Is.True, "the card size sticks for the next visit");
+        var partialRow = cut.FindAll(".entity-row")
+            .Single(r => r.TextContent.Contains("Partial Mix"));
+        Assert.That(partialRow.QuerySelector(".playlist-verdict")!.TextContent.Trim(),
+            Is.EqualTo("1 of 3 downloaded (1 failed)"),
+            "the verdict folds the failed count into the same sentence");
+        Assert.That(partialRow.QuerySelector(".playlist-verdict")!.ClassList, Does.Contain("warn"));
+        Assert.That(partialRow.QuerySelector(".progress-fill")!.GetAttribute("style"),
+            Does.Contain("width:33%"), "the progress bar under the verdict matches the counts");
+        Assert.That(partialRow.QuerySelector(".entity-row-meta")!.TextContent,
+            Does.Contain("on disk"), "the meta line carries the size on disk");
     }
 
     [Test]
@@ -742,13 +756,13 @@ public class PlaylistsPageTests
         SeedOnePlaylist("Alpha Mix", 5, Platform.Spotify);
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
 
         cut.Find(".sort-control select").Change("name");
 
         cut.WaitForAssertion(() =>
         {
-            var names = cut.FindAll(".playlist-card h2").Select(h => h.TextContent.Trim()).ToList();
+            var names = cut.FindAll(".entity-row .entity-row-main strong").Select(h => h.TextContent.Trim()).ToList();
             Assert.That(names, Is.EqualTo(new[] { "Alpha Mix", "Zulu Mix" }),
                 "the name order wins over the stored recency order");
         }, TimeSpan.FromSeconds(3));
@@ -828,7 +842,7 @@ public class PlaylistsPageTests
         SeedOnePlaylist("Second Mix", 3, Platform.Spotify);
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
 
         cut.FindAll(".list-toolbar button").Single(b => b.TextContent.Contains("Select")).Click();
 
@@ -841,20 +855,20 @@ public class PlaylistsPageTests
             {
                 "Refresh", "Download missing", "Export CSV", "Remove", "Cancel",
             }), "the bulk bar offers the same everyday actions");
-            Assert.That(cut.FindAll(".playlist-card .select-check"), Has.Count.EqualTo(2),
-                "every card gets a selection mark");
+            Assert.That(cut.FindAll(".entity-row input.row-select"), Has.Count.EqualTo(2),
+                "every row gets a selection checkbox");
             Assert.That(cut.Find(".selection-all input").GetAttribute("aria-label"),
                 Is.EqualTo("Select all visible playlists"),
                 "the select-all checkbox explains what it does");
         }, TimeSpan.FromSeconds(3));
 
-        cut.FindAll(".playlist-card a.playlist-cover").First().Click();
+        cut.FindAll(".entity-row a.entity-row-link").First().Click();
 
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.FindAll(".playlist-card.selected"), Has.Count.EqualTo(1),
+            Assert.That(cut.FindAll(".entity-row.selected"), Has.Count.EqualTo(1),
                 "clicking a cover selects the card instead of navigating");
-            Assert.That(cut.FindAll(".playlist-card a.playlist-cover").First().GetAttribute("title"),
+            Assert.That(cut.FindAll(".entity-row a.entity-row-link").First().GetAttribute("title"),
                 Does.StartWith("Deselect ").Or.StartWith("Select "),
                 "selection mode says what a click will do");
             Assert.That(cut.Find(".selection-all").TextContent, Does.Contain("1 selected"));
@@ -868,11 +882,11 @@ public class PlaylistsPageTests
         SeedOnePlaylist("Second Mix", 3, Platform.Spotify);
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
 
         cut.FindAll(".list-toolbar button").Single(b => b.TextContent.Contains("Select")).Click();
-        cut.FindAll(".playlist-card a.playlist-cover")[0].Click();
-        cut.FindAll(".playlist-card a.playlist-cover")[1].Click();
+        cut.FindAll(".entity-row a.entity-row-link")[0].Click();
+        cut.FindAll(".entity-row a.entity-row-link")[1].Click();
         cut.WaitForAssertion(() =>
             Assert.That(cut.Find(".selection-all").TextContent, Does.Contain("2 selected")),
             TimeSpan.FromSeconds(3));
@@ -895,19 +909,21 @@ public class PlaylistsPageTests
         SeedOnePlaylist("Zulu Mix", 3, Platform.Spotify);
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
 
-        var zulu = cut.FindAll(".playlist-card").Single(c => c.TextContent.Contains("Zulu Mix"));
+        var zulu = cut.FindAll(".entity-row").Single(c => c.TextContent.Contains("Zulu Mix"));
         zulu.QuerySelector("button.card-menu-trigger")!.Click();
         cut.FindAll("button").Single(b => b.TextContent.Contains("Pin to top")).Click();
 
         cut.WaitForAssertion(() =>
         {
-            var names = cut.FindAll(".playlist-card h2").Select(h => h.TextContent.Trim()).ToList();
-            Assert.That(names.First(), Is.EqualTo("Zulu Mix"),
+            var names = cut.FindAll(".entity-row .entity-row-main strong").Select(h => h.TextContent.Trim()).ToList();
+            Assert.That(names.First(), Does.EndWith("Zulu Mix"),
                 "a pinned playlist sorts above the chosen order");
-            Assert.That(cut.FindAll(".playlist-card .pin-mark"), Has.Count.EqualTo(1),
-                "the card shows why it is on top");
+            Assert.That(names.First(), Does.Contain("Pinned:"),
+                "the row name carries the screen reader pin text");
+            Assert.That(cut.FindAll(".entity-row .pin-mark"), Has.Count.EqualTo(1),
+                "the row shows why it is on top");
             Assert.That(cut.Markup, Does.Contain("Pinned:"),
                 "the pin marker also has text for screen readers");
         }, TimeSpan.FromSeconds(3));
@@ -915,13 +931,13 @@ public class PlaylistsPageTests
         using (var db = new SqliteFactory(_dbPath).CreateDbContext())
             Assert.That(db.Playlists.Single(p => p.Name == "Zulu Mix").IsPinned, Is.True);
 
-        cut.FindAll(".playlist-card").First()
+        cut.FindAll(".entity-row").First()
             .QuerySelector("button.card-menu-trigger")!.Click();
         cut.FindAll("button").Single(b => b.TextContent.Contains("Unpin")).Click();
         cut.WaitForAssertion(() =>
         {
-            var names = cut.FindAll(".playlist-card h2").Select(h => h.TextContent.Trim()).ToList();
-            Assert.That(names.First(), Is.EqualTo("Alpha Mix"), "unpinning restores the normal order");
+            var names = cut.FindAll(".entity-row .entity-row-main strong").Select(h => h.TextContent.Trim()).ToList();
+            Assert.That(names.First(), Does.EndWith("Alpha Mix"), "unpinning restores the normal order");
         }, TimeSpan.FromSeconds(3));
     }
 
@@ -942,7 +958,7 @@ public class PlaylistsPageTests
 
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(3)), TimeSpan.FromSeconds(5));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(3)), TimeSpan.FromSeconds(5));
 
         var filter = cut.Find(".filter-chip.attention");
         Assert.That(filter.TextContent, Does.Contain("2"),
@@ -955,7 +971,7 @@ public class PlaylistsPageTests
         {
             Assert.That(cut.Find(".filter-chip.attention").GetAttribute("aria-pressed"),
                 Is.EqualTo("true"), "the active filter says it is pressed");
-            var names = cut.FindAll(".playlist-card h2").Select(h => h.TextContent.Trim()).ToList();
+            var names = cut.FindAll(".entity-row .entity-row-main strong").Select(h => h.TextContent.Trim()).ToList();
             Assert.That(names, Is.EquivalentTo(new[] { "Failed Tracks", "Broken Sync" }),
                 "the filter hides the healthy playlist");
             Assert.That(cut.Find(".list-count").TextContent, Does.Contain("2 playlists"));
@@ -963,7 +979,7 @@ public class PlaylistsPageTests
 
         cut.Find(".filter-chip.attention").Click();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(3),
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(3),
                 "turning the filter off restores the full list"), TimeSpan.FromSeconds(3));
     }
 
@@ -1034,13 +1050,13 @@ public class PlaylistsPageTests
 
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(1)), TimeSpan.FromSeconds(5));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(1)), TimeSpan.FromSeconds(5));
 
         cut.Find(".filter-chip.attention").Click();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(1)), TimeSpan.FromSeconds(3));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(1)), TimeSpan.FromSeconds(3));
         cut.FindAll(".list-toolbar button").Single(b => b.TextContent.Contains("Select")).Click();
-        cut.FindAll(".playlist-card a.playlist-cover").Single().Click();
+        cut.FindAll(".entity-row a.entity-row-link").Single().Click();
         cut.WaitForAssertion(() =>
             Assert.That(cut.Find(".selection-all").TextContent, Does.Contain("1 selected")),
             TimeSpan.FromSeconds(3));
@@ -1368,10 +1384,10 @@ public class PlaylistsPageTests
 
         var cut = _ctx.Render<Playlists>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll(".playlist-card"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
+            Assert.That(cut.FindAll(".entity-row"), Has.Count.EqualTo(2)), TimeSpan.FromSeconds(5));
         cut.FindAll(".list-toolbar button").Single(b => b.TextContent.Contains("Select")).Click();
-        cut.FindAll(".playlist-card a.playlist-cover")[0].Click();
-        cut.FindAll(".playlist-card a.playlist-cover")[1].Click();
+        cut.FindAll(".entity-row a.entity-row-link")[0].Click();
+        cut.FindAll(".entity-row a.entity-row-link")[1].Click();
         cut.WaitForAssertion(() =>
             Assert.That(cut.Find(".selection-all").TextContent, Does.Contain("2 selected")),
             TimeSpan.FromSeconds(3));

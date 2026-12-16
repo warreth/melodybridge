@@ -77,132 +77,52 @@
 .archive-empty a:hover { text-decoration: underline; }
 .import-storage-notice { margin-top: .35rem; }
 
-/* Playlists page scoped styles: the card tag row under each title
-   (owner, format, size as small muted badges). The view switch and the
-   compact rows come from the shared app.css (used by Sync jobs too). */
-
-.card-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: .35rem;
-    margin: .4rem 0 .2rem 0;
-}
-
-/* Playlist card badges are compact square chips; the shared base in
-   app.css carries the font, colors and border. */
-.card-tags .quality-badge {
-    font-size: .7rem;
-    padding: .1rem .35rem;
-    border-radius: 4px;
-    white-space: nowrap;
-}
-
-.playlist-card {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-}
-
-/* Spotify's mosaic art is square: strict 1 / 1 box, no height clamp,
-   so the 2x2 grid renders whole. */
-.playlist-card .playlist-cover {
-    aspect-ratio: 1 / 1;
-    width: 100%;
-}
-
-/* Add-playlist wizard: the schedule select needs little room, while the
-   sync-mode option labels are long, so sync mode gets the wider column.
-   Phones stack them again. */
-.form-grid.sync-split { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
-
-@media (max-width: 720px) {
-    .form-grid.sync-split { grid-template-columns: minmax(0, 1fr); }
-}
-
-/* Quick publish dialog: one row per playlist and per target, with the
-   checkbox and the copy on one line. */
-.publish-list { display: grid; gap: 0; border-top: 1px solid var(--border); }
-.publish-option {
-    display: flex;
-    align-items: flex-start;
-    gap: .6rem;
-    padding: .6rem .2rem;
-    border: 0;
-    border-bottom: 1px solid var(--border);
-    border-radius: 0;
-    background: transparent;
-    cursor: pointer;
-}
-.publish-option:hover { background: var(--surface-2); }
-.publish-option.on { border-color: var(--accent-strong); background: var(--accent-soft); }
-.publish-option.excluded { opacity: .6; cursor: default; }
-.publish-option input[type="checkbox"] {
-    flex: 0 0 auto;
-    inline-size: 1.05rem;
-    block-size: 1.05rem;
-    margin: .15rem 0 0;
-    accent-color: var(--accent-strong);
-}
-.publish-option-body { flex: 1; display: grid; gap: .1rem; min-width: 0; }
-.publish-option-body strong { overflow-wrap: anywhere; }
-.publish-option-body small { color: var(--muted); }
-.publish-option-note { color: var(--muted); font-size: .8rem; }
-
-/* Card size: one grid definition, three minimum widths. The switch in the
-   toolbar only changes the class, so the choice is instant. */
-.playlist-cards {
+/* Compact playlist rows: one verdict sentence with its progress bar
+   under it, and the size and sync date stacked at the right edge. The
+   row frame itself comes from the shared app.css entity-row rules. */
+.entity-row-state {
+    flex: 0 1 270px;
+    min-width: 170px;
     display: grid;
-    gap: 1rem;
-    margin-top: 1rem;
-    grid-template-columns: repeat(auto-fill, minmax(var(--playlist-card-min, 260px), 1fr));
+    gap: .3rem;
+    align-content: center;
 }
-.playlist-cards.cards-small { --playlist-card-min: 180px; }
-.playlist-cards.cards-medium { --playlist-card-min: 260px; }
-.playlist-cards.cards-large { --playlist-card-min: 380px; }
-.list-toolbar + .playlist-cards,
-.selection-bar + .playlist-cards { margin-top: 0; }
-
-.playlist-cards.cards-small { gap: .7rem; }
-.playlist-cards.cards-small .playlist-card { padding: .75rem; }
-.playlist-cards.cards-small .playlist-card h2 { font-size: .95rem; }
-.playlist-cards.cards-small .card-tags { font-size: .7rem; }
-.playlist-cards.cards-large .playlist-card { padding: 1.15rem; }
-.playlist-cards.cards-large .playlist-card h2 { font-size: 1.15rem; }
+.playlist-verdict {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    min-width: 0;
+    font-size: .86rem;
+    font-weight: 600;
+    line-height: 1.25;
+}
+.playlist-verdict-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: none;
+}
+.playlist-verdict.ok { color: var(--success); }
+.playlist-verdict.warn { color: var(--warning); }
+.playlist-verdict.err { color: var(--danger); }
+.playlist-verdict.neutral { color: var(--muted); }
+.playlist-row-progress { display: block; width: 100%; }
+.playlist-row-progress .progress-fill { display: block; }
+.entity-row-meta {
+    display: grid;
+    gap: .1rem;
+    justify-items: end;
+    text-align: right;
+    white-space: normal;
+}
 
 @media (max-width: 720px) {
-    .playlist-cards { grid-template-columns: minmax(0, 1fr); }
+    .entity-row-state { flex: 1 1 100%; min-width: 0; }
+    .entity-row-meta { justify-items: start; text-align: left; }
 }
-
-/* Phone cards stay compact: an 84px cover beside the text instead of a
-   full-width square that pushes the details below the fold. These rules
-   live here because the scoped .playlist-card base sets flex-direction,
-   and a global rule with equal specificity cannot win. */
-@media (max-width: 720px) {
-    .playlist-cards .playlist-card {
-        display: grid;
-        grid-template-columns: 84px minmax(0, 1fr);
-        grid-template-rows: auto auto 1fr;
-        gap: .3rem .8rem;
-        align-items: start;
-    }
-    .playlist-cards .playlist-card .playlist-cover {
-        grid-column: 1;
-        grid-row: 1 / span 3;
-        width: 84px;
-    }
-    .playlist-cards .playlist-card .playlist-cover .cover-badge { display: none; }
-    .playlist-cards .playlist-card .card-menu {
-        grid-column: 2;
-        justify-self: end;
-    }
-    .playlist-cards .playlist-card .card-tags { grid-column: 2; }
-    .playlist-cards .playlist-card .job-meta {
-        grid-column: 2;
-        display: block;
-        line-height: 1.45;
-    }
-    .playlist-cards .playlist-card .card-menu-trigger { width: 28px; height: 28px; }
-    .playlist-cards .playlist-card .card-tags .quality-badge { font-size: .68rem; }
+@media (max-width: 640px) {
+    .entity-row-meta { display: none; }
 }
 
 /* The quick publish dialog uses two columns on desktop: playlists on
