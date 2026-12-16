@@ -29,6 +29,26 @@ internal static class YtDlpProcess
         JsRuntime.Value is { } runtime ? ["--js-runtimes", runtime] : [];
 
     /// <summary>
+    /// How long YouTube keeps refusing extraction after a bot-check.
+    /// Host observation: default extraction succeeds again after about
+    /// 75 seconds idle; 90 seconds leaves margin inside the plugin
+    /// budget (240 seconds by default) next to the search and download.
+    /// </summary>
+    internal static readonly TimeSpan BotCheckCooldown = TimeSpan.FromSeconds(90);
+
+    /// <summary>Delay before the single transient-failure retry.</summary>
+    internal static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Player client that keeps working while the default client is
+    /// bot-checked. It only offers the transcoded format 18 (about
+    /// 90 kbps), so downloads use it only after the cooldown retry at
+    /// full quality has failed too; the quality gate still decides
+    /// whether such a file is accepted.
+    /// </summary>
+    internal const string AlternatePlayerClient = "tv_simply";
+
+    /// <summary>
     /// Download arguments shared by the yt-dlp-backed plugins. Always
     /// audio-only: yt-dlp's default format chain is
     /// bestvideo*+bestaudio, which downloads full video files (tens of
@@ -104,7 +124,7 @@ internal static class YtDlpProcess
         if (BinaryPath is null || string.IsNullOrWhiteSpace(sourceUrl)) return null;
         try
         {
-            var (exit, stdout, _) = await RunAsync(new[]
+            var (exit, stdout, _) = await RunWithBotCheckRecoveryAsync(new[]
             {
                 "-f", "bestaudio/best",
                 "--simulate",
@@ -137,7 +157,7 @@ internal static class YtDlpProcess
         if (BinaryPath is null || string.IsNullOrWhiteSpace(url)) return null;
         try
         {
-            var (exit, stdout, _) = await RunAsync(new[]
+            var (exit, stdout, _) = await RunWithBotCheckRecoveryAsync(new[]
             {
                 "--simulate",
                 "--no-download",
@@ -283,20 +303,96 @@ internal static class YtDlpProcess
             : null;
 
     /// <summary>
-    /// Runs a download with one retry on a transient failure (YouTube 403s
-    /// and timeouts happen under parallel downloads; a fresh extraction
-    /// usually hands out new media URLs). Caller cancellation and real
-    /// errors propagate immediately.
+    /// Runs a download with bounded recovery. A transient failure (403s
+    /// and timeouts under parallel downloads) retries once after a short
+    /// delay, as before. A YouTube bot-check retries once after the
+    /// cooldown at full quality, and only then falls back to the
+    /// alternate player client. Caller cancellation and real errors
+    /// propagate immediately.
     /// </summary>
-    public static async Task<(int exit, string stdout, string stderr)> RunDownloadAsync(
-        IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct)
-    {
-        var first = await RunAsync(arguments, timeout, ct);
-        if (first.exit == 0 || !IsTransientFailure(first.stderr))
-            return first;
+    public static Task<(int exit, string stdout, string stderr)> RunDownloadAsync(
+        IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct,
+        Action<string>? log = null)
+        => RunWithBotCheckRecoveryAsync(arguments, timeout, ct, RunAsync,
+            (delay, token) => Task.Delay(delay, token),
+            allowAlternateClient: true, log);
 
-        await Task.Delay(TimeSpan.FromSeconds(3), ct);
-        return await RunAsync(arguments, timeout, ct);
+    /// <summary>
+    /// Runs one yt-dlp call with the bot-check cooldown retry. Search,
+    /// probe and metadata reads use this variant: their facts must stay
+    /// truthful, so they never fall back to the degraded player client.
+    /// </summary>
+    internal static Task<(int exit, string stdout, string stderr)> RunWithBotCheckRecoveryAsync(
+        IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct,
+        bool allowAlternateClient = false)
+        => RunWithBotCheckRecoveryAsync(arguments, timeout, ct, RunAsync,
+            (delay, token) => Task.Delay(delay, token),
+            allowAlternateClient, log: null);
+
+    /// <summary>
+    /// The shared recovery loop. Injectable runner and delay keep the
+    /// unit tests free of real processes and real sleeps. Worst case is
+    /// four runs (initial, transient retry, cooldown retry, alternate
+    /// client) with at most one cooldown and one short delay, so the
+    /// plugin budget token bounds the total.
+    /// </summary>
+    internal static async Task<(int exit, string stdout, string stderr)>
+        RunWithBotCheckRecoveryAsync(
+            IReadOnlyList<string> arguments,
+            TimeSpan timeout,
+            CancellationToken ct,
+            Func<IReadOnlyList<string>, TimeSpan, CancellationToken, string?,
+                Task<(int exit, string stdout, string stderr)>> runner,
+            Func<TimeSpan, CancellationToken, Task> delay,
+            bool allowAlternateClient,
+            Action<string>? log)
+    {
+        var transientRetried = false;
+        var cooldownUsed = false;
+        var alternateUsed = false;
+        string? playerClient = null;
+
+        var result = await runner(arguments, timeout, ct, playerClient);
+        while (result.exit != 0)
+        {
+            if (IsBotCheckFailure(result.stderr))
+            {
+                if (!cooldownUsed)
+                {
+                    cooldownUsed = true;
+                    log?.Invoke(
+                        $"YouTube bot-check during yt-dlp extraction; waiting " +
+                        $"{BotCheckCooldown.TotalSeconds:0} seconds before retrying at full quality");
+                    await delay(BotCheckCooldown, ct);
+                    result = await runner(arguments, timeout, ct, playerClient);
+                    continue;
+                }
+
+                if (allowAlternateClient && !alternateUsed)
+                {
+                    alternateUsed = true;
+                    playerClient = AlternatePlayerClient;
+                    log?.Invoke(
+                        "YouTube bot-check persists after the cooldown; retrying with " +
+                        $"player_client={AlternatePlayerClient} as a last resort");
+                    result = await runner(arguments, timeout, ct, playerClient);
+                    continue;
+                }
+
+                break;
+            }
+
+            if (!transientRetried && IsTransientFailure(result.stderr))
+            {
+                transientRetried = true;
+                await delay(TransientRetryDelay, ct);
+                result = await runner(arguments, timeout, ct, playerClient);
+                continue;
+            }
+
+            break;
+        }
+        return result;
     }
 
     /// <summary>Media-URL 403/429/5xx and connection timeouts are worth a second try.</summary>
@@ -308,8 +404,19 @@ internal static class YtDlpProcess
         || stderr.Contains("Connection reset", StringComparison.OrdinalIgnoreCase)
         || stderr.Contains("Temporary failure", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// YouTube's bot-check refusal. The apostrophe in "you're" arrives
+    /// curly or straight depending on the yt-dlp build, so detection
+    /// matches the two stable phrases around it. A private video also
+    /// says "Sign in", but without "to confirm" or "not a bot".
+    /// </summary>
+    internal static bool IsBotCheckFailure(string stderr)
+        => stderr.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase)
+        || stderr.Contains("not a bot", StringComparison.OrdinalIgnoreCase);
+
     public static async Task<(int exit, string stdout, string stderr)> RunAsync(
-        IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct)
+        IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct,
+        string? playerClient = null)
     {
         var path = BinaryPath
             ?? throw new InvalidOperationException("yt-dlp binary not found");
@@ -322,12 +429,7 @@ internal static class YtDlpProcess
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        // YouTube's player response needs a JS runtime on current yt-dlp.
-        // The flag is global, so every call (search, probe, download)
-        // gets it before its own arguments.
-        foreach (var arg in JsRuntimeArguments)
-            psi.ArgumentList.Add(arg);
-        foreach (var arg in arguments)
+        foreach (var arg in BuildProcessArguments(arguments, playerClient))
             psi.ArgumentList.Add(arg);
 
         using var proc = Process.Start(psi)
@@ -362,6 +464,25 @@ internal static class YtDlpProcess
                 // Already gone, or the handle is closed: nothing to stop.
             }
         }
+    }
+
+    /// <summary>
+    /// The full yt-dlp command line: the JS runtime every call needs,
+    /// then the optional player client, then the call's own arguments.
+    /// Global flags go first so they can never be read as a URL.
+    /// </summary>
+    internal static List<string> BuildProcessArguments(
+        IReadOnlyList<string> arguments, string? playerClient)
+    {
+        var all = new List<string>();
+        all.AddRange(JsRuntimeArguments);
+        if (playerClient is not null)
+        {
+            all.Add("--extractor-args");
+            all.Add($"youtube:player_client={playerClient}");
+        }
+        all.AddRange(arguments);
+        return all;
     }
 
     private static string? ResolveBinary()
