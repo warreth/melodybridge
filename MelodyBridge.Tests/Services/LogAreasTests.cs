@@ -19,6 +19,9 @@ public class LogAreasTests
     [TestCase("MelodyBridge.Infrastructure.Services.SpotifySourceProvider", "Sources")]
     [TestCase("MelodyBridge.Infrastructure.Scanning.LibraryScanner", "Library")]
     [TestCase("MelodyBridge.Infrastructure.Services.SyncJobRunner", "Sync")]
+    [TestCase("MelodyBridge.Application.Services.Tasks.LibraryScanTask", "Library")]
+    [TestCase("MelodyBridge.Server.Services.AttentionRepairTask", "Library")]
+    [TestCase("MelodyBridge.Application.Services.Tasks.TaskRegistry", "System")]
     [TestCase("Microsoft.EntityFrameworkCore.Database.Command", "Database")]
     [TestCase("Some.Unknown.Thing", "System")]
     [TestCase("", "System")]
@@ -49,13 +52,15 @@ public class LogAreasTests
         };
 
         // These are system services by design: startup, notifications,
-        // background failure reporting.
+        // background failure reporting. TaskRegistry joins them: it
+        // runs every background job and owns no single area.
         var systemTypes = new HashSet<string>(StringComparer.Ordinal)
         {
             "ToastObserverService",
             "NtfyNotifier",
             "NotificationService",
             "BackgroundFailureSink",
+            "TaskRegistry",
             "UpdateCheckService",
             "UpdateService",
             "UpdateWatchService",

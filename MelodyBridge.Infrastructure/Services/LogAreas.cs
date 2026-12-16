@@ -142,12 +142,15 @@ public static class LogAreas
         ("Command", "Database"),
 
         // System: startup, the Dev panel, toasts and notifications.
+        // The task registry runs library, download, sync and playlist
+        // jobs alike, so it owns no single area.
         ("Program", "System"),
         ("DevPanel", "System"),
         ("Toast", "System"),
         ("Notification", "System"),
         ("Ntfy", "System"),
         ("BackgroundFailure", "System"),
+        ("TaskRegistry", "System"),
         ("UpdateCheck", "System"),
     };
 }
