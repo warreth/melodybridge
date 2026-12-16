@@ -329,6 +329,214 @@ public class SyncJobRunnerTests
         }
     }
 
+    /// <summary>Seed an Opus playlist whose mel-x row lost the managed
+    /// canonical election to the FLAC main-library row (same MelodyId):
+    /// the loser has no archive copy row, the winner sibling holds it.</summary>
+    private static async Task SeedHardlinkSiblingAsync(
+        IDbContextFactory<MelodyBridgeDbContext> factory, string dir, string archiveDir)
+    {
+        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(archiveDir);
+        var opusPath = Path.Combine(dir, "song.opus");
+        var lonelyPath = Path.Combine(dir, "lonely.opus");
+        var mainPath = Path.Combine(dir, "main.flac");
+        var winnerCopy = Path.Combine(archiveDir, "winner.flac");
+        foreach (var p in new[] { opusPath, lonelyPath, mainPath, winnerCopy })
+            await System.IO.File.WriteAllTextAsync(p, "x");
+
+        await using var db = await factory.CreateDbContextAsync();
+        db.Playlists.Add(new PlaylistEntity
+        {
+            Id = "pl-opus", Name = "Opus Playlist", SourceUrl = "stub:opus", TargetDirectory = dir,
+            Tracks = new List<TrackEntity>
+            {
+                new()
+                {
+                    MelodyId = "mel-x", Title = "Song", Artist = "A", DownloadStatus = "downloaded",
+                    CurrentPath = opusPath, Position = 0, IsHardLink = true,
+                },
+                new()
+                {
+                    MelodyId = "mel-no-sibling-copy", Title = "Lonely", Artist = "A",
+                    DownloadStatus = "downloaded", CurrentPath = lonelyPath, Position = 1,
+                },
+            },
+        });
+        db.Playlists.Add(new PlaylistEntity
+        {
+            Id = "pl-main", Name = "Main Library", SourceUrl = "stub:main", TargetDirectory = dir,
+            Tracks = new List<TrackEntity>
+            {
+                new()
+                {
+                    MelodyId = "mel-x", Title = "Song", Artist = "A", DownloadStatus = "downloaded",
+                    CurrentPath = mainPath, Position = 0,
+                },
+            },
+        });
+        await db.SaveChangesAsync();
+
+        var winner = await db.Tracks.SingleAsync(t => t.MelodyId == "mel-x" && t.CurrentPath == mainPath);
+        db.TrackArchiveCopies.Add(new TrackArchiveCopyEntity
+        {
+            TrackId = winner.Id, ProfileId = "flac", Path = winnerCopy,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    [Test]
+    public async Task RunJob_ArchiveSource_FallsBackToSiblingCopyByMelodyId()
+    {
+        var dbPath = NewDbPath();
+        var dir = Path.Combine(Path.GetTempPath(), $"mb-job-{Guid.NewGuid():N}");
+        var archiveDir = Path.Combine(dir, "archive");
+        var m3uPath = Path.Combine(dir, "sibling.m3u8");
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            await SeedHardlinkSiblingAsync(factory, dir, archiveDir);
+
+            var runner = NewRunner(factory);
+            var job = new SyncJob
+            {
+                Id = "job-sibling",
+                Name = "Opus Playlist",
+                SourceId = "pl-opus",
+                Targets = new List<SyncTarget>
+                {
+                    new(OutputTargetType.M3uFile, M3uPath: m3uPath,
+                        RuleProfileId: "flac-profile",
+                        SourceArchiveProfileId: "flac",
+                        PathRemapRules: new() { [archiveDir] = "/archive" }),
+                },
+            };
+
+            var log = await runner.RunJobAsync(job);
+            var lines = await System.IO.File.ReadAllLinesAsync(m3uPath);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(log.Status, Is.EqualTo(SyncStatus.Completed));
+                Assert.That(lines.Count(l => l == "/archive/winner.flac"), Is.EqualTo(1),
+                    "the loser track publishes the winner sibling's canonical copy");
+                Assert.That(lines.Any(l => l.EndsWith("lonely.opus")), Is.False,
+                    "a track with no copy anywhere is still skipped");
+                var warnings = string.Join(" ", log.WarningDetails ?? new List<string>());
+                Assert.That(warnings, Does.Contain("Lonely: no archive copy"));
+                Assert.That(warnings, Does.Not.Contain("Song: no archive copy"));
+            });
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
+    public async Task RunJob_DefaultArchiveSource_FallsBackToSiblingArchivePath()
+    {
+        var dbPath = NewDbPath();
+        var dir = Path.Combine(Path.GetTempPath(), $"mb-job-{Guid.NewGuid():N}");
+        var archiveDir = Path.Combine(dir, "archive");
+        var m3uPath = Path.Combine(dir, "sibling-default.m3u8");
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            await SeedHardlinkSiblingAsync(factory, dir, archiveDir);
+            var winnerFlac = Path.Combine(archiveDir, "winner.flac");
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                var winner = await db.Tracks.SingleAsync(
+                    t => t.MelodyId == "mel-x" && t.CurrentPath != null && t.CurrentPath.EndsWith("main.flac"));
+                winner.ArchivePath = winnerFlac;
+                await db.SaveChangesAsync();
+            }
+
+            var runner = NewRunner(factory);
+            var job = new SyncJob
+            {
+                Id = "job-sibling-default",
+                Name = "Opus Playlist",
+                SourceId = "pl-opus",
+                Targets = new List<SyncTarget>
+                {
+                    new(OutputTargetType.M3uFile, M3uPath: m3uPath,
+                        RuleProfileId: "default-profile",
+                        SourceArchiveProfileId: SyncSourceVariants.DefaultArchive,
+                        PathRemapRules: new() { [archiveDir] = "/archive" }),
+                },
+            };
+
+            var log = await runner.RunJobAsync(job);
+            var lines = await System.IO.File.ReadAllLinesAsync(m3uPath);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(log.Status, Is.EqualTo(SyncStatus.Completed));
+                Assert.That(lines.Count(l => l == "/archive/winner.flac"), Is.EqualTo(1),
+                    "the loser track publishes the sibling's default archive path");
+                Assert.That(lines.Any(l => l.EndsWith("lonely.opus")), Is.False);
+            });
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
+    public async Task RunJob_JellyfinArchiveTarget_PublishesSiblingCanonicalCopy()
+    {
+        var dbPath = NewDbPath();
+        var dir = Path.Combine(Path.GetTempPath(), $"mb-job-{Guid.NewGuid():N}");
+        var archiveDir = Path.Combine(dir, "archive");
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            await SeedHardlinkSiblingAsync(factory, dir, archiveDir);
+            var winnerCopy = Path.Combine(archiveDir, "winner.flac");
+
+            var jellyfin = new CapturingServerSync("Jellyfin");
+            var runner = new SyncJobRunner(factory,
+                new M3uGenerator(NullLogger<M3uGenerator>.Instance),
+                new IMediaServerSync[] { jellyfin },
+                NullLogger<SyncJobRunner>.Instance);
+            var job = new SyncJob
+            {
+                Id = "job-sibling-jellyfin",
+                Name = "Opus Playlist",
+                SourceId = "pl-opus",
+                Targets = new List<SyncTarget>
+                {
+                    new(OutputTargetType.JellyfinApi,
+                        RuleProfileId: "jellyfin-profile",
+                        SourceArchiveProfileId: "flac"),
+                },
+            };
+
+            var log = await runner.RunJobAsync(job);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(log.Status, Is.EqualTo(SyncStatus.Completed));
+                Assert.That(jellyfin.Calls, Is.EqualTo(1));
+                Assert.That(jellyfin.LastPlaylist, Is.Not.Null);
+                var tracks = jellyfin.LastPlaylist!.Tracks ?? new List<Track>();
+                Assert.That(tracks.Count(t => t.SongID?.ID == "mel-x"), Is.EqualTo(1),
+                    "the hardlinked loser track reaches Jellyfin via the sibling copy");
+                var published = tracks.Single(t => t.SongID?.ID == "mel-x");
+                Assert.That(published.CurrentTrackLocation?.Path, Is.EqualTo(winnerCopy));
+            });
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
     [Test]
     public async Task RunJob_MultipleTargets_WritesTheM3uAndPushesEveryServer()
     {
@@ -1068,11 +1276,13 @@ public class SyncJobRunnerTests
         public string Name { get; } = name;
         public MediaServerConnection? Connection { get; private set; }
         public MediaServerSyncReport? LastReport { get; private set; }
+        public Playlist? LastPlaylist { get; private set; }
         public int Calls { get; private set; }
 
         public Task SyncPlaylistAsync(Playlist playlist, PlaylistOutputOptions options, CancellationToken ct = default)
         {
             Calls++;
+            LastPlaylist = playlist;
             Connection = options.MediaServerConnection;
             LastReport = new MediaServerSyncReport(playlist.Tracks?.Count ?? 0, Array.Empty<string>(), null, "Synced");
             return Task.CompletedTask;
