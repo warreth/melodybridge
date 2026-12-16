@@ -191,6 +191,7 @@ public class SyncJobRunner : ISyncJobRunner
             // Archive copies are loaded once for every target that publishes
             // one. Primary targets pay nothing for this query.
             var archiveCopies = await LoadArchiveCopiesAsync(db, matchedTracks, targets, ct);
+            var siblingCopies = await LoadSiblingCopiesAsync(db, matchedTracks, targets, ct);
             var archiveProfileRoots = await db.ArchiveProfiles.AsNoTracking()
                 .Where(p => p.RootPath != "")
                 .ToDictionaryAsync(p => p.Id, p => p.RootPath, StringComparer.Ordinal, ct);
@@ -215,7 +216,7 @@ public class SyncJobRunner : ISyncJobRunner
                 {
                     var built = BuildPlaylist(
                         job, matchedTracks, target, archiveCopies, sourcePlaylist,
-                        archiveProfileRoots, defaultArchiveRoot);
+                        archiveProfileRoots, defaultArchiveRoot, siblingCopies);
                     var playlist = built.Playlist;
                     warnings.AddRange(built.Warnings);
                     if (playlist.Tracks is not { Count: > 0 } && matchedTracks.Count > 0)
@@ -475,10 +476,109 @@ public class SyncJobRunner : ISyncJobRunner
     }
 
     /// <summary>
+    /// Archive copies of sibling rows: other tracks carrying the same
+    /// <c>MelodyId</c>. The managed library keeps one canonical copy per
+    /// recording, so a hardlinked loser row has no copy row of its own
+    /// while the winner sibling holds the file Jellyfin publishes. A
+    /// target with an archive source falls back to that sibling copy
+    /// instead of dropping the track; with no sibling copy either, the
+    /// track is skipped as before.
+    /// </summary>
+    private sealed record SiblingCopies(
+        Dictionary<(string MelodyId, string ProfileId), string> NamedByMelody,
+        Dictionary<string, string> DefaultByMelody,
+        Dictionary<string, List<string>> CurrentPathsByMelody)
+    {
+        public static readonly SiblingCopies Empty = new(
+            new Dictionary<(string, string), string>(),
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            new Dictionary<string, List<string>>(StringComparer.Ordinal));
+    }
+
+    private static async Task<SiblingCopies> LoadSiblingCopiesAsync(
+        MelodyBridgeDbContext db,
+        List<TrackEntity> tracks,
+        List<SyncTarget> targets,
+        CancellationToken ct)
+    {
+        var variants = targets
+            .Select(t => t.SourceArchiveProfileId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (variants.Count == 0 || tracks.Count == 0)
+            return SiblingCopies.Empty;
+
+        var melodyIds = tracks
+            .Select(t => t.MelodyId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (melodyIds.Count == 0)
+            return SiblingCopies.Empty;
+
+        var siblings = await db.Tracks.AsNoTracking()
+            .Where(t => t.MelodyId != null && melodyIds.Contains(t.MelodyId))
+            .OrderBy(t => t.Id)
+            .Select(t => new { t.Id, t.MelodyId, t.CurrentPath, t.ArchivePath })
+            .ToListAsync(ct);
+        if (siblings.Count == 0)
+            return SiblingCopies.Empty;
+
+        var melodyByTrack = siblings.ToDictionary(s => s.Id, s => s.MelodyId!);
+
+        var defaultByMelody = new Dictionary<string, string>(StringComparer.Ordinal);
+        var currentPathsByMelody = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var sibling in siblings)
+        {
+            if (!string.IsNullOrWhiteSpace(sibling.ArchivePath)
+                && !defaultByMelody.ContainsKey(sibling.MelodyId!))
+            {
+                defaultByMelody[sibling.MelodyId!] = sibling.ArchivePath!;
+            }
+            if (!string.IsNullOrWhiteSpace(sibling.CurrentPath))
+            {
+                if (!currentPathsByMelody.TryGetValue(sibling.MelodyId!, out var paths))
+                    currentPathsByMelody[sibling.MelodyId!] = paths = new List<string>();
+                paths.Add(sibling.CurrentPath!);
+            }
+        }
+
+        var namedByMelody = new Dictionary<(string, string), string>();
+        var profileIds = variants
+            .Where(id => !string.Equals(id, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+            .ToList();
+        if (profileIds.Count > 0)
+        {
+            var siblingIds = siblings.Select(s => s.Id).ToList();
+            var rows = await db.TrackArchiveCopies.AsNoTracking()
+                .Where(copy => siblingIds.Contains(copy.TrackId)
+                    && profileIds.Contains(copy.ProfileId))
+                .OrderBy(copy => copy.TrackId)
+                .Select(copy => new { copy.TrackId, copy.ProfileId, copy.Path })
+                .ToListAsync(ct);
+            foreach (var row in rows)
+            {
+                if (string.IsNullOrWhiteSpace(row.Path)) continue;
+                if (!melodyByTrack.TryGetValue(row.TrackId, out var melodyId)) continue;
+                var key = (melodyId, row.ProfileId);
+                if (!namedByMelody.ContainsKey(key))
+                    namedByMelody[key] = row.Path!;
+            }
+        }
+
+        return new SiblingCopies(namedByMelody, defaultByMelody, currentPathsByMelody);
+    }
+
+    /// <summary>
     /// Builds the playlist for one target. The metadata is shared; only the
     /// file location changes when the target publishes an archive copy.
     /// Tracks without the requested copy are left out, never replaced by
-    /// the primary file.
+    /// the primary file, unless a sibling row with the same MelodyId holds
+    /// the canonical archive copy (the managed library keeps one copy per
+    /// recording).
     /// </summary>
     private static TargetPlaylist BuildPlaylist(
         SyncJob job,
@@ -487,13 +587,14 @@ public class SyncJobRunner : ISyncJobRunner
         Dictionary<(int TrackId, string ProfileId), string> archiveCopies,
         PlaylistEntity? sourcePlaylist = null,
         IReadOnlyDictionary<string, string>? archiveProfileRoots = null,
-        string? defaultArchiveRoot = null)
+        string? defaultArchiveRoot = null,
+        SiblingCopies? siblingCopies = null)
     {
         var playlistTracks = new List<Track>();
         var warnings = new List<string>();
         foreach (var track in tracks)
         {
-            var path = SourcePath(track, target, archiveCopies, archiveProfileRoots, defaultArchiveRoot);
+            var path = SourcePath(track, target, archiveCopies, archiveProfileRoots, defaultArchiveRoot, siblingCopies);
             if (string.IsNullOrWhiteSpace(path))
             {
                 warnings.Add(
@@ -543,7 +644,8 @@ public class SyncJobRunner : ISyncJobRunner
         SyncTarget target,
         Dictionary<(int TrackId, string ProfileId), string> archiveCopies,
         IReadOnlyDictionary<string, string>? archiveProfileRoots = null,
-        string? defaultArchiveRoot = null)
+        string? defaultArchiveRoot = null,
+        SiblingCopies? siblingCopies = null)
     {
         var variant = target.SourceArchiveProfileId;
         if (string.IsNullOrWhiteSpace(variant)) return track.CurrentPath;
@@ -556,6 +658,20 @@ public class SyncJobRunner : ISyncJobRunner
             {
                 return track.CurrentPath;
             }
+            if (siblingCopies is not null && !string.IsNullOrWhiteSpace(track.MelodyId))
+            {
+                if (siblingCopies.DefaultByMelody.TryGetValue(track.MelodyId!, out var siblingPath))
+                    return siblingPath;
+                if (!string.IsNullOrWhiteSpace(defaultArchiveRoot)
+                    && siblingCopies.CurrentPathsByMelody.TryGetValue(track.MelodyId!, out var siblingCurrent))
+                {
+                    foreach (var candidate in siblingCurrent)
+                    {
+                        if (PlaylistRules.PathIsUnder(candidate, new[] { defaultArchiveRoot }))
+                            return candidate;
+                    }
+                }
+            }
             return null;
         }
         if (archiveCopies.TryGetValue((track.Id, variant), out var path))
@@ -567,6 +683,22 @@ public class SyncJobRunner : ISyncJobRunner
             && PlaylistRules.PathIsUnder(track.CurrentPath, new[] { profileRoot }))
         {
             return track.CurrentPath;
+        }
+        if (siblingCopies is not null && !string.IsNullOrWhiteSpace(track.MelodyId))
+        {
+            if (siblingCopies.NamedByMelody.TryGetValue((track.MelodyId!, variant), out var siblingCopy))
+                return siblingCopy;
+            if (archiveProfileRoots is not null
+                && archiveProfileRoots.TryGetValue(variant, out var siblingRoot)
+                && !string.IsNullOrWhiteSpace(siblingRoot)
+                && siblingCopies.CurrentPathsByMelody.TryGetValue(track.MelodyId!, out var siblingCurrentPaths))
+            {
+                foreach (var candidate in siblingCurrentPaths)
+                {
+                    if (PlaylistRules.PathIsUnder(candidate, new[] { siblingRoot }))
+                        return candidate;
+                }
+            }
         }
         return null;
     }
