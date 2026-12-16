@@ -271,17 +271,17 @@ public sealed class PlaylistFileMover
         if (relocatedTracks.Count > 0)
         {
             // Refresh secondary archives (including managed Jellyfin hardlinks) for relocated files.
-            foreach (var track in relocatedTracks)
+            // One batch pass: the playlist, settings and profiles resolve
+            // once, copy rows load in one query, and a track whose refresh
+            // fails is skipped inside the batch.
+            try
             {
-                try
-                {
-                    await _archiveCopies.ArchiveExtraCopiesDetailedAsync(track, db, ct: ct);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex,
-                        "Post-move archive/Jellyfin refresh skipped for track {TrackId}", track.Id);
-                }
+                await _archiveCopies.ArchiveExtraCopiesForTracksAsync(relocatedTracks, db, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex,
+                    "Post-move archive/Jellyfin refresh skipped for playlist {PlaylistId}", playlistId);
             }
         }
 

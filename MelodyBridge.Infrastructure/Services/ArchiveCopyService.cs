@@ -68,116 +68,164 @@ public sealed class ArchiveCopyService
         string? onlyProfileId = null, CancellationToken ct = default)
         => ArchiveExtraCopiesCoreAsync(track, db, onlyProfileId, reconcileManaged: true, ct);
 
+    /// <summary>
+    /// The sequential-pass form of <see cref="ArchiveExtraCopiesAsync"/>:
+    /// every track sees the same playlist, settings and enabled-profile
+    /// resolution, loaded once, and every track's existing copy rows are
+    /// loaded in one query. Per-track work is unchanged (row locks and
+    /// the saves under them stay), and the managed-link reconcile runs
+    /// once at the end over every touched recording instead of once per
+    /// track. A track whose refresh throws is logged and skipped, the
+    /// same isolation the per-track callers applied. Callers own the
+    /// context and save it as they did before.
+    /// </summary>
+    public async Task ArchiveExtraCopiesForTracksAsync(
+        IReadOnlyList<TrackEntity> tracks, MelodyBridgeDbContext db,
+        CancellationToken ct = default)
+    {
+        if (tracks.Count == 0) return;
+        var pass = new ArchivePassContext();
+        var trackIds = tracks.Select(track => track.Id).Distinct().ToList();
+        foreach (var trackId in trackIds)
+            pass.CopyRowsByTrack[trackId] = [];
+        var copyRows = await db.TrackArchiveCopies
+            .Where(copy => trackIds.Contains(copy.TrackId))
+            .ToListAsync(ct);
+        foreach (var copy in copyRows)
+            pass.CopyRowsByTrack[copy.TrackId].Add(copy);
+
+        var melodyIds = new List<string>();
+        var seenMelodyIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var track in tracks)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await ArchiveExtraCopiesCoreAsync(
+                    track, db, onlyProfileId: null, reconcileManaged: false, ct, pass);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Archive copies refresh skipped for track {TrackId}", track.Id);
+            }
+
+            if (!string.IsNullOrWhiteSpace(track.MelodyId)
+                && seenMelodyIds.Add(track.MelodyId))
+            {
+                melodyIds.Add(track.MelodyId);
+            }
+        }
+
+        if (melodyIds.Count > 0)
+        {
+            try
+            {
+                await ReconcileCanonicalManagedLinksCoreAsync(db, melodyIds, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Managed archive link reconcile skipped after batch refresh");
+            }
+        }
+    }
+
+    /// <summary>What one sequential pass resolved once: the playlist and
+    /// settings facts per playlist id, the enabled profiles, and the
+    /// existing copy rows by track. Only the batch entry point fills it;
+    /// single-track calls resolve per call as before.</summary>
+    private sealed class ArchivePassContext
+    {
+        public Dictionary<string, PlaylistResolution> Playlists { get; } = new(StringComparer.Ordinal);
+        public List<ArchiveProfileEntity>? EnabledProfiles { get; set; }
+        public Dictionary<int, List<TrackArchiveCopyEntity>> CopyRowsByTrack { get; } = new();
+    }
+
+    private sealed record PlaylistResolution(
+        PlaylistEntity? Playlist,
+        bool PlaylistFolders,
+        string MusicPath,
+        string DownloadFolder,
+        IReadOnlyList<string>? Selection,
+        bool ArchivesOff,
+        bool PublishEnabled);
+
     private async Task<ArchiveCopyResult> ArchiveExtraCopiesCoreAsync(
         TrackEntity track, MelodyBridgeDbContext db,
-        string? onlyProfileId, bool reconcileManaged, CancellationToken ct)
+        string? onlyProfileId, bool reconcileManaged, CancellationToken ct,
+        ArchivePassContext? pass = null)
     {
-        var playlist = track.PlaylistEntityId is { Length: > 0 } playlistId
-            ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == playlistId, ct)
-            : null;
-        var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
-        var musicPath = await _settings.GetAsync("music_path", "/music", ct);
-        var downloadFolder = PlaylistRules.ResolvePlaylistFolder(
-            playlist, musicPath, playlistFolders);
-        var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
-        var archivesOff = selection is null && playlist is { ArchiveEnabled: false };
-        var publishEnabled = playlist?.PublishToMediaServer ?? true;
-        if (archivesOff && onlyProfileId is not null)
+        PlaylistEntity? playlist;
+        bool playlistFolders;
+        string downloadFolder;
+        IReadOnlyList<string>? selection;
+        bool archivesOff;
+        bool publishEnabled;
+        List<ArchiveProfileEntity> profiles;
+        HashSet<string> skippedSelfProfileIds;
+        if (pass is not null)
         {
-            var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
-                .AnyAsync(profile => profile.Id == onlyProfileId
-                    && profile.AlwaysInclude, ct);
-            if (!alwaysInclude) return new ArchiveCopyResult(false, false);
+            // Batch pass: onlyProfileId is always null here (only the
+            // batch entry point sets a pass), so the per-call profile
+            // probes do not apply. Playlist, settings and profiles come
+            // from the pass resolution, loaded once per pass.
+            var resolution = await ResolvePlaylistForPassAsync(
+                pass, db, track.PlaylistEntityId, ct);
+            playlist = resolution.Playlist;
+            playlistFolders = resolution.PlaylistFolders;
+            downloadFolder = resolution.DownloadFolder;
+            selection = resolution.Selection;
+            archivesOff = resolution.ArchivesOff;
+            publishEnabled = resolution.PublishEnabled;
+            pass.EnabledProfiles ??= await LoadEnabledProfilesAsync(db, ct);
+            var enabledForPlaylist = FilterEnabledForPlaylist(pass.EnabledProfiles, playlist);
+            (profiles, skippedSelfProfileIds) = SelectProfilesForTrack(
+                enabledForPlaylist, playlist, selection, archivesOff, publishEnabled,
+                onlyProfileId: null, track, downloadFolder, playlistFolders);
         }
-
-        if (onlyProfileId is not null
-            && selection is not null
-            && !selection.Contains(onlyProfileId, StringComparer.Ordinal))
+        else
         {
-            var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
-                .AnyAsync(profile => profile.Id == onlyProfileId && profile.AlwaysInclude, ct);
-            if (!alwaysInclude) return new ArchiveCopyResult(false, false);
-        }
-
-        var enabledProfiles = await db.ArchiveProfiles.AsNoTracking()
-            .Where(profile => profile.Enabled)
-            .OrderBy(profile => profile.Priority)
-            .ThenBy(profile => profile.Name)
-            .ToListAsync(ct);
-        if (playlist is { IsSystemDownloads: true })
-        {
-            var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
-                ? "jellyfin:" + connectionId
+            playlist = track.PlaylistEntityId is { Length: > 0 } playlistId
+                ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == playlistId, ct)
                 : null;
-            enabledProfiles = enabledProfiles
-                .Where(profile => wantedOwner is not null
-                    && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
-                .ToList();
-        }
-        var profiles = onlyProfileId is null
-            ? enabledProfiles.ToList()
-            : enabledProfiles.Where(profile => profile.Id == onlyProfileId).ToList();
-        if (selection is not null)
-            profiles = profiles
-                .Where(profile => profile.AlwaysInclude
-                    || selection.Contains(profile.Id, StringComparer.Ordinal))
-                .ToList();
-        else if (archivesOff)
-            profiles = profiles.Where(profile => profile.AlwaysInclude).ToList();
-
-        if (playlist is { IsSystemDownloads: false } && !publishEnabled)
-        {
-            profiles = profiles
-                .Where(profile => !profile.AlwaysInclude && profile.ManagedBy is null)
-                .ToList();
-        }
-
-        var sourceIds = profiles
-            .Select(profile => profile.SourceProfileId?.Trim())
-            .Where(id => !string.IsNullOrWhiteSpace(id)
-                && !string.Equals(id, SyncSourceVariants.DefaultArchive,
-                    StringComparison.Ordinal))
-            .Distinct(StringComparer.Ordinal)
-            .Where(id => profiles.All(profile =>
-                !string.Equals(profile.Id, id, StringComparison.Ordinal)))
-            .ToList();
-        foreach (var sourceId in sourceIds)
-        {
-            var source = enabledProfiles.FirstOrDefault(profile =>
-                string.Equals(profile.Id, sourceId, StringComparison.Ordinal));
-            if (source is not null) profiles.Add(source);
-        }
-
-        var skippedSelfProfileIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        profiles = profiles
-            .Where(profile =>
+            playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+            var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+            downloadFolder = PlaylistRules.ResolvePlaylistFolder(
+                playlist, musicPath, playlistFolders);
+            selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
+            archivesOff = selection is null && playlist is { ArchiveEnabled: false };
+            publishEnabled = playlist?.PublishToMediaServer ?? true;
+            if (archivesOff && onlyProfileId is not null)
             {
-                var folder = PlaylistRules.ResolveProfileFolder(
-                    profile.RootPath, profile.Layout, playlist?.Name, playlistFolders,
-                    track.AlbumArtist, track.Artist, track.Album);
-                var isSelf = !string.IsNullOrWhiteSpace(downloadFolder)
-                    && ((!string.IsNullOrWhiteSpace(profile.RootPath)
-                            && PlaylistRules.PathIsUnder(downloadFolder, new[] { profile.RootPath }))
-                        || (!string.IsNullOrWhiteSpace(folder)
-                            && PlaylistRules.PathIsUnder(folder, new[] { downloadFolder })));
-                if (isSelf)
-                {
-                    skippedSelfProfileIds.Add(profile.Id);
-                    return false;
-                }
-                if (profile.AlwaysInclude && profile.ManagedBy is not null && folder.Length == 0)
-                    return false;
-                return true;
-            })
-            .ToList();
+                var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
+                    .AnyAsync(profile => profile.Id == onlyProfileId
+                        && profile.AlwaysInclude, ct);
+                if (!alwaysInclude) return new ArchiveCopyResult(false, false);
+            }
 
-        // A source archive must be written before the profile that links
-        // from it, regardless of the order the user created them in.
-        profiles = profiles
-            .OrderBy(profile => string.IsNullOrWhiteSpace(profile.SourceProfileId) ? 0 : 1)
-            .ThenBy(profile => profile.Priority)
-            .ThenBy(profile => profile.Name)
-            .ToList();
+            if (onlyProfileId is not null
+                && selection is not null
+                && !selection.Contains(onlyProfileId, StringComparer.Ordinal))
+            {
+                var alwaysInclude = await db.ArchiveProfiles.AsNoTracking()
+                    .AnyAsync(profile => profile.Id == onlyProfileId && profile.AlwaysInclude, ct);
+                if (!alwaysInclude) return new ArchiveCopyResult(false, false);
+            }
+
+            var enabledProfiles = FilterEnabledForPlaylist(
+                await LoadEnabledProfilesAsync(db, ct), playlist);
+            (profiles, skippedSelfProfileIds) = SelectProfilesForTrack(
+                enabledProfiles, playlist, selection, archivesOff, publishEnabled,
+                onlyProfileId, track, downloadFolder, playlistFolders);
+        }
 
         var sourceProfileIds = profiles
             .Select(profile => profile.SourceProfileId?.Trim())
@@ -198,9 +246,22 @@ public sealed class ArchiveCopyService
                 sourcePaths[sourceRow.ProfileId] = sourceRow.Path;
         }
 
-        var existingRows = await db.TrackArchiveCopies
-            .Where(copy => copy.TrackId == track.Id)
-            .ToListAsync(ct);
+        // A batch pass preloaded every track's rows in one query; the
+        // list is the tracked rows for this track, mutated in place by
+        // the stale-row and ensure-row steps below exactly as the
+        // per-track query result was.
+        List<TrackArchiveCopyEntity> existingRows;
+        if (pass is not null
+            && pass.CopyRowsByTrack.TryGetValue(track.Id, out var preloadedRows))
+        {
+            existingRows = preloadedRows;
+        }
+        else
+        {
+            existingRows = await db.TrackArchiveCopies
+                .Where(copy => copy.TrackId == track.Id)
+                .ToListAsync(ct);
+        }
 
         // An explicit playlist selection owns the profile rows. Drop rows
         // for profiles that are no longer selected, but keep their files:
@@ -235,7 +296,14 @@ public sealed class ArchiveCopyService
             await ClearWarningsForProfilesAsync(
                 db, track, stale.Select(row => row.ProfileId), ct);
             db.TrackArchiveCopies.RemoveRange(stale);
-            await db.SaveChangesAsync(ct);
+            // Nothing to persist when no rows were dropped and this call
+            // left no other pending change: an unconditional save here
+            // costs one commit per track in batch passes over playlists
+            // without any profile. Dropped rows and pending changes
+            // (the selection branch above, cleared warnings on a tracked
+            // row) still save.
+            if (stale.Count > 0 || db.ChangeTracker.HasChanges())
+                await db.SaveChangesAsync(ct);
             return new ArchiveCopyResult(true, false);
         }
 
@@ -529,6 +597,138 @@ public sealed class ArchiveCopyService
                 fileSystemChanged = true;
         }
         return new ArchiveCopyResult(true, fileSystemChanged);
+    }
+
+    /// <summary>The playlist fact set one batch pass reuses per playlist:
+    /// the playlist row, the two settings reads and everything derived
+    /// from them. Settings changes mid-pass apply from the next pass, as
+    /// they do for the other per-pass caches.</summary>
+    private async Task<PlaylistResolution> ResolvePlaylistForPassAsync(
+        ArchivePassContext pass, MelodyBridgeDbContext db,
+        string? playlistId, CancellationToken ct)
+    {
+        var key = playlistId ?? string.Empty;
+        if (pass.Playlists.TryGetValue(key, out var cached)) return cached;
+
+        var playlist = playlistId is { Length: > 0 }
+            ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == playlistId, ct)
+            : null;
+        var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
+        var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+        var selection = PlaylistArchiveSelection.Parse(playlist?.ArchiveProfileIds);
+        var resolution = new PlaylistResolution(
+            playlist,
+            playlistFolders,
+            musicPath,
+            PlaylistRules.ResolvePlaylistFolder(playlist, musicPath, playlistFolders),
+            selection,
+            selection is null && playlist is { ArchiveEnabled: false },
+            playlist?.PublishToMediaServer ?? true);
+        pass.Playlists[key] = resolution;
+        return resolution;
+    }
+
+    private static async Task<List<ArchiveProfileEntity>> LoadEnabledProfilesAsync(
+        MelodyBridgeDbContext db, CancellationToken ct)
+        => await db.ArchiveProfiles.AsNoTracking()
+            .Where(profile => profile.Enabled)
+            .OrderBy(profile => profile.Priority)
+            .ThenBy(profile => profile.Name)
+            .ToListAsync(ct);
+
+    /// <summary>The enabled profiles one playlist may use. Downloads only
+    /// ever publishes to its chosen managed library, so its list narrows
+    /// to that owner; every other playlist sees the full enabled list.</summary>
+    private static List<ArchiveProfileEntity> FilterEnabledForPlaylist(
+        List<ArchiveProfileEntity> enabledProfiles, PlaylistEntity? playlist)
+    {
+        if (playlist is not { IsSystemDownloads: true }) return enabledProfiles;
+        var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
+            ? "jellyfin:" + connectionId
+            : null;
+        return enabledProfiles
+            .Where(profile => wantedOwner is not null
+                && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
+            .ToList();
+    }
+
+    /// <summary>One track's profile list: the selection, publish and
+    /// archive-off filters, source-profile additions, the self-folder
+    /// exclusion and the source-first ordering. Extracted unchanged from
+    /// the per-track path so single calls and batch passes select the
+    /// same profiles in the same order.</summary>
+    private static (List<ArchiveProfileEntity> Profiles, HashSet<string> SkippedSelfProfileIds)
+        SelectProfilesForTrack(
+            List<ArchiveProfileEntity> enabledProfiles, PlaylistEntity? playlist,
+            IReadOnlyList<string>? selection, bool archivesOff, bool publishEnabled,
+            string? onlyProfileId, TrackEntity track, string downloadFolder,
+            bool playlistFolders)
+    {
+        var profiles = onlyProfileId is null
+            ? enabledProfiles.ToList()
+            : enabledProfiles.Where(profile => profile.Id == onlyProfileId).ToList();
+        if (selection is not null)
+            profiles = profiles
+                .Where(profile => profile.AlwaysInclude
+                    || selection.Contains(profile.Id, StringComparer.Ordinal))
+                .ToList();
+        else if (archivesOff)
+            profiles = profiles.Where(profile => profile.AlwaysInclude).ToList();
+
+        if (playlist is { IsSystemDownloads: false } && !publishEnabled)
+        {
+            profiles = profiles
+                .Where(profile => !profile.AlwaysInclude && profile.ManagedBy is null)
+                .ToList();
+        }
+
+        var sourceIds = profiles
+            .Select(profile => profile.SourceProfileId?.Trim())
+            .Where(id => !string.IsNullOrWhiteSpace(id)
+                && !string.Equals(id, SyncSourceVariants.DefaultArchive,
+                    StringComparison.Ordinal))
+            .Distinct(StringComparer.Ordinal)
+            .Where(id => profiles.All(profile =>
+                !string.Equals(profile.Id, id, StringComparison.Ordinal)))
+            .ToList();
+        foreach (var sourceId in sourceIds)
+        {
+            var source = enabledProfiles.FirstOrDefault(profile =>
+                string.Equals(profile.Id, sourceId, StringComparison.Ordinal));
+            if (source is not null) profiles.Add(source);
+        }
+
+        var skippedSelfProfileIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        profiles = profiles
+            .Where(profile =>
+            {
+                var folder = PlaylistRules.ResolveProfileFolder(
+                    profile.RootPath, profile.Layout, playlist?.Name, playlistFolders,
+                    track.AlbumArtist, track.Artist, track.Album);
+                var isSelf = !string.IsNullOrWhiteSpace(downloadFolder)
+                    && ((!string.IsNullOrWhiteSpace(profile.RootPath)
+                            && PlaylistRules.PathIsUnder(downloadFolder, new[] { profile.RootPath }))
+                        || (!string.IsNullOrWhiteSpace(folder)
+                            && PlaylistRules.PathIsUnder(folder, new[] { downloadFolder })));
+                if (isSelf)
+                {
+                    skippedSelfProfileIds.Add(profile.Id);
+                    return false;
+                }
+                if (profile.AlwaysInclude && profile.ManagedBy is not null && folder.Length == 0)
+                    return false;
+                return true;
+            })
+            .ToList();
+
+        // A source archive must be written before the profile that links
+        // from it, regardless of the order the user created them in.
+        profiles = profiles
+            .OrderBy(profile => string.IsNullOrWhiteSpace(profile.SourceProfileId) ? 0 : 1)
+            .ThenBy(profile => profile.Priority)
+            .ThenBy(profile => profile.Name)
+            .ToList();
+        return (profiles, skippedSelfProfileIds);
     }
 
     /// <summary>

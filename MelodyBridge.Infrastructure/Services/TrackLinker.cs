@@ -279,6 +279,20 @@ public sealed class TrackLinker
         bool pauseOnQualityMismatch, CancellationToken ct,
         DedupMatch? candidate = null, bool acceptQualityDifference = false,
         string? warning = null, string? resolvedFolder = null, bool? dedupEnabled = null)
+        => await TryLinkCoreAsync(track, db, requested, pauseOnQualityMismatch, ct,
+            candidate, acceptQualityDifference, warning, resolvedFolder, dedupEnabled,
+            archiveTarget: null, deferArchiveExtraCopies: false);
+
+    /// <summary>The linking pass form: the caller resolved the playlist
+    /// archive target once for the whole pass and collects the extra
+    /// archive copies into one batch after the loop, instead of paying
+    /// the per-track resolution and refresh per linked row.</summary>
+    private async Task<TrackLinkOutcome> TryLinkCoreAsync(
+        TrackEntity track, MelodyBridgeDbContext db, DownloadQuality requested,
+        bool pauseOnQualityMismatch, CancellationToken ct,
+        DedupMatch? candidate, bool acceptQualityDifference,
+        string? warning, string? resolvedFolder, bool? dedupEnabled,
+        ArchiveTarget? archiveTarget, bool deferArchiveExtraCopies)
     {
         if (track.MelodyId is null) return TrackLinkOutcome.NoCandidate;
         if (!(dedupEnabled ?? await _settings.GetBoolAsync(PlaylistStore.DedupSettingKey, true, ct)))
@@ -369,7 +383,7 @@ public sealed class TrackLinker
         track.SourcePluginId = null;
         track.Warning = warning;
 
-        await LinkArchiveAsync(track, candidate, db, ct);
+        await LinkArchiveAsync(track, candidate, db, ct, archiveTarget, deferArchiveExtraCopies);
 
         _logger.LogInformation(
             alreadyOwnName
@@ -477,6 +491,11 @@ public sealed class TrackLinker
         var linked = 0;
         var adopted = 0;
         var rewritten = 0;
+        var linkedTracks = new List<TrackEntity>();
+        // One archive target resolution for the whole pass: every track
+        // here belongs to this playlist, so the per-track resolution in
+        // the archive half would only repeat the same reads.
+        var archiveTarget = await ResolveArchiveTargetAsync(playlist.Id, db, ct);
         foreach (var track in pending)
         {
             ct.ThrowIfCancellationRequested();
@@ -529,13 +548,17 @@ public sealed class TrackLinker
             var linkedThisTrack = false;
             try
             {
-                var outcome = await TryLinkAsync(track, db, requested,
+                var outcome = await TryLinkCoreAsync(track, db, requested,
                     pauseOnQualityMismatch: false, ct, candidate: candidate,
-                    resolvedFolder: folder, dedupEnabled: true);
+                    acceptQualityDifference: false, warning: null,
+                    resolvedFolder: folder, dedupEnabled: true,
+                    archiveTarget: archiveTarget,
+                    deferArchiveExtraCopies: _archiveCopies is not null);
                 linkedThisTrack = outcome == TrackLinkOutcome.Linked;
                 if (linkedThisTrack)
                 {
                     linked++;
+                    linkedTracks.Add(track);
                     if (adoptedThisTrack) adopted++;
                 }
             }
@@ -548,6 +571,12 @@ public sealed class TrackLinker
                 }
             }
         }
+
+        // The extra archive copies the links deferred: one batch pass
+        // over the linked tracks, after every primary archive in this
+        // pass is on disk (the named profiles may mirror it).
+        if (linkedTracks.Count > 0 && _archiveCopies is not null)
+            await _archiveCopies.ArchiveExtraCopiesForTracksAsync(linkedTracks, db, ct);
 
         if (linked > 0 || rewritten > 0)
         {
@@ -690,15 +719,17 @@ public sealed class TrackLinker
     /// bypassed.
     /// </summary>
     private async Task LinkArchiveAsync(
-        TrackEntity track, DedupMatch candidate, MelodyBridgeDbContext db, CancellationToken ct)
+        TrackEntity track, DedupMatch candidate, MelodyBridgeDbContext db, CancellationToken ct,
+        ArchiveTarget? preResolvedTarget, bool deferExtraCopies)
     {
         async Task FinishAsync()
         {
-            if (_archiveCopies is not null)
+            if (_archiveCopies is not null && !deferExtraCopies)
                 await _archiveCopies.ArchiveExtraCopiesAsync(track, db, ct: ct);
         }
 
-        var archiveTarget = await ResolveArchiveTargetAsync(track.PlaylistEntityId, db, ct);
+        var archiveTarget = preResolvedTarget
+            ?? await ResolveArchiveTargetAsync(track.PlaylistEntityId, db, ct);
         if (!archiveTarget.Enabled || archiveTarget.Folder is null)
         {
             track.ArchivePath = null;
@@ -741,7 +772,7 @@ public sealed class TrackLinker
                 return;
             }
         }
-        await ArchiveDownloadedTrackAsync(track, db, ct);
+        await ArchiveDownloadedTrackCoreAsync(track, db, ct, preResolvedTarget, deferExtraCopies);
     }
 
     /// <summary>
@@ -756,19 +787,28 @@ public sealed class TrackLinker
     /// integrity gate, so the archive path persists with the track row in
     /// the same SaveChanges.
     /// </summary>
-    public async Task<ArchiveOutcome> ArchiveDownloadedTrackAsync(
+    public Task<ArchiveOutcome> ArchiveDownloadedTrackAsync(
         TrackEntity track, MelodyBridgeDbContext db, CancellationToken ct)
+        => ArchiveDownloadedTrackCoreAsync(track, db, ct, targetOverride: null, deferExtraCopies: false);
+
+    private async Task<ArchiveOutcome> ArchiveDownloadedTrackCoreAsync(
+        TrackEntity track, MelodyBridgeDbContext db, CancellationToken ct,
+        ArchiveTarget? targetOverride, bool deferExtraCopies)
     {
         async Task<ArchiveOutcome> FinishAsync(ArchiveOutcome outcome)
         {
             // The default archive is the named profiles' source when a
             // Jellyfin connection mirrors it, so it must be on disk first.
-            if (_archiveCopies is not null)
+            // A deferring pass runs the extra copies in one batch after
+            // every primary archive in the pass is on disk, which keeps
+            // that ordering.
+            if (_archiveCopies is not null && !deferExtraCopies)
                 await _archiveCopies.ArchiveExtraCopiesAsync(track, db, ct: ct);
             return outcome;
         }
 
-        var target = await ResolveArchiveTargetAsync(track.PlaylistEntityId, db, ct);
+        var target = targetOverride
+            ?? await ResolveArchiveTargetAsync(track.PlaylistEntityId, db, ct);
         if (!target.Enabled || target.Folder is null)
         {
             // No archive target (or the playlist switched it off): clear
