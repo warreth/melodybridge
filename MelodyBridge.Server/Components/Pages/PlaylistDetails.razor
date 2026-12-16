@@ -834,6 +834,7 @@ else
         // second while nothing happens.
         refreshTimer = new Timer(_ => InvokeAsync(async () =>
         {
+            if (disposed) return;
             var previous = observedRun;
             var observed = Coordinator.RunFor(PlaylistId);
             var justFinished = previous is { State: not Application.Services.DownloadRunState.Finished }
@@ -1453,8 +1454,10 @@ else
 
     private async Task DebouncedSaveAsync()
     {
+        // Cancel only, never dispose here: the previous debounced save may
+        // still hold this token, and a disposed source throws out of its
+        // continuation when the page is already gone.
         debounceCts?.Cancel();
-        debounceCts?.Dispose();
         debounceCts = new CancellationTokenSource();
         var token = debounceCts.Token;
         try
@@ -1472,7 +1475,7 @@ else
     /// </summary>
     private async Task RunSaveAsync()
     {
-        if (!formReady) return;
+        if (!formReady || disposed) return;
         if (saveInFlight) { dirtyAfterSave = true; return; }
 
         saveInFlight = true;
@@ -1519,8 +1522,7 @@ else
                     pendingFolderMove = new PendingFolderMoveRequest(
                         oldResolved, newResolved, persisted.name, editName, movableCount);
                     saveState = SaveState.Idle;
-                    await InvokeAsync(StateHasChanged);
-                    return;
+                    goto SaveFinished;
                 }
             }
             // Only an actual archive-selection change writes the new model
@@ -1657,11 +1659,15 @@ else
         {
             saveInFlight = false;
         }
-        await InvokeAsync(StateHasChanged);
+        // The folder prompt lands here too: its render must run after the
+        // finally cleared saveInFlight, or the modal buttons stay disabled.
+        SaveFinished:
+        if (!disposed)
+            await InvokeAsync(StateHasChanged);
 
         // Chain only after a success: on failure the fields are rolled
         // back, and the next user edit starts a fresh save.
-        if (dirtyAfterSave && saveState == SaveState.Saved)
+        if (!disposed && dirtyAfterSave && saveState == SaveState.Saved)
         {
             dirtyAfterSave = false;
             await RunSaveAsync();
@@ -1704,8 +1710,9 @@ else
     /// <summary>The Saved pill fades back to idle after a moment.</summary>
     private void ScheduleSavedPillReset()
     {
+        // Cancel only: the previous pill reset may still read its token
+        // after this page was disposed by navigating away.
         savedPillCts?.Cancel();
-        savedPillCts?.Dispose();
         savedPillCts = new CancellationTokenSource();
         var token = savedPillCts.Token;
         _ = Task.Run(async () =>
@@ -1713,7 +1720,7 @@ else
             try
             {
                 await Task.Delay(2500, token);
-                if (!token.IsCancellationRequested)
+                if (!token.IsCancellationRequested && !disposed)
                 {
                     saveState = SaveState.Idle;
                     await InvokeAsync(StateHasChanged);
@@ -2415,10 +2422,10 @@ else
         disposed = true;
         Mode.Changed -= OnModeChanged;
         refreshTimer?.Dispose();
+        // Cancel only: a debounced save or pill reset may still hold the
+        // token, and Cancel after Dispose throws out of its continuation.
         debounceCts?.Cancel();
-        debounceCts?.Dispose();
         savedPillCts?.Cancel();
-        savedPillCts?.Dispose();
     }
 
     /// <summary>True for a public source URL. Liked songs are stored under a
