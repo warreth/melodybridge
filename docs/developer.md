@@ -492,6 +492,31 @@ The Library page splits scan locations into two groups. `Music folders` holds us
 
 The promotion path builds one local index per poll and checks quality, `ReviewKind` and archive roots before linking. A match links through `TrackLinker.TryLinkAsync` with dedup forced on and downloads nothing; a pending, failed or low-quality target row is reused. A mismatch sets `SkipDedup` and `AutoUpgradeAttempted = true` before the one automatic `DownloadTrackAsync`, so a failed attempt becomes a normal failed row in Needs attention and a later poll finds it through the external item id or recording key. On success the service writes the new managed link first, verifies it, removes the old copies only after that, invalidates the Jellyfin library cache, asks for a scan and waits with a bounded retry for the new path. It then republishes only jobs that target the same connection. Liked Songs without a job use `IMediaServerFavoriteWriter` for just the changed heart, so no "Liked Songs" playlist is created. A failed link or republish leaves the old link intact and writes a warning that Needs attention shows. A complete read that no longer lists a row the poller created removes it and writes a `SyncTombstones` row; a missing playlist or a failed page is incomplete and never removes local rows. Favorites from a connection with **Read hearts back** on land in the built-in Liked Songs playlist; a legacy imported Liked playlist keeps polling until it is migrated. `TwoWaySyncBackgroundService` runs the poll, default every five minutes, and both the global `two_way_sync_enabled` setting and the playlist's `TwoWaySyncEnabled` flag can stop it. An upgraded v1.14.0 database starts with both the global switch and the per-playlist flag off.
 
+## Background tasks
+
+The Tasks page (`/tasks`) lists the background jobs behind the same
+`ITaskRegistry` the page reads. Each `IBackgroundTask` wraps an existing
+service and runs the same method its scheduler runs: full library scan,
+Downloads cleanup, two-way sync, auto sync (one forced pass over every
+enabled playlist, through `AutoSyncBackgroundService.RunCycleAsync`),
+file name rename, archive backfill and attention repair. The registry
+owns one run per task at a time, cooperative stop through a per-run
+token, and the outcome recorded when a run ends. Watcher loops (the
+schedulers, the file watcher, cover warmup, the endpoint manifest, the
+update watch, media server status and the plugin login watch) are
+read-only rows: they beat a `LoopHeartbeatStore` key on start and after
+each pass, and the page shows the last beat plus the next check. The
+API job queue row counts queued and downloading `ApiJobs` rows.
+
+Every finished run lands in `TaskRuns` (task key, started, finished,
+outcome, summary, trigger manual or schedule, duration), pruned to the
+last 50 runs per task, so last run and duration survive a restart.
+Schedulers that the registry does not drive (the hourly cleanup, the
+two-way poll, the auto-sync loop) record through the Core
+`ITaskRunRecorder` seam, which `TaskHistoryStore` implements.
+`DownloadsCleanupService` and `FileNameRenamer` refuse a second pass
+while one runs, so a manual run and a scheduled pass never overlap.
+
 ## The v1 API
 
 `ApiV1Controller` is a thin controller for `/api/v1` designed for local and private-network integrations without built-in API keys or credential export (users exposing it externally should put it behind a reverse proxy with authentication). Unknown `/api` paths return JSON `404`, a wrong method on a known path returns JSON `405`, unhandled API errors return a generic JSON `500`, and `/api/logs/export` answers on `/api`. The Blazor fallback never answers an `/api` request.

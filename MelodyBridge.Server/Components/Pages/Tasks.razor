@@ -214,35 +214,51 @@ else
             }
 
             <dl class="task-meta">
-                <div>
-                    <dt>Last run</dt>
-                    <dd>@(task.LastStartedUtc is { } started ? FormatWhen(started) : "Never run")</dd>
-                </div>
-                <div>
-                    <dt>Last duration</dt>
-                    <dd>@FormatDuration(task.LastDuration)</dd>
-                </div>
-                <div>
-                    <dt>Next run</dt>
-                    <dd>
-                        @(task.NextRunUtc is { } next
-                            ? FormatWhen(next)
-                            : task.ScheduleLabel)
-                    </dd>
-                </div>
-                <div>
-                    <dt>@(task.IsWatcher ? "Last check" : "Schedule")</dt>
-                    <dd>
-                        @if (task.IsWatcher)
-                        {
-                            @(task.HeartbeatUtc is { } beat ? FormatWhen(beat) : "Not yet")
-                        }
-                        else
-                        {
-                            @task.ScheduleLabel
-                        }
-                    </dd>
-                </div>
+                @if (task.IsWatcher)
+                {
+                    <div>
+                        <dt>Last check</dt>
+                        <dd>@(task.HeartbeatUtc is { } beat ? FormatWhen(beat) : "Not yet")</dd>
+                    </div>
+                    <div>
+                        <dt>Next check</dt>
+                        <dd>
+                            @(task.NextRunUtc is { } next
+                                ? FormatWhen(next)
+                                : task.ScheduleLabel)
+                        </dd>
+                    </div>
+                }
+                else
+                {
+                    <div>
+                        <dt>Last run</dt>
+                        <dd>@(task.LastStartedUtc is { } started ? FormatWhen(started) : "Never run")</dd>
+                    </div>
+                    <div>
+                        <dt>Last duration</dt>
+                        <dd>@FormatDuration(task.LastDuration)</dd>
+                    </div>
+                    <div>
+                        <dt>Next run</dt>
+                        <dd>
+                            @(task.NextRunUtc is { } next
+                                ? FormatWhen(next)
+                                : task.ScheduleLabel)
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>Last trigger</dt>
+                        <dd>
+                            @(task.LastTrigger switch
+                            {
+                                "manual" => "By hand",
+                                "schedule" => "Scheduled",
+                                _ => "Never run",
+                            })
+                        </dd>
+                    </div>
+                }
             </dl>
 
             @if (!string.IsNullOrWhiteSpace(task.LastSummary))
@@ -266,12 +282,6 @@ else
                                 aria-label="Run @task.Title now">
                             <Icon Name="play" Size="14" /> Run now
                         </button>
-                    }
-                    @if (!string.IsNullOrWhiteSpace(task.LastTrigger))
-                    {
-                        <span class="text-muted task-trigger-note">
-                            Last run was @(task.LastTrigger == "manual" ? "started by hand" : "scheduled")
-                        </span>
                     }
                 </div>
             }
@@ -301,8 +311,16 @@ else
     {
         var local = at.ToLocalTime();
         var elapsed = DateTimeOffset.UtcNow - at;
-        if (elapsed < TimeSpan.FromSeconds(45)) return "just now";
-        if (elapsed > TimeSpan.FromSeconds(-45) && elapsed < TimeSpan.FromMinutes(90))
+        if (elapsed >= TimeSpan.FromSeconds(-45) && elapsed < TimeSpan.FromSeconds(45))
+            return "just now";
+        if (elapsed < TimeSpan.FromSeconds(-45))
+        {
+            var until = -elapsed;
+            if (until < TimeSpan.FromMinutes(90))
+                return $"in {(int)Math.Ceiling(until.TotalMinutes)} min";
+            return local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        }
+        if (elapsed < TimeSpan.FromMinutes(90))
             return $"{(int)Math.Round(elapsed.TotalMinutes)} min ago";
         return local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
     }
@@ -314,9 +332,9 @@ else
             return $"{(int)value.TotalHours} h {value.Minutes} min";
         if (value >= TimeSpan.FromMinutes(1))
             return $"{(int)value.TotalMinutes} min {value.Seconds} s";
-        if (value.TotalSeconds >= 10)
-            return $"{value.TotalSeconds:0} s";
-        return $"{value.TotalSeconds:0.#} s";
+        if (value.TotalSeconds >= 1)
+            return $"{value.TotalSeconds:0.#} s";
+        return $"{Math.Max(1, (int)Math.Round(value.TotalMilliseconds))} ms";
     }
 
     public void Dispose()

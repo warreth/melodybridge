@@ -133,7 +133,7 @@ public class TasksPageTests
             Assert.That(cut.Markup, Does.Contain("Succeeded"));
             Assert.That(cut.Markup, Does.Contain("Did the fake work."));
             Assert.That(cut.Markup, Does.Contain("42 s"));
-            Assert.That(cut.Markup, Does.Contain("started by hand"));
+            Assert.That(cut.Markup, Does.Contain("By hand"));
             Assert.That(cut.Markup, Does.Contain("Run now"));
         });
     }
@@ -151,7 +151,7 @@ public class TasksPageTests
         {
             Assert.That(cut.Markup, Does.Contain("Failed"));
             Assert.That(cut.Markup, Does.Contain("Boom from the fake."));
-            Assert.That(cut.Markup, Does.Contain("scheduled"));
+            Assert.That(cut.Markup, Does.Contain("Scheduled"));
         });
     }
 
