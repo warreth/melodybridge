@@ -98,6 +98,33 @@ builder.Services.AddHostedService<MelodyBridge.Server.Services.MediaServerStatus
 // a persistent mark instead of a silent "no source" miss.
 builder.Services.AddHostedService<MelodyBridge.Server.Services.PluginAuthWatchService>();
 
+// Tasks page: the attention repair wrapper (its runner lives here) and
+// the read-only rows for this project's three watcher loops. The other
+// tasks and watchers are registered in AddMelodyBridge.
+builder.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IBackgroundTask,
+    MelodyBridge.Server.Services.AttentionRepairTask>();
+builder.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IBackgroundTask>(sp =>
+    new MelodyBridge.Application.Services.Tasks.WatcherTask(
+        MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.UpdateWatch,
+        "Update watch",
+        "Checks for a newer MelodyBridge release once a day.",
+        sp.GetRequiredService<MelodyBridge.Infrastructure.Services.LoopHeartbeatStore>(),
+        TimeSpan.FromHours(24), "Daily"));
+builder.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IBackgroundTask>(sp =>
+    new MelodyBridge.Application.Services.Tasks.WatcherTask(
+        MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.MediaServerStatus,
+        "Media server status",
+        "Asks each media server how it is every minute, so pages never wait on a slow server.",
+        sp.GetRequiredService<MelodyBridge.Infrastructure.Services.LoopHeartbeatStore>(),
+        TimeSpan.FromMinutes(1), "Every minute"));
+builder.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IBackgroundTask>(sp =>
+    new MelodyBridge.Application.Services.Tasks.WatcherTask(
+        MelodyBridge.Infrastructure.Services.LoopHeartbeatStore.Keys.PluginAuth,
+        "Plugin login watch",
+        "Probes subscription plugin logins every five minutes and reports problems.",
+        sp.GetRequiredService<MelodyBridge.Infrastructure.Services.LoopHeartbeatStore>(),
+        TimeSpan.FromMinutes(5), "Every 5 minutes"));
+
 // ntfy push: best effort, own client with a short timeout so a dead
 // topic can never stall a notification sweep.
 builder.Services.AddHttpClient("ntfy", c => c.Timeout = TimeSpan.FromSeconds(10));

@@ -1,4 +1,5 @@
 using MelodyBridge.Application.Services;
+using MelodyBridge.Application.Services.Tasks;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Accounts;
 using MelodyBridge.Infrastructure.AppleMusic;
@@ -556,6 +557,45 @@ public static class ServiceCollectionExtensions
         services.AddScoped<MelodyBridge.Infrastructure.Services.DownloadsCleanupService>();
         services.AddScoped<MelodyBridge.Infrastructure.Services.TwoWaySyncService>();
         services.AddSingleton<AttentionService>();
+
+        // Tasks page registry: loop heartbeats, the SQLite run history,
+        // the seven controllable jobs (wrappers around the services
+        // above, never reimplementations) and the read-only watcher
+        // rows. The attention repair wrapper lives in the Server
+        // project (its runner does), registered there as one more
+        // IBackgroundTask; this registry tolerates its absence.
+        services.AddSingleton<LoopHeartbeatStore>();
+        services.AddSingleton<TaskHistoryStore>();
+        services.AddSingleton<ITaskRunRecorder>(sp =>
+            sp.GetRequiredService<TaskHistoryStore>());
+        services.AddSingleton<ITaskRegistry, TaskRegistry>();
+        services.AddSingleton<IBackgroundTask, LibraryScanTask>();
+        services.AddSingleton<IBackgroundTask, DownloadsCleanupTask>();
+        services.AddSingleton<IBackgroundTask, TwoWaySyncTask>();
+        services.AddSingleton<IBackgroundTask, AutoSyncTask>();
+        services.AddSingleton<IBackgroundTask, FileRenameTask>();
+        services.AddSingleton<IBackgroundTask, ArchiveBackfillTask>();
+        services.AddSingleton<IBackgroundTask>(sp => new WatcherTask(
+            LoopHeartbeatStore.Keys.FileMonitoring, "File system monitoring",
+            "Watches scan folders with live monitoring on and rescans a folder when its files change.",
+            sp.GetRequiredService<LoopHeartbeatStore>(), TimeSpan.FromSeconds(15), "Every 15 seconds"));
+        services.AddSingleton<IBackgroundTask>(sp => new WatcherTask(
+            LoopHeartbeatStore.Keys.ScanScheduler, "Scan scheduler",
+            "Checks each scan folder schedule every minute and scans folders that are due.",
+            sp.GetRequiredService<LoopHeartbeatStore>(), TimeSpan.FromMinutes(1), "Every minute"));
+        services.AddSingleton<IBackgroundTask>(sp => new WatcherTask(
+            LoopHeartbeatStore.Keys.SyncJobScheduler, "Sync job scheduler",
+            "Checks sync job schedules every minute and runs jobs that are due.",
+            sp.GetRequiredService<LoopHeartbeatStore>(), TimeSpan.FromMinutes(1), "Every minute"));
+        services.AddSingleton<IBackgroundTask>(sp => new WatcherTask(
+            LoopHeartbeatStore.Keys.CoverWarmup, "Cover warmup",
+            "Caches missing playlist covers once, shortly after startup.",
+            sp.GetRequiredService<LoopHeartbeatStore>(), null, "Once at startup"));
+        services.AddSingleton<IBackgroundTask>(sp => new WatcherTask(
+            LoopHeartbeatStore.Keys.EndpointManifest, "Endpoint manifest updates",
+            "Refreshes the signed community endpoint manifest every six hours.",
+            sp.GetRequiredService<LoopHeartbeatStore>(), TimeSpan.FromHours(6), "Every 6 hours"));
+
 
         // Background services
         services.AddHostedService<EndpointManifestRefresher>();
