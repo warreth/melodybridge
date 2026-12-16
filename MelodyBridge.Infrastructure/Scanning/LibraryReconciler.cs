@@ -74,6 +74,8 @@ public class LibraryReconciler
                     FileSizeBytes = t.FileSizeBytes,
                     DurationMs = t.DurationMs,
                     Position = t.Position,
+                    Isrc = t.Isrc,
+                    RecordingMbid = t.RecordingMbid,
                     CurrentPath = t.CurrentPath,
                     ArchivePath = t.ArchivePath,
                     ArchiveSizeBytes = t.ArchiveSizeBytes,
@@ -85,6 +87,7 @@ public class LibraryReconciler
                     ReviewText = t.ReviewText,
                     IsHardLink = t.IsHardLink,
                     SpectrumAccepted = t.SpectrumAccepted,
+                    AutoUpgradeAttempted = t.AutoUpgradeAttempted,
                     LastSeenAt = t.LastSeenAt,
                     PlaylistEntityId = t.PlaylistEntityId,
                 }).ToList(),
@@ -143,6 +146,11 @@ public class LibraryReconciler
             archivePaths.Add(copyPath);
         }
 
+        var scanRoots = await db.ScanLocations.AsNoTracking()
+            .Where(location => location.Path != "")
+            .Select(location => location.Path)
+            .ToListAsync(ct);
+
         var relinked = 0;
         var lost = 0;
 
@@ -151,7 +159,7 @@ public class LibraryReconciler
         // place, startup no longer walks the library and reads the tag of
         // every audio file; with a missing file, several playlists that
         // share a folder reuse the same scan.
-        var directoryIndexes = new Dictionary<string, Dictionary<string, List<string>>>(
+        var directoryIndexes = new Dictionary<string, DirectoryIndex>(
             FileRelocator.PathComparer);
 
         // The dedup switch and the candidates of a playlist are read once
@@ -221,8 +229,17 @@ public class LibraryReconciler
                             Touch(track);
                             track.DownloadStatus = "downloaded";
                             track.DownloadError = null;
-                            if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
-                                track.Warning = null;
+                            track.AutoUpgradeAttempted = false;
+                            PlaylistRules.ClearStaleMissingFileWarning(track);
+                            PlaylistRules.ClearStaleLocalQualityWarning(track);
+                            relinked++;
+                        }
+                        else if (track.Warning is not null
+                            && (track.Warning.Contains("file missing on disk", StringComparison.OrdinalIgnoreCase)
+                                || track.Warning.Contains("the file lived in the archive folder", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            Touch(track);
+                            PlaylistRules.ClearStaleMissingFileWarning(track);
                             relinked++;
                         }
                         continue;
@@ -234,23 +251,54 @@ public class LibraryReconciler
                         track.DownloadError = null;
                         relinked++;
                     }
+                    else if (!string.IsNullOrWhiteSpace(track.Warning)
+                        && (track.Warning.Contains("file missing on disk", StringComparison.OrdinalIgnoreCase)
+                            || track.Warning.Contains("the file lived in the archive folder", StringComparison.OrdinalIgnoreCase)
+                            || track.Warning.StartsWith("Local file is ", StringComparison.Ordinal)
+                            || track.Warning.StartsWith("Local file kept after one upgrade attempt", StringComparison.Ordinal)))
+                    {
+                        Touch(track);
+                        var cleared = PlaylistRules.ClearStaleMissingFileWarning(track);
+                        if (isAutoQuality || track.SpectrumAccepted || FileSatisfiesQuality(track.CurrentPath, track, quality))
+                            cleared |= PlaylistRules.ClearStaleLocalQualityWarning(track);
+                        if (cleared) relinked++;
+                    }
                     continue;
                 }
 
-                // The file found under the base folder: it is this
-                // playlist's own when it sits in the playlist's folder,
-                // and a foreign path to adopt only as a last resort.
-                string? found = null;
-                if (track.MelodyId is not null && !string.IsNullOrWhiteSpace(dir))
+                // The file found under any configured library or scan folder:
+                // this playlist's own folder wins, and another folder's copy
+                // is adopted when the file moved on disk.
+                var searchRoots = new List<string>();
+                if (!string.IsNullOrWhiteSpace(ownFolder) && Directory.Exists(ownFolder))
+                    searchRoots.Add(ownFolder);
+                if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+                    searchRoots.Add(dir);
+                if (!string.IsNullOrWhiteSpace(musicPath) && Directory.Exists(musicPath))
+                    searchRoots.Add(musicPath);
+                foreach (var scanRoot in scanRoots)
                 {
-                    var indexKey = $"{dir}\n{string.Join("|", forbiddenArchives)}";
+                    if (!string.IsNullOrWhiteSpace(scanRoot) && Directory.Exists(scanRoot))
+                        searchRoots.Add(scanRoot);
+                }
+
+                string? found = null;
+                var candidates = new List<string>();
+                foreach (var searchRoot in searchRoots.Distinct(FileRelocator.PathComparer))
+                {
+                    var indexKey = $"{searchRoot}\n{string.Join("|", forbiddenArchives)}";
                     if (!directoryIndexes.TryGetValue(indexKey, out var index))
                     {
-                        index = IndexDirectory(dir, forbiddenArchives.ToList());
+                        index = IndexDirectory(searchRoot, forbiddenArchives.ToList());
                         directoryIndexes[indexKey] = index;
                     }
-                    if (index.TryGetValue(track.MelodyId, out var candidates))
-                        found = PickCandidate(candidates, ownFolder, archivePaths, quality, isAutoQuality);
+                    CollectCandidates(index, track, candidates);
+                }
+                if (candidates.Count > 0)
+                {
+                    found = PickCandidate(
+                        candidates.Distinct(FileRelocator.PathComparer).ToList(),
+                        ownFolder, archivePaths, quality, isAutoQuality);
                 }
                 var foundIsOwn = found is not null
                     && ownFolder.Length > 0
@@ -457,16 +505,76 @@ public class LibraryReconciler
     private readonly record struct PlaylistLayout(
         string Base, string Folder, string ArchiveBase, string ArchiveFolder);
 
+    private sealed record IndexedFile(string Path, AudioFileIdentity Identity);
+
+    private sealed class DirectoryIndex
+    {
+        public Dictionary<string, List<string>> ByMelody { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, List<string>> ByIsrc { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, List<string>> ByMbid { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<IndexedFile> Files { get; } = new();
+    }
+
+    private static void CollectCandidates(
+        DirectoryIndex index, TrackEntity track, List<string> target)
+    {
+        if (!string.IsNullOrWhiteSpace(track.MelodyId)
+            && index.ByMelody.TryGetValue(track.MelodyId, out var byMelody))
+        {
+            target.AddRange(byMelody);
+            return;
+        }
+
+        var isrc = MelodyIds.NormalizeIsrc(track.Isrc);
+        if (isrc.Length > 0 && index.ByIsrc.TryGetValue(isrc, out var byIsrc))
+            target.AddRange(byIsrc);
+
+        if (!string.IsNullOrWhiteSpace(track.RecordingMbid)
+            && index.ByMbid.TryGetValue(track.RecordingMbid, out var byMbid))
+        {
+            target.AddRange(byMbid);
+        }
+
+        if (target.Count > 0 || string.IsNullOrWhiteSpace(track.Artist) || string.IsNullOrWhiteSpace(track.Title))
+            return;
+
+        var expectedDuration = track.DurationMs is > 0
+            ? TimeSpan.FromMilliseconds(track.DurationMs.Value)
+            : (TimeSpan?)null;
+        foreach (var file in index.Files)
+        {
+            if (string.IsNullOrWhiteSpace(file.Identity.Artist) || string.IsNullOrWhiteSpace(file.Identity.Title))
+                continue;
+            if (FuzzyMatcher.Confidence(track.Artist, track.Title, file.Identity.Artist, file.Identity.Title)
+                != MatchConfidence.High)
+            {
+                continue;
+            }
+            if (FuzzyMatcher.AddsUnrequestedModifier(track.Title, file.Identity.Title)
+                || FuzzyMatcher.DropsRequestedMarker(track.Title, file.Identity.Title))
+            {
+                continue;
+            }
+            if (expectedDuration is { } exp && file.Identity.Duration is { } actual
+                && Math.Abs((exp - actual).TotalSeconds) > 5.0)
+            {
+                continue;
+            }
+            target.Add(file.Path);
+        }
+    }
+
     /// <summary>
-    /// MELODY_ID tag -> every audio file carrying it in the tree. Files
-    /// under an archive folder never enter the index. The per-playlist
-    /// choice (its own folder first) happens in <see cref="PickCandidate"/>,
-    /// so playlists that share a base directory share this expensive scan.
+    /// Audio file index for one tree (MELODY_ID, normalized ISRC, MBID,
+    /// and metadata). Files under an archive folder never enter the index.
+    /// The per-playlist choice (its own folder first) happens in
+    /// <see cref="PickCandidate"/>, so playlists that share a base directory
+    /// share this scan.
     /// </summary>
-    private static Dictionary<string, List<string>> IndexDirectory(
+    private static DirectoryIndex IndexDirectory(
         string dir, List<string> excludedRoots)
     {
-        var index = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var index = new DirectoryIndex();
         var extensions = new[] { ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wav", ".webm" };
         try
         {
@@ -476,11 +584,28 @@ public class LibraryReconciler
                     continue;
                 if (excludedRoots.Any(root => FileRelocator.IsUnder(file, root)))
                     continue;
-                var id = TaglibHelper.ReadMelodyId(file);
-                if (string.IsNullOrWhiteSpace(id)) continue;
-                if (!index.TryGetValue(id, out var files))
-                    index[id] = files = new List<string>();
-                files.Add(file);
+                var identity = TaglibHelper.ReadIdentity(file);
+                index.Files.Add(new IndexedFile(file, identity));
+                if (!string.IsNullOrWhiteSpace(identity.MelodyId))
+                {
+                    if (!index.ByMelody.TryGetValue(identity.MelodyId, out var files))
+                        index.ByMelody[identity.MelodyId] = files = new List<string>();
+                    files.Add(file);
+                }
+                var isrc = MelodyIds.NormalizeIsrc(TaglibHelper.ReadExternalId(file, "ISRC"));
+                if (isrc.Length > 0)
+                {
+                    if (!index.ByIsrc.TryGetValue(isrc, out var files))
+                        index.ByIsrc[isrc] = files = new List<string>();
+                    files.Add(file);
+                }
+                var mbid = TaglibHelper.ReadExternalId(file, "MUSICBRAINZ_TRACKID");
+                if (!string.IsNullOrWhiteSpace(mbid))
+                {
+                    if (!index.ByMbid.TryGetValue(mbid, out var files))
+                        index.ByMbid[mbid] = files = new List<string>();
+                    files.Add(file);
+                }
             }
         }
         catch (Exception)
@@ -529,7 +654,7 @@ public class LibraryReconciler
         if (quality.Format == AudioFormat.Auto && quality.MinKbps is null && quality.MaxKbps is null)
             return true;
         var (format, kbps, _) = ProbeLocalFacts(path, track);
-        return DedupQuality.Matches(format, kbps, quality);
+        return DedupQuality.MeetsOrExceeds(format, kbps, quality);
     }
 
     private static void ApplyProbedLocalStatus(
@@ -547,11 +672,12 @@ public class LibraryReconciler
         }
         catch { }
 
-        if (isAutoQuality || (allowSpectrumAccepted && track.SpectrumAccepted) || DedupQuality.Matches(format, kbps, quality))
+        PlaylistRules.ClearStaleMissingFileWarning(track);
+        if (isAutoQuality || (allowSpectrumAccepted && track.SpectrumAccepted) || DedupQuality.MeetsOrExceeds(format, kbps, quality))
         {
             track.DownloadStatus = "downloaded";
-            if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
-                track.Warning = null;
+            track.AutoUpgradeAttempted = false;
+            PlaylistRules.ClearStaleLocalQualityWarning(track);
         }
         else
         {

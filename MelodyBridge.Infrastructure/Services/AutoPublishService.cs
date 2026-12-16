@@ -57,7 +57,7 @@ public sealed class AutoPublishService
 
             var hasDownloaded = await db.Tracks.AsNoTracking()
                 .AnyAsync(t => t.PlaylistEntityId == playlistId
-                    && t.DownloadStatus == "downloaded"
+                    && (t.DownloadStatus == "downloaded" || t.DownloadStatus == "upgradeable")
                     && t.CurrentPath != null, ct);
             if (!hasDownloaded) return;
 

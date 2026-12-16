@@ -40,18 +40,21 @@ public sealed class LocalScanService
     private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
     private readonly SettingsStore _settings;
     private readonly DataChangeTracker _changes;
+    private readonly ArchiveCopyService? _archiveCopies;
     private readonly ILogger<LocalScanService> _logger;
 
     public LocalScanService(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
         SettingsStore settings,
         DataChangeTracker changes,
-        ILogger<LocalScanService> logger)
+        ILogger<LocalScanService> logger,
+        ArchiveCopyService? archiveCopies = null)
     {
         _dbFactory = dbFactory;
         _settings = settings;
         _changes = changes;
         _logger = logger;
+        _archiveCopies = archiveCopies;
     }
 
     public Task<LocalScanResult> ScanPlaylistAsync(string playlistId, CancellationToken ct = default)
@@ -89,6 +92,23 @@ public sealed class LocalScanService
             .Select(s => s.Path)
             .ToListAsync(ct);
 
+        var allPlaylistDirs = await db.Playlists.AsNoTracking()
+            .Select(p => new { p.Name, p.TargetDirectory, p.UsePlaylistSubfolder, p.IsSystemDownloads })
+            .ToListAsync(ct);
+        var resolvedPlaylistFolders = allPlaylistDirs
+            .Select(p => PlaylistRules.ResolvePlaylistFolder(
+                new PlaylistEntity
+                {
+                    Name = p.Name,
+                    TargetDirectory = p.TargetDirectory,
+                    UsePlaylistSubfolder = p.UsePlaylistSubfolder,
+                    IsSystemDownloads = p.IsSystemDownloads,
+                },
+                musicPath,
+                playlistFolders))
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToList();
+
         var archiveCopyPaths = (await db.TrackArchiveCopies.AsNoTracking()
                 .Where(c => c.Path != null)
                 .Select(c => c.Path!)
@@ -103,6 +123,7 @@ public sealed class LocalScanService
         var alreadyLinked = 0;
         var missingReset = 0;
         var matchedFiles = new HashSet<string>(FileRelocator.PathComparer);
+        var relinkedMelodyIds = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var playlist in playlists)
         {
@@ -121,10 +142,17 @@ public sealed class LocalScanService
                 rootsToWalk.Add(ownFolder);
             if (!string.IsNullOrWhiteSpace(scanLoc) && Directory.Exists(scanLoc))
                 rootsToWalk.Add(scanLoc);
+            if (!string.IsNullOrWhiteSpace(musicPath) && Directory.Exists(musicPath))
+                rootsToWalk.Add(musicPath);
             foreach (var r in scanRoots)
             {
                 if (!string.IsNullOrWhiteSpace(r) && Directory.Exists(r))
                     rootsToWalk.Add(r);
+            }
+            foreach (var folder in resolvedPlaylistFolders)
+            {
+                if (Directory.Exists(folder))
+                    rootsToWalk.Add(folder);
             }
 
             var candidateFiles = new List<ScannedFile>();
@@ -179,14 +207,17 @@ public sealed class LocalScanService
                     {
                         matchedFiles.Add(currentPath);
                         ApplyFacts(track, probed);
+                        PlaylistRules.ClearStaleMissingFileWarning(track);
                         if (isAutoQuality || track.SpectrumAccepted || FileSatisfies(probed, requested))
                         {
+                            PlaylistRules.ClearStaleLocalQualityWarning(track);
                             if (track.DownloadStatus != "downloaded")
                             {
                                 track.DownloadStatus = "downloaded";
                                 track.DownloadError = null;
-                                if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
-                                    track.Warning = null;
+                                track.AutoUpgradeAttempted = false;
+                                if (!string.IsNullOrWhiteSpace(track.MelodyId))
+                                    relinkedMelodyIds.Add(track.MelodyId);
                                 linkedReady++;
                             }
                             else
@@ -234,13 +265,17 @@ public sealed class LocalScanService
                 track.DownloadError = null;
                 track.ReviewKind = null;
                 track.ReviewText = null;
+                PlaylistRules.ClearStaleMissingFileWarning(track);
                 ApplyFacts(track, match);
+
+                if (!string.IsNullOrWhiteSpace(track.MelodyId))
+                    relinkedMelodyIds.Add(track.MelodyId);
 
                 if (isAutoQuality || track.SpectrumAccepted || FileSatisfies(match, requested))
                 {
                     track.DownloadStatus = "downloaded";
-                    if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
-                        track.Warning = null;
+                    track.AutoUpgradeAttempted = false;
+                    PlaylistRules.ClearStaleLocalQualityWarning(track);
                     linkedReady++;
                 }
                 else
@@ -253,6 +288,21 @@ public sealed class LocalScanService
         }
 
         await db.SaveChangesAsync(ct);
+        if (_archiveCopies is not null && relinkedMelodyIds.Count > 0)
+        {
+            try
+            {
+                await _archiveCopies.ReconcileCanonicalManagedLinksAsync(relinkedMelodyIds, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Managed link reconcile after local scan skipped");
+            }
+        }
         _changes.Bump();
 
         var totalFiles = cache.Count;
@@ -384,7 +434,7 @@ public sealed class LocalScanService
     {
         if (requested.Format == AudioFormat.Auto && requested.MinKbps is null && requested.MaxKbps is null)
             return true;
-        return DedupQuality.Matches(f.Format, f.BitrateKbps, requested);
+        return DedupQuality.MeetsOrExceeds(f.Format, f.BitrateKbps, requested);
     }
 
     private static string BuildUpgradeWarning(ScannedFile f, string? preferredFormat)

@@ -492,7 +492,7 @@ public class PlaylistDetailsQualityTests
     }
 
     [Test]
-    public void SyncSection_IsCollapsedAndKeepsItsControls()
+    public void SyncSection_IsExpandedByDefaultAndKeepsItsControls()
     {
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-1"));
         cut.WaitForAssertion(() =>
@@ -500,14 +500,14 @@ public class PlaylistDetailsQualityTests
             TimeSpan.FromSeconds(3));
 
         var section = cut.Find("details.playlist-sync-section");
-        Assert.That(section.HasAttribute("open"), Is.False,
-            "the sync controls start folded away");
+        Assert.That(section.HasAttribute("open"), Is.True,
+            "the sync controls start expanded and visible");
         Assert.That(section.QuerySelector("summary")!.TextContent,
             Does.Contain("Sync schedule, sync mode and two-way sync"));
         Assert.That(section.QuerySelectorAll("select"), Is.Not.Empty,
             "the schedule and sync mode controls keep their shapes inside");
         Assert.That(section.TextContent, Does.Contain("Download new tracks after auto-sync"),
-            "the auto-download toggle stays in the collapsed section");
+            "the auto-download toggle stays in the sync section");
     }
 
     [Test]

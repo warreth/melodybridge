@@ -144,7 +144,8 @@ public sealed class TrackLinker
                 && !IsSecondaryArchivePath(row, archiveRoots, primaryFolders))
             .Select(row => (Row: row, Match: ToMatch(row)))
             .OrderByDescending(item => requested is { } req
-                && DedupQuality.Matches(item.Match.ExistingFormat, item.Match.ExistingBitrateKbps, req))
+                && (DedupQuality.Matches(item.Match.ExistingFormat, item.Match.ExistingBitrateKbps, req)
+                    || DedupQuality.IsHigherQualityLosslessForUncappedLossy(item.Match.ExistingFormat, req)))
             .ThenByDescending(item => DedupQuality.QualityRank(
                 item.Match.ExistingFormat, item.Match.ExistingBitrateKbps))
             .ThenByDescending(item => item.Row.IsHardLink == false)
@@ -306,7 +307,9 @@ public sealed class TrackLinker
         // verdict the real requested quality here, so Describe() only says
         // "different" when it actually is.
         var qualityMatches = DedupQuality.Matches(
-            candidate.ExistingFormat, candidate.ExistingBitrateKbps, requested);
+            candidate.ExistingFormat, candidate.ExistingBitrateKbps, requested)
+            || DedupQuality.IsHigherQualityLosslessForUncappedLossy(
+                candidate.ExistingFormat, requested);
         candidate = candidate with { QualityMatches = qualityMatches };
 
         if (!acceptQualityDifference && !qualityMatches)
@@ -671,7 +674,8 @@ public sealed class TrackLinker
         return candidates
             .Where(candidate => candidate.TrackId != track.Id && File.Exists(candidate.Match.ExistingPath))
             .OrderByDescending(candidate => requested is { } req
-                && DedupQuality.Matches(candidate.Match.ExistingFormat, candidate.Match.ExistingBitrateKbps, req))
+                && (DedupQuality.Matches(candidate.Match.ExistingFormat, candidate.Match.ExistingBitrateKbps, req)
+                    || DedupQuality.IsHigherQualityLosslessForUncappedLossy(candidate.Match.ExistingFormat, req)))
             .ThenByDescending(candidate => DedupQuality.QualityRank(
                 candidate.Match.ExistingFormat, candidate.Match.ExistingBitrateKbps))
             .FirstOrDefault();

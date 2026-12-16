@@ -334,6 +334,13 @@ public sealed class ArchiveCopyService
                 && (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath)))
             {
                 if (!string.IsNullOrWhiteSpace(profile.SourceProfileId)
+                    && !string.IsNullOrWhiteSpace(track.MelodyId))
+                {
+                    sourcePath = await FindSiblingSourcePathAsync(
+                        db, track, profile.SourceProfileId, ct) ?? sourcePath;
+                }
+                if ((string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+                    && !string.IsNullOrWhiteSpace(profile.SourceProfileId)
                     && (skippedSelfProfileIds.Contains(profile.SourceProfileId)
                         || (string.Equals(profile.SourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal)
                             && !string.IsNullOrWhiteSpace(downloadFolder))))
@@ -794,8 +801,36 @@ public sealed class ArchiveCopyService
 
             foreach (var profile in managedProfiles)
             {
+                var sourceProfileId = profile.SourceProfileId?.Trim();
+                var namedSourceReadyIds = new HashSet<int>();
+                if (!string.IsNullOrWhiteSpace(sourceProfileId)
+                    && !string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+                {
+                    var sourceRows = await db.TrackArchiveCopies.AsNoTracking()
+                        .Where(copy => trackIds.Contains(copy.TrackId)
+                            && copy.ProfileId == sourceProfileId
+                            && copy.Path != null
+                            && (copy.Warning == null || copy.Warning == ""))
+                        .Select(copy => new { copy.TrackId, copy.Path })
+                        .ToListAsync(ct);
+                    foreach (var sourceRow in sourceRows)
+                    {
+                        if (!string.IsNullOrWhiteSpace(sourceRow.Path) && File.Exists(sourceRow.Path))
+                            namedSourceReadyIds.Add(sourceRow.TrackId);
+                    }
+                }
+
+                bool HasConfiguredSource(TrackEntity candidate)
+                {
+                    if (string.IsNullOrWhiteSpace(sourceProfileId))
+                        return true;
+                    if (string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+                        return !string.IsNullOrWhiteSpace(candidate.ArchivePath) && File.Exists(candidate.ArchivePath);
+                    return namedSourceReadyIds.Contains(candidate.Id);
+                }
+
                 var eligible = tracks
-                    .Where(track => track.DownloadStatus == "downloaded"
+                    .Where(track => (track.DownloadStatus == "downloaded" || track.DownloadStatus == "upgradeable")
                         && track.ReviewKind == null
                         && !string.IsNullOrWhiteSpace(track.CurrentPath)
                         && File.Exists(track.CurrentPath))
@@ -806,7 +841,8 @@ public sealed class ArchiveCopyService
                     })
                     .Where(item => IsEligibleForManagedProfile(
                         item.Playlist, profile, musicPath, playlistFolders))
-                    .OrderByDescending(item => DedupQuality.QualityRank(
+                    .OrderByDescending(item => HasConfiguredSource(item.Track))
+                    .ThenByDescending(item => DedupQuality.QualityRank(
                         FormatOf(item.Track), item.Track.Bitrate))
                     .ThenByDescending(item => item.Track.IsHardLink == false)
                     .ThenByDescending(item => item.Track.LastSeenAt ?? DateTime.MinValue)
@@ -913,6 +949,55 @@ public sealed class ArchiveCopyService
         }
 
         return changed;
+    }
+
+    private static async Task<string?> FindSiblingSourcePathAsync(
+        MelodyBridgeDbContext db,
+        TrackEntity track,
+        string sourceProfileId,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(track.MelodyId))
+            return null;
+
+        var siblings = await db.Tracks.AsNoTracking()
+            .Where(t => t.Id != track.Id
+                && t.MelodyId == track.MelodyId
+                && (t.DownloadStatus == "downloaded" || t.DownloadStatus == "upgradeable")
+                && t.ReviewKind == null)
+            .OrderByDescending(t => t.IsHardLink == false)
+            .ThenByDescending(t => t.LastSeenAt ?? DateTime.MinValue)
+            .ThenBy(t => t.Id)
+            .Select(t => new { t.Id, t.ArchivePath })
+            .ToListAsync(ct);
+        if (siblings.Count == 0)
+            return null;
+
+        if (string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+        {
+            foreach (var sibling in siblings)
+            {
+                if (!string.IsNullOrWhiteSpace(sibling.ArchivePath) && File.Exists(sibling.ArchivePath))
+                    return sibling.ArchivePath;
+            }
+            return null;
+        }
+
+        var siblingIds = siblings.Select(s => s.Id).ToList();
+        var copies = await db.TrackArchiveCopies.AsNoTracking()
+            .Where(copy => siblingIds.Contains(copy.TrackId)
+                && copy.ProfileId == sourceProfileId
+                && copy.Path != null
+                && (copy.Warning == null || copy.Warning == ""))
+            .OrderBy(copy => copy.TrackId)
+            .Select(copy => copy.Path)
+            .ToListAsync(ct);
+        foreach (var path in copies)
+        {
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                return path;
+        }
+        return null;
     }
 
     private static string FormatOf(TrackEntity track)

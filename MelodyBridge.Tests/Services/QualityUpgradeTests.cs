@@ -531,4 +531,123 @@ public class QualityUpgradeTests
             return Task.FromResult(new DownloaderDownloadResult(true, target, null));
         }
     }
+
+    [Test]
+    public async Task ManagedJellyfin_WithDefaultOpusSource_PrefersSiblingOpusArchiveOverFlacInArchiveDisabledPlaylist()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-managed-sib-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var dbPath = Path.Combine(root, "managed.db");
+            var factory = new TestSqliteFactory(dbPath);
+            var settings = new SettingsStore(factory);
+            var archiveCopies = new ArchiveCopyService(factory, settings, NullLogger<ArchiveCopyService>.Instance);
+
+            var musicDir = Path.Combine(root, "music");
+            var prodDir = Path.Combine(root, "prod");
+            var jellyfinDir = Path.Combine(root, "jellyfin");
+            Directory.CreateDirectory(Path.Combine(musicDir, "Liked Songs"));
+            Directory.CreateDirectory(Path.Combine(musicDir, "Opus List"));
+            Directory.CreateDirectory(Path.Combine(prodDir, "Liked Songs"));
+            Directory.CreateDirectory(jellyfinDir);
+
+            var likedFlac = Path.Combine(musicDir, "Liked Songs", "Turnstile - BLACKOUT.flac");
+            var opusListFlac = Path.Combine(musicDir, "Opus List", "Turnstile - BLACKOUT.flac");
+            var likedOpusArchive = Path.Combine(prodDir, "Liked Songs", "Turnstile - BLACKOUT.opus");
+            File.WriteAllText(likedFlac, "flac bytes");
+            File.WriteAllText(opusListFlac, "flac bytes");
+            File.WriteAllText(likedOpusArchive, "opus archive bytes");
+
+            await using (var db = factory.CreateDbContext())
+            {
+                db.Database.EnsureCreated();
+                db.DownloaderSettings.Add(new DownloaderSettingEntity { Key = "music_path", Value = musicDir });
+                db.DownloaderSettings.Add(new DownloaderSettingEntity { Key = "archive_path", Value = prodDir });
+                db.ArchiveProfiles.Add(new ArchiveProfileEntity
+                {
+                    Id = "jellyfin:conn-1",
+                    Name = "Jellyfin",
+                    RootPath = jellyfinDir,
+                    Format = "auto",
+                    Layout = ArchiveProfileLayouts.Album,
+                    HardLink = true,
+                    AlwaysInclude = true,
+                    ManagedBy = "jellyfin:conn-1",
+                    SourceProfileId = SyncSourceVariants.DefaultArchive,
+                    Enabled = true,
+                });
+                db.Playlists.AddRange(
+                    new PlaylistEntity
+                    {
+                        Id = "pl-liked",
+                        Name = "Liked Songs",
+                        SourceUrl = "liked:songs",
+                        TargetDirectory = musicDir,
+                        PreferredFormat = "flac",
+                        PublishToMediaServer = true,
+                        ArchiveEnabled = true,
+                    },
+                    new PlaylistEntity
+                    {
+                        Id = "pl-opus",
+                        Name = "Opus List",
+                        SourceUrl = "https://example.com/opus",
+                        TargetDirectory = musicDir,
+                        PreferredFormat = "opus",
+                        PublishToMediaServer = true,
+                        ArchiveEnabled = false,
+                        ArchiveProfileIds = "[]",
+                    });
+                await db.SaveChangesAsync();
+
+                var likedTrack = new TrackEntity
+                {
+                    PlaylistEntityId = "pl-liked",
+                    MelodyId = "mel-blackout",
+                    Title = "BLACKOUT",
+                    Artist = "Turnstile",
+                    Album = "GLOW ON",
+                    DownloadStatus = "downloaded",
+                    CurrentPath = likedFlac,
+                    ArchivePath = likedOpusArchive,
+                    MediaType = "flac",
+                    Bitrate = 1056,
+                };
+                var opusPlaylistTrack = new TrackEntity
+                {
+                    PlaylistEntityId = "pl-opus",
+                    MelodyId = "mel-blackout",
+                    Title = "BLACKOUT",
+                    Artist = "Turnstile",
+                    Album = "GLOW ON",
+                    DownloadStatus = "downloaded",
+                    CurrentPath = opusListFlac,
+                    MediaType = "flac",
+                    Bitrate = 1056,
+                    IsHardLink = true,
+                };
+                db.Tracks.AddRange(likedTrack, opusPlaylistTrack);
+                await db.SaveChangesAsync();
+
+                await archiveCopies.ArchiveExtraCopiesAsync(opusPlaylistTrack, db);
+                await db.SaveChangesAsync();
+            }
+
+            var expectedOpusLink = Path.Combine(jellyfinDir, "Turnstile", "GLOW ON", "Turnstile - BLACKOUT.opus");
+            var unwantedFlacLink = Path.Combine(jellyfinDir, "Turnstile", "GLOW ON", "Turnstile - BLACKOUT.flac");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(File.Exists(expectedOpusLink), Is.True,
+                    "managed library uses the sibling's Opus archive copy instead of falling back to FLAC");
+                Assert.That(File.Exists(unwantedFlacLink), Is.False,
+                    "no duplicate FLAC link is created in the Opus-backed Jellyfin library");
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
+    }
 }

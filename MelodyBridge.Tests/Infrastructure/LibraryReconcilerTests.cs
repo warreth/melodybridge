@@ -1035,4 +1035,130 @@ public class LibraryReconcilerTests
         Assert.That(File.Exists(file), Is.True, "the archive file itself stays");
     }
 
+    [Test]
+    public async Task ExistingDownloadedRow_WithStaleMissingWarning_IsCleared()
+    {
+        var file = WriteTaggedFile("Reconcile", "mb-recon-stale-warn");
+        await SeedPlaylistAsync(tracks => tracks.Add(new TrackEntity
+        {
+            MelodyId = "mb-recon-stale-warn",
+            Title = "Still Here",
+            Artist = "A",
+            Position = 0,
+            DownloadStatus = "downloaded",
+            CurrentPath = file,
+            Warning = "file missing on disk, will re-download",
+        }));
+
+        var reconciler = new LibraryReconciler(
+            _factory, NullLogger<LibraryReconciler>.Instance, OldLayoutSettings());
+        var (relinked, lost) = await reconciler.ReconcileAllAsync();
+
+        Assert.That((relinked, lost), Is.EqualTo((1, 0)));
+        await using var check = await _factory.CreateDbContextAsync();
+        var track = await check.Tracks.AsNoTracking().SingleAsync(t => t.MelodyId == "mb-recon-stale-warn");
+        Assert.That(track.Warning, Is.Null);
+    }
+
+    [Test]
+    public async Task MovedFile_InAnotherScanLocation_IsRelinkedAndWarningCleared()
+    {
+        var playlistRoot = Path.Combine(_dir, "Reconcile");
+        var movedRoot = Path.Combine(Path.GetTempPath(), $"mb-recon-ext-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(playlistRoot);
+        Directory.CreateDirectory(movedRoot);
+        var moved = Path.Combine(movedRoot, "mb-recon-other-root.mp3");
+        File.Copy(RealMp3(), moved);
+        TaglibHelper.WriteMelodyId(moved, "mb-recon-other-root");
+
+        try
+        {
+            await using (var db = await _factory.CreateDbContextAsync())
+            {
+                db.ScanLocations.Add(new ScanLocationEntity { Path = movedRoot });
+                await db.SaveChangesAsync();
+            }
+            await SeedPlaylistAsync(tracks => tracks.Add(new TrackEntity
+            {
+                MelodyId = "mb-recon-other-root",
+                Title = "Moved Across Roots",
+                Artist = "A",
+                Position = 0,
+                DownloadStatus = "downloaded",
+                CurrentPath = Path.Combine(playlistRoot, "gone.mp3"),
+                Warning = "file missing on disk, will re-download",
+            }));
+
+            var reconciler = new LibraryReconciler(
+                _factory, NullLogger<LibraryReconciler>.Instance, OldLayoutSettings());
+            var (relinked, lost) = await reconciler.ReconcileAllAsync();
+
+            Assert.That((relinked, lost), Is.EqualTo((1, 0)));
+            await using var check = await _factory.CreateDbContextAsync();
+            var track = await check.Tracks.AsNoTracking().SingleAsync(t => t.MelodyId == "mb-recon-other-root");
+            Assert.Multiple(() =>
+            {
+                Assert.That(track.CurrentPath, Is.EqualTo(moved));
+                Assert.That(track.DownloadStatus, Is.EqualTo("downloaded"));
+                Assert.That(track.Warning, Is.Null);
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(movedRoot, true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
+    public async Task UpgradeableFlacFile_InOpusPlaylist_ReconcilesAsDownloaded()
+    {
+        var folder = Path.Combine(_dir, "OpusList");
+        Directory.CreateDirectory(folder);
+        var flacFile = Path.Combine(folder, "track.flac");
+        await File.WriteAllBytesAsync(flacFile, new byte[] { 0x66, 0x4C, 0x61, 0x43, 0 });
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-opus-recon",
+                Name = "OpusList",
+                SourceUrl = "https://example.com/opus",
+                SourcePlatform = Platform.Spotify,
+                TargetDirectory = folder,
+                UsePlaylistSubfolder = false,
+                PreferredFormat = "opus",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "mb-recon-flac-in-opus",
+                        Title = "Blackout",
+                        Artist = "Turnstile",
+                        Position = 0,
+                        DownloadStatus = "upgradeable",
+                        CurrentPath = flacFile,
+                        MediaType = "flac",
+                        Bitrate = 1056,
+                        Warning = "Local file is flac 1056 kbps, below requested opus.",
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var reconciler = new LibraryReconciler(
+            _factory, NullLogger<LibraryReconciler>.Instance, OldLayoutSettings());
+        var (relinked, lost) = await reconciler.ReconcileAllAsync();
+
+        Assert.That((relinked, lost), Is.EqualTo((1, 0)));
+        await using var check = await _factory.CreateDbContextAsync();
+        var track = await check.Tracks.AsNoTracking().SingleAsync(t => t.MelodyId == "mb-recon-flac-in-opus");
+        Assert.Multiple(() =>
+        {
+            Assert.That(track.DownloadStatus, Is.EqualTo("downloaded"));
+            Assert.That(track.Warning, Is.Null);
+        });
+    }
+
 }

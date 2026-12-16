@@ -495,6 +495,78 @@ public static class DedupQuality
     }
 
     /// <summary>
+    /// True when the existing file meets or exceeds the requested quality
+    /// tier: lossless always outranks lossy, and higher-bitrate lossy files
+    /// never trigger a lower-quality warning on a lower-tier request.
+    /// </summary>
+    public static bool MeetsOrExceeds(
+        string? existingFormat, int? existingBitrateKbps, DownloadQuality requested)
+    {
+        if (string.IsNullOrWhiteSpace(existingFormat))
+            return false;
+
+        if (Matches(existingFormat, existingBitrateKbps, requested))
+            return true;
+
+        if (IsLosslessFormat(existingFormat))
+            return true;
+
+        if (requested.Format == AudioFormat.Flac)
+            return false;
+
+        var tolerance = FormatEquals(existingFormat, "opus")
+            ? DownloadQuality.OpusFloorToleranceKbps
+            : 0;
+
+        if (requested.Format == AudioFormat.Auto)
+        {
+            if (requested.MinKbps is null && requested.MaxKbps is null)
+                return true;
+            if (requested.MinKbps is int min && min > 0)
+                return existingBitrateKbps is int kbps && kbps >= min - tolerance;
+            if (requested.MaxKbps == 320)
+                return existingBitrateKbps is int kbps
+                    && kbps >= HighQualityFloorKbps(existingFormat) - tolerance;
+            if (requested.MaxKbps is > 0)
+                return existingBitrateKbps is > 0;
+            return true;
+        }
+
+        var reqContainer = RequestedContainer(requested);
+        if (reqContainer is not null)
+        {
+            if (FormatEquals(existingFormat, reqContainer))
+            {
+                if (requested.MinKbps is int min && min > 0)
+                    return existingBitrateKbps is int kbps && kbps >= min - tolerance;
+                return true;
+            }
+
+            if (IsStrictUpgrade(existingFormat, existingBitrateKbps, requested))
+                return false;
+
+            if (existingBitrateKbps is not > 0)
+                return false;
+
+            var targetBitrate = requested.MinKbps ?? HighQualityFloorKbps(reqContainer);
+            return QualityRank(existingFormat, existingBitrateKbps)
+                .CompareTo(QualityRank(reqContainer, targetBitrate)) >= 0;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when an existing lossless file can satisfy an explicit uncapped
+    /// lossy playlist via hardlink without raising a dedup conflict.
+    /// </summary>
+    public static bool IsHigherQualityLosslessForUncappedLossy(
+        string? existingFormat, DownloadQuality requested)
+        => IsLosslessFormat(existingFormat)
+            && requested.Format != AudioFormat.Flac
+            && requested.MaxKbps is null;
+
+    /// <summary>
     /// Container comparison forgiving about codec/container spelling:
     /// m4a vs aac, ogg vs opus (preserving explicit vorbis), any casing.
     /// </summary>

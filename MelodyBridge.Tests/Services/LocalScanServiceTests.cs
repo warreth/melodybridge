@@ -362,4 +362,214 @@ public class LocalScanServiceTests
                 "an accepted spectrum file links as downloaded, same as the verify branch");
         });
     }
+
+    [Test]
+    public async Task ScanPlaylistAsync_OpusPlaylist_WithFlacFile_MarksDownloadedAndClearsStaleWarning()
+    {
+        var playlistFolder = Path.Combine(_music, "Rock Werchter");
+        Directory.CreateDirectory(playlistFolder);
+        var flacFile = Path.Combine(playlistFolder, "The Neighbourhood - Sweater Weather.flac");
+        File.WriteAllBytes(flacFile, new byte[] { 0x66, 0x4C, 0x61, 0x43, 0 });
+        TaglibHelper.WriteMelodyId(flacFile, "mel-rw-73");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-opus",
+                Name = "Rock Werchter",
+                SourceUrl = "https://example.com/rw",
+                TargetDirectory = _music,
+                UsePlaylistSubfolder = true,
+                PreferredFormat = "opus",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "mel-rw-73",
+                        Title = "Sweater Weather",
+                        Artist = "The Neighbourhood",
+                        Position = 0,
+                        DownloadStatus = "upgradeable",
+                        CurrentPath = flacFile,
+                        MediaType = "flac",
+                        Bitrate = 900,
+                        AutoUpgradeAttempted = true,
+                        Warning = "Local file is flac 900 kbps, below requested opus.",
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await _scan.ScanPlaylistAsync("pl-opus");
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var track = await check.Tracks.AsNoTracking().SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.LinkedReady, Is.EqualTo(1));
+            Assert.That(result.LinkedUpgradeable, Is.EqualTo(0));
+            Assert.That(track.DownloadStatus, Is.EqualTo("downloaded"));
+            Assert.That(track.Warning, Is.Null);
+            Assert.That(track.AutoUpgradeAttempted, Is.False);
+        });
+    }
+
+    [Test]
+    public async Task ScanPlaylistAsync_MovedFile_RelinksAcrossFoldersAndClearsMissingWarning()
+    {
+        var movedFolder = Path.Combine(_music, "Other Folder");
+        Directory.CreateDirectory(movedFolder);
+        var movedFile = Path.Combine(movedFolder, "Bart Peeters - Brood voor Morgenvroeg.mp3");
+        File.WriteAllBytes(movedFile, SilenceMp3());
+        TaglibHelper.WriteMelodyId(movedFile, "mel-moved-1");
+
+        var missingFolder = Path.Combine(_music, "Vloams");
+        Directory.CreateDirectory(missingFolder);
+        var stalePath = Path.Combine(missingFolder, "Bart Peeters - Brood voor Morgenvroeg.mp3");
+
+        var verifiedFile = Path.Combine(missingFolder, "Ed Sheeran - Photograph.mp3");
+        File.WriteAllBytes(verifiedFile, SilenceMp3());
+        TaglibHelper.WriteMelodyId(verifiedFile, "mel-stale-warn");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-vloams",
+                Name = "Vloams",
+                SourceUrl = "https://example.com/vloams",
+                TargetDirectory = missingFolder,
+                UsePlaylistSubfolder = false,
+                PreferredFormat = "auto",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "mel-moved-1",
+                        Title = "Brood voor Morgenvroeg",
+                        Artist = "Bart Peeters",
+                        Position = 0,
+                        DownloadStatus = "downloaded",
+                        CurrentPath = stalePath,
+                        Warning = "file missing on disk, will re-download",
+                    },
+                    new()
+                    {
+                        MelodyId = "mel-stale-warn",
+                        Title = "Photograph",
+                        Artist = "Ed Sheeran",
+                        Position = 1,
+                        DownloadStatus = "downloaded",
+                        CurrentPath = verifiedFile,
+                        Warning = "file missing on disk, will re-download",
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await _scan.ScanPlaylistAsync("pl-vloams");
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var tracks = await check.Tracks.AsNoTracking().OrderBy(t => t.Position).ToListAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(tracks[0].CurrentPath, Is.EqualTo(movedFile));
+            Assert.That(tracks[0].DownloadStatus, Is.EqualTo("downloaded"));
+            Assert.That(tracks[0].Warning, Is.Null);
+
+            Assert.That(tracks[1].CurrentPath, Is.EqualTo(verifiedFile));
+            Assert.That(tracks[1].DownloadStatus, Is.EqualTo("downloaded"));
+            Assert.That(tracks[1].Warning, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task ScanPlaylistAsync_FlacPlaylist_WithOpusFile_AttemptsUpgradeOnceAndKeepsLocalFile()
+    {
+        var playlistFolder = Path.Combine(_music, "Flac Target");
+        Directory.CreateDirectory(playlistFolder);
+        var opusFile = Path.Combine(playlistFolder, "Artist - Lower.opus");
+        File.WriteAllBytes(opusFile, new byte[] { 0x4F, 0x67, 0x67, 0x53, 0 });
+        TaglibHelper.WriteMelodyId(opusFile, "mel-up-once");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-flac-once",
+                Name = "Flac Target",
+                SourceUrl = "https://example.com/flac-once",
+                TargetDirectory = _music,
+                UsePlaylistSubfolder = true,
+                PreferredFormat = "flac",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "mel-up-once",
+                        Title = "Lower",
+                        Artist = "Artist",
+                        Position = 0,
+                        DownloadStatus = "pending",
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await _scan.ScanPlaylistAsync("pl-flac-once");
+
+        var downloader = new Moq.Mock<MelodyBridge.Core.IDownloadManager>();
+        downloader.Setup(d => d.DownloadTrackAsync(
+                Moq.It.IsAny<MelodyBridge.Core.TrackQuery>(),
+                Moq.It.IsAny<string>(),
+                Moq.It.IsAny<string>(),
+                Moq.It.IsAny<MelodyBridge.Core.DownloadFallback?>(),
+                Moq.It.IsAny<string?>(),
+                Moq.It.IsAny<CancellationToken>(),
+                Moq.It.IsAny<MelodyBridge.Core.DownloadJournal?>()))
+            .Returns(Task.FromResult<string?>(null));
+        downloader.Setup(d => d.LastFailure(Moq.It.IsAny<string>()))
+            .Returns("no lossless source found");
+
+        var claims = new LiveTrackClaims();
+        var linker = new TrackLinker(
+            _factory, _settings, new HardLinkService(), NullLogger<TrackLinker>.Instance, null, claims);
+        var pipeline = new DownloadPipeline(
+            _factory, downloader.Object, _settings, linker,
+            null, null, null,
+            NullLogger<DownloadPipeline>.Instance,
+            () => new MelodyBridge.Infrastructure.Audio.VerificationOptions(
+                MelodyBridge.Infrastructure.Audio.SpectrumMode.Off),
+            claims: claims);
+
+        var firstRun = await pipeline.DownloadMissingAsync("pl-flac-once");
+        var secondRun = await pipeline.DownloadMissingAsync("pl-flac-once");
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var track = await check.Tracks.AsNoTracking().SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(firstRun, Is.EqualTo((0, 0)),
+                "a failed upgrade keeps the local file instead of marking the track failed");
+            Assert.That(secondRun, Is.EqualTo((0, 0)),
+                "the second batch run skips an already attempted upgrade");
+            downloader.Verify(d => d.DownloadTrackAsync(
+                Moq.It.IsAny<MelodyBridge.Core.TrackQuery>(),
+                Moq.It.IsAny<string>(),
+                Moq.It.IsAny<string>(),
+                Moq.It.IsAny<MelodyBridge.Core.DownloadFallback?>(),
+                Moq.It.IsAny<string?>(),
+                Moq.It.IsAny<CancellationToken>(),
+                Moq.It.IsAny<MelodyBridge.Core.DownloadJournal?>()),
+                Moq.Times.Once());
+            Assert.That(track.DownloadStatus, Is.EqualTo("upgradeable"));
+            Assert.That(track.AutoUpgradeAttempted, Is.True);
+            Assert.That(track.CurrentPath, Is.EqualTo(opusFile));
+            Assert.That(File.Exists(opusFile), Is.True);
+        });
+    }
 }

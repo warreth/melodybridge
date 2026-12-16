@@ -1270,6 +1270,201 @@ public class SyncJobRunnerTests
         }
     }
 
+    [Test]
+    public async Task RunJob_UpgradeableTrackWithLocalFile_StillPublishesToJellyfin()
+    {
+        var dbPath = NewDbPath();
+        var dir = Path.Combine(Path.GetTempPath(), $"mb-job-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var localPath = Path.Combine(dir, "upgradeable.opus");
+        await System.IO.File.WriteAllTextAsync(localPath, "x");
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                db.Playlists.Add(new PlaylistEntity
+                {
+                    Id = "pl-up-sync",
+                    Name = "HiRes",
+                    SourceUrl = "stub:hires",
+                    TargetDirectory = dir,
+                    PreferredFormat = "flac",
+                    Tracks = new List<TrackEntity>
+                    {
+                        new()
+                        {
+                            MelodyId = "mel-up-sync",
+                            Title = "Local Opus",
+                            Artist = "Artist",
+                            DownloadStatus = "upgradeable",
+                            CurrentPath = localPath,
+                            MediaType = "opus",
+                            Position = 0,
+                        },
+                    },
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var jellyfin = new CapturingServerSync("Jellyfin");
+            var runner = new SyncJobRunner(factory,
+                new M3uGenerator(NullLogger<M3uGenerator>.Instance),
+                new IMediaServerSync[] { jellyfin },
+                NullLogger<SyncJobRunner>.Instance);
+            var job = new SyncJob
+            {
+                Id = "job-up-sync",
+                Name = "HiRes",
+                SourceId = "pl-up-sync",
+                OutputTarget = OutputTargetType.JellyfinApi,
+            };
+
+            var log = await runner.RunJobAsync(job);
+            Assert.Multiple(() =>
+            {
+                Assert.That(log.Status, Is.EqualTo(SyncStatus.Completed));
+                Assert.That(log.ResolvedTracks, Is.EqualTo(1));
+                Assert.That(jellyfin.LastPlaylist?.Tracks?.Count, Is.EqualTo(1));
+                Assert.That(jellyfin.LastPlaylist!.Tracks![0].CurrentTrackLocation?.Path, Is.EqualTo(localPath));
+            });
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
+    public async Task RunJob_SiblingFallback_SkipsWarningRowAndUsesHealthySiblingCopy()
+    {
+        var dbPath = NewDbPath();
+        var dir = Path.Combine(Path.GetTempPath(), $"mb-job-{Guid.NewGuid():N}");
+        var archiveDir = Path.Combine(dir, "archive");
+        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(archiveDir);
+        var trackPath = Path.Combine(dir, "track.flac");
+        var healthyCopy = Path.Combine(archiveDir, "healthy.opus");
+        var staleCopy = Path.Combine(archiveDir, "stale.opus");
+        await System.IO.File.WriteAllTextAsync(trackPath, "x");
+        await System.IO.File.WriteAllTextAsync(healthyCopy, "x");
+        try
+        {
+            var factory = await NewDbFactory(dbPath);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                db.Playlists.Add(new PlaylistEntity
+                {
+                    Id = "pl-target",
+                    Name = "Target",
+                    SourceUrl = "stub:target",
+                    TargetDirectory = dir,
+                    Tracks = new List<TrackEntity>
+                    {
+                        new()
+                        {
+                            MelodyId = "mel-sib-health",
+                            Title = "Shared",
+                            Artist = "Artist",
+                            DownloadStatus = "downloaded",
+                            CurrentPath = trackPath,
+                            Position = 0,
+                        },
+                    },
+                });
+                db.Playlists.Add(new PlaylistEntity
+                {
+                    Id = "pl-broken",
+                    Name = "Broken",
+                    SourceUrl = "stub:broken",
+                    TargetDirectory = dir,
+                    Tracks = new List<TrackEntity>
+                    {
+                        new()
+                        {
+                            MelodyId = "mel-sib-health",
+                            Title = "Shared",
+                            Artist = "Artist",
+                            DownloadStatus = "downloaded",
+                            CurrentPath = trackPath,
+                            Position = 0,
+                        },
+                    },
+                });
+                db.Playlists.Add(new PlaylistEntity
+                {
+                    Id = "pl-healthy",
+                    Name = "Healthy",
+                    SourceUrl = "stub:healthy",
+                    TargetDirectory = dir,
+                    Tracks = new List<TrackEntity>
+                    {
+                        new()
+                        {
+                            MelodyId = "mel-sib-health",
+                            Title = "Shared",
+                            Artist = "Artist",
+                            DownloadStatus = "downloaded",
+                            CurrentPath = trackPath,
+                            Position = 0,
+                        },
+                    },
+                });
+                await db.SaveChangesAsync();
+
+                var brokenTrack = await db.Tracks.SingleAsync(t => t.PlaylistEntityId == "pl-broken");
+                var healthyTrack = await db.Tracks.SingleAsync(t => t.PlaylistEntityId == "pl-healthy");
+                db.TrackArchiveCopies.AddRange(
+                    new TrackArchiveCopyEntity
+                    {
+                        TrackId = brokenTrack.Id,
+                        ProfileId = "prof-opus",
+                        Path = staleCopy,
+                        Warning = "archive copy failed",
+                    },
+                    new TrackArchiveCopyEntity
+                    {
+                        TrackId = healthyTrack.Id,
+                        ProfileId = "prof-opus",
+                        Path = healthyCopy,
+                    });
+                await db.SaveChangesAsync();
+            }
+
+            var jellyfin = new CapturingServerSync("Jellyfin");
+            var runner = new SyncJobRunner(factory,
+                new M3uGenerator(NullLogger<M3uGenerator>.Instance),
+                new IMediaServerSync[] { jellyfin },
+                NullLogger<SyncJobRunner>.Instance);
+            var job = new SyncJob
+            {
+                Id = "job-sib-health",
+                Name = "Target",
+                SourceId = "pl-target",
+                Targets = new List<SyncTarget>
+                {
+                    new(OutputTargetType.JellyfinApi,
+                        RuleProfileId: "jf-prof",
+                        SourceArchiveProfileId: "prof-opus"),
+                },
+            };
+
+            var log = await runner.RunJobAsync(job);
+            Assert.Multiple(() =>
+            {
+                Assert.That(log.Status, Is.EqualTo(SyncStatus.Completed));
+                Assert.That(jellyfin.LastPlaylist?.Tracks?.Count, Is.EqualTo(1));
+                Assert.That(jellyfin.LastPlaylist!.Tracks![0].CurrentTrackLocation?.Path, Is.EqualTo(healthyCopy));
+            });
+        }
+        finally
+        {
+            TryDelete(dbPath);
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
     /// <summary>A server sync that records the connection it was handed.</summary>
     private sealed class CapturingServerSync(string name) : IMediaServerSync
     {

@@ -159,7 +159,7 @@ public class SyncJobRunner : ISyncJobRunner
             var matchedTracks = new List<TrackEntity>();
             foreach (var t in allTracks)
             {
-                if (t.DownloadStatus == "downloaded" && !string.IsNullOrEmpty(t.CurrentPath))
+                if ((t.DownloadStatus is "downloaded" or "upgradeable") && !string.IsNullOrEmpty(t.CurrentPath))
                 {
                     matchedTracks.Add(t);
                 }
@@ -533,16 +533,23 @@ public class SyncJobRunner : ISyncJobRunner
         var currentPathsByMelody = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var sibling in siblings)
         {
-            if (!string.IsNullOrWhiteSpace(sibling.ArchivePath)
-                && !defaultByMelody.ContainsKey(sibling.MelodyId!))
+            if (!string.IsNullOrWhiteSpace(sibling.ArchivePath))
             {
-                defaultByMelody[sibling.MelodyId!] = sibling.ArchivePath!;
+                var exists = File.Exists(sibling.ArchivePath);
+                if (!defaultByMelody.TryGetValue(sibling.MelodyId!, out var existingPath)
+                    || (exists && !File.Exists(existingPath)))
+                {
+                    defaultByMelody[sibling.MelodyId!] = sibling.ArchivePath!;
+                }
             }
             if (!string.IsNullOrWhiteSpace(sibling.CurrentPath))
             {
                 if (!currentPathsByMelody.TryGetValue(sibling.MelodyId!, out var paths))
                     currentPathsByMelody[sibling.MelodyId!] = paths = new List<string>();
-                paths.Add(sibling.CurrentPath!);
+                if (File.Exists(sibling.CurrentPath))
+                    paths.Insert(0, sibling.CurrentPath!);
+                else
+                    paths.Add(sibling.CurrentPath!);
             }
         }
 
@@ -555,7 +562,8 @@ public class SyncJobRunner : ISyncJobRunner
             var siblingIds = siblings.Select(s => s.Id).ToList();
             var rows = await db.TrackArchiveCopies.AsNoTracking()
                 .Where(copy => siblingIds.Contains(copy.TrackId)
-                    && profileIds.Contains(copy.ProfileId))
+                    && profileIds.Contains(copy.ProfileId)
+                    && (copy.Warning == null || copy.Warning == ""))
                 .OrderBy(copy => copy.TrackId)
                 .Select(copy => new { copy.TrackId, copy.ProfileId, copy.Path })
                 .ToListAsync(ct);
@@ -564,8 +572,11 @@ public class SyncJobRunner : ISyncJobRunner
                 if (string.IsNullOrWhiteSpace(row.Path)) continue;
                 if (!melodyByTrack.TryGetValue(row.TrackId, out var melodyId)) continue;
                 var key = (melodyId, row.ProfileId);
-                if (!namedByMelody.ContainsKey(key))
+                if (!namedByMelody.TryGetValue(key, out var existingPath)
+                    || (File.Exists(row.Path) && !File.Exists(existingPath)))
+                {
                     namedByMelody[key] = row.Path!;
+                }
             }
         }
 

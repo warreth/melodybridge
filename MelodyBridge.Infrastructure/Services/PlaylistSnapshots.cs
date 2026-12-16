@@ -832,7 +832,7 @@ internal sealed class PlaylistSnapshots
         var format = row.MediaType;
         if (string.IsNullOrWhiteSpace(format))
             format = Path.GetExtension(row.CurrentPath).TrimStart('.').ToLowerInvariant();
-        return DedupQuality.Matches(format, row.Bitrate, requested);
+        return DedupQuality.MeetsOrExceeds(format, row.Bitrate, requested);
     }
 
     /// <summary>

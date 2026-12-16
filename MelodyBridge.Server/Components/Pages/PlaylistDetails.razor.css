@@ -163,10 +163,9 @@
 }
 .playlist-status-sentence strong { color: var(--text); }
 
-/* Sync schedule, mode and two-way sync fold away by default: the
-   readable schedule name lives in the header meta line, the raw
-   controls are one click deeper. Native details keeps keyboard and
-   screen reader behavior without extra state. */
+/* Sync schedule, mode and two-way sync start expanded whenever playlist
+   settings are open, while keeping native details keyboard and screen
+   reader behavior without extra state. */
 .playlist-sync-section > summary {
     display: flex;
     align-items: center;

@@ -56,4 +56,36 @@ public class DedupQualityTests
         Assert.That(mismatch.Describe(), Does.Contain("bitrate unknown"));
         Assert.That(mismatch.Describe(), Does.Contain("different from this playlist's target"));
     }
+
+    [Test]
+    public void MeetsOrExceeds_LosslessOutranksLossy_AndNeverFlagsLowerQuality()
+    {
+        var opus = new DownloadQuality(AudioFormat.Opus);
+        var mp3 = new DownloadQuality(AudioFormat.Mp3, 192, 320);
+        var aac = new DownloadQuality(AudioFormat.Aac);
+        var saver = QualityPresets.ToQuality(QualityPresets.Id.SpaceSaver);
+        var high = QualityPresets.ToQuality(QualityPresets.Id.HighQuality);
+        var lossless = QualityPresets.ToQuality(QualityPresets.Id.Lossless);
+        var auto = QualityPresets.ToQuality(QualityPresets.Id.Auto);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(DedupQuality.MeetsOrExceeds("flac", 900, opus), Is.True);
+            Assert.That(DedupQuality.MeetsOrExceeds("alac", 950, mp3), Is.True);
+            Assert.That(DedupQuality.MeetsOrExceeds("wav", 1411, aac), Is.True);
+            Assert.That(DedupQuality.MeetsOrExceeds("flac", 900, saver), Is.True);
+            Assert.That(DedupQuality.MeetsOrExceeds("flac", 900, high), Is.True);
+            Assert.That(DedupQuality.MeetsOrExceeds("flac", 900, lossless), Is.True);
+            Assert.That(DedupQuality.MeetsOrExceeds("flac", 900, auto), Is.True);
+
+            Assert.That(DedupQuality.MeetsOrExceeds("opus", 128, lossless), Is.False);
+            Assert.That(DedupQuality.MeetsOrExceeds("mp3", 96, high), Is.False);
+            Assert.That(DedupQuality.MeetsOrExceeds("mp3", 96, mp3), Is.False);
+            Assert.That(DedupQuality.MeetsOrExceeds("mp3", 320, saver), Is.True);
+
+            Assert.That(DedupQuality.IsHigherQualityLosslessForUncappedLossy("flac", opus), Is.True);
+            Assert.That(DedupQuality.IsHigherQualityLosslessForUncappedLossy("flac", saver), Is.False);
+            Assert.That(DedupQuality.IsHigherQualityLosslessForUncappedLossy("flac", high), Is.False);
+        });
+    }
 }

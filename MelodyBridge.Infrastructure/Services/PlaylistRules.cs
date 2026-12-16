@@ -504,4 +504,30 @@ internal static class PlaylistRules
             CurrentPath = null,
         };
     }
+
+    internal static bool ClearStaleMissingFileWarning(TrackEntity track)
+    {
+        if (string.IsNullOrWhiteSpace(track.Warning))
+            return false;
+        if (track.Warning.Contains("file missing on disk", StringComparison.OrdinalIgnoreCase)
+            || track.Warning.Contains("the file lived in the archive folder", StringComparison.OrdinalIgnoreCase))
+        {
+            track.Warning = null;
+            return true;
+        }
+        return false;
+    }
+
+    internal static bool ClearStaleLocalQualityWarning(TrackEntity track)
+    {
+        if (string.IsNullOrWhiteSpace(track.Warning))
+            return false;
+        if (track.Warning.StartsWith("Local file is ", StringComparison.Ordinal)
+            || track.Warning.StartsWith("Local file kept after one upgrade attempt", StringComparison.Ordinal))
+        {
+            track.Warning = null;
+            return true;
+        }
+        return false;
+    }
 }

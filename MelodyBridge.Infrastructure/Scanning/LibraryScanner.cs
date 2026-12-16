@@ -338,6 +338,7 @@ public class LibraryScanner : ILibraryScanner
                 && _hardLinks.SameFile(remembered, filePath);
             if (sameBytes)
             {
+                Services.PlaylistRules.ClearStaleMissingFileWarning(row);
                 row.LastSeenAt = DateTime.UtcNow;
                 counters.TouchedRows++;
                 anyChanged = true;
@@ -348,6 +349,7 @@ public class LibraryScanner : ILibraryScanner
                 row.ReviewKind = null;
                 row.ReviewText = null;
                 row.SpectrumAccepted = false;
+                Services.PlaylistRules.ClearStaleMissingFileWarning(row);
                 row.CurrentPath = filePath;
                 row.LastSeenAt = DateTime.UtcNow;
                 counters.MovedRows++;

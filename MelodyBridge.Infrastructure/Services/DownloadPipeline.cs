@@ -149,7 +149,8 @@ internal sealed class DownloadPipeline
             using var claimScope = claim;
 
             var result = await DownloadClaimedTrackAsync(
-                claim.Id, dir, primaryQuality, strict, allowContainerChange, verification, ct);
+                claim.Id, dir, primaryQuality, strict, allowContainerChange, verification, ct,
+                preserveLocalOnFailure: claim.PreserveLocalOnFailure);
             if (result == "downloaded") downloaded++;
             else if (result == "failed") failed++;
             // "needs-review" tracks are neither downloaded nor failed:
@@ -213,20 +214,32 @@ internal sealed class DownloadPipeline
         // before the row is claimed, so a batch that starts right now
         // sees a live download and leaves the row alone.
         using var claim = _claims.Claim(id);
+        var preserveLocalOnFailure = false;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
-            var claimed = await SqliteDatabase.RetryBusyAsync(() => db.Tracks
-                .Where(t => t.Id == id
-                    && (t.DownloadStatus == null || t.DownloadStatus == "pending"
-                        || t.DownloadStatus == "failed"
-                        || t.DownloadStatus == "upgradeable"
-                        || (t.DownloadStatus == "downloaded"
-                            && t.Warning != null
-                            && (t.Warning.Contains("file missing on disk")
-                                || t.Warning.Contains("the file lived in the archive folder")))))
-                .ExecuteUpdateAsync(
-                    s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct));
-            if (claimed != 1) return "claimed-by-another-run";
+            var claimedUpgradeable = await SqliteDatabase.RetryBusyAsync(() => db.Tracks
+                .Where(t => t.Id == id && t.DownloadStatus == "upgradeable")
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(t => t.DownloadStatus, "in_progress")
+                    .SetProperty(t => t.AutoUpgradeAttempted, true), ct));
+            if (claimedUpgradeable == 1)
+            {
+                preserveLocalOnFailure = true;
+            }
+            else
+            {
+                var claimed = await SqliteDatabase.RetryBusyAsync(() => db.Tracks
+                    .Where(t => t.Id == id
+                        && (t.DownloadStatus == null || t.DownloadStatus == "pending"
+                            || t.DownloadStatus == "failed"
+                            || (t.DownloadStatus == "downloaded"
+                                && t.Warning != null
+                                && (t.Warning.Contains("file missing on disk")
+                                    || t.Warning.Contains("the file lived in the archive folder")))))
+                    .ExecuteUpdateAsync(
+                        s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct));
+                if (claimed != 1) return "claimed-by-another-run";
+            }
         }
 
         // The hint is consumed by the claimed-track step, so it must be
@@ -241,7 +254,8 @@ internal sealed class DownloadPipeline
         }
 
         return await DownloadClaimedTrackAsync(
-            id, dir, primary, strict, allowContainerChange, _verification(), ct);
+            id, dir, primary, strict, allowContainerChange, _verification(), ct,
+            preserveLocalOnFailure: preserveLocalOnFailure);
     }
 
     /// <summary>
@@ -251,7 +265,8 @@ internal sealed class DownloadPipeline
     /// </summary>
     private async Task<string> DownloadClaimedTrackAsync(
         int trackId, string dir, DownloadQuality primary,
-        bool strict, bool allowContainerChange, VerificationOptions verification, CancellationToken ct)
+        bool strict, bool allowContainerChange, VerificationOptions verification, CancellationToken ct,
+        bool preserveLocalOnFailure = false)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(CancellationToken.None);
         // The lookup uses CancellationToken.None: a cancel arriving between
@@ -268,8 +283,22 @@ internal sealed class DownloadPipeline
         var avoidPluginId = track.AvoidPluginId;
         track.AvoidPluginId = null;
 
+        var hasExistingLocalFile = preserveLocalOnFailure
+            && !string.IsNullOrWhiteSpace(track.CurrentPath)
+            && File.Exists(track.CurrentPath);
+        var previousWarning = track.Warning;
+
         if (string.IsNullOrWhiteSpace(track.Artist) || string.IsNullOrWhiteSpace(track.Title))
         {
+            if (hasExistingLocalFile)
+            {
+                track.DownloadStatus = "upgradeable";
+                track.AutoUpgradeAttempted = true;
+                track.DownloadError = null;
+                track.Warning = previousWarning;
+                await SaveQuietlyAsync(db);
+                return "upgradeable";
+            }
             track.DownloadStatus = "failed";
             track.DownloadError = "missing artist/title metadata";
             // The same busy-tolerant save as every other status write: a
@@ -298,7 +327,8 @@ internal sealed class DownloadPipeline
             // playlist folder, no network call is needed at all. Exact
             // quality matches hardlink instantly; a mismatch pauses the
             // track for a human decision instead of guessing.
-            if (await TryDeduplicateAsync(track, primary, db, ct) is { } verdict)
+            if (await TryDeduplicateAsync(
+                    track, primary, db, ct, pauseOnQualityMismatch: !hasExistingLocalFile) is { } verdict)
             {
                 if (verdict == "downloaded")
                 {
@@ -325,6 +355,16 @@ internal sealed class DownloadPipeline
 
             if (path is null)
             {
+                if (hasExistingLocalFile)
+                {
+                    track.DownloadStatus = "upgradeable";
+                    track.AutoUpgradeAttempted = true;
+                    track.DownloadError = null;
+                    track.Warning = string.IsNullOrWhiteSpace(previousWarning)
+                        ? "Local file kept after one upgrade attempt: no higher-quality source found."
+                        : previousWarning;
+                    return "upgradeable";
+                }
                 track.DownloadStatus = "failed";
                 // Say why: filter misses can be fixed by the user,
                 // missing tracks cannot.
@@ -333,11 +373,31 @@ internal sealed class DownloadPipeline
                 return "failed";
             }
 
-            return await CompleteDownloadAsync(
+            var outcome = await CompleteDownloadAsync(
                 track, db, path, expectedDuration, verification, journal, ct);
+            if (outcome != "downloaded" && hasExistingLocalFile && File.Exists(track.CurrentPath!))
+            {
+                track.DownloadStatus = "upgradeable";
+                track.AutoUpgradeAttempted = true;
+                track.DownloadError = null;
+                track.Warning = string.IsNullOrWhiteSpace(previousWarning)
+                    ? "Local file kept after one upgrade attempt: replacement download could not be verified."
+                    : previousWarning;
+                return "upgradeable";
+            }
+            return outcome;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            if (hasExistingLocalFile)
+            {
+                track.DownloadStatus = "upgradeable";
+                track.AutoUpgradeAttempted = false;
+                track.DownloadError = null;
+                track.Warning = previousWarning;
+                await SaveQuietlyAsync(db);
+                throw;
+            }
             // Cooperative cancel: the claim must not stick. Save with a
             // non-cancelled token, otherwise the row stays "in_progress"
             // and no later run can ever claim it again.
@@ -348,6 +408,14 @@ internal sealed class DownloadPipeline
         }
         catch (OperationCanceledException)
         {
+            if (hasExistingLocalFile)
+            {
+                track.DownloadStatus = "upgradeable";
+                track.AutoUpgradeAttempted = true;
+                track.DownloadError = null;
+                track.Warning = previousWarning;
+                return "upgradeable";
+            }
             // A provider or HTTP client cancelled its own call while the
             // run is still alive. That is a failed track, not a reason to
             // stop the worker (and the rest of the run with it). The
@@ -360,6 +428,14 @@ internal sealed class DownloadPipeline
         }
         catch (Exception ex)
         {
+            if (hasExistingLocalFile)
+            {
+                track.DownloadStatus = "upgradeable";
+                track.AutoUpgradeAttempted = true;
+                track.DownloadError = null;
+                track.Warning = previousWarning;
+                return "upgradeable";
+            }
             track.DownloadStatus = "failed";
             track.DownloadError = ex.Message.Truncate(1000);
             return "failed";
@@ -1031,7 +1107,7 @@ internal sealed class DownloadPipeline
     /// </summary>
     private async Task<string?> TryDeduplicateAsync(
         TrackEntity track, DownloadQuality quality, MelodyBridgeDbContext db,
-        CancellationToken ct)
+        CancellationToken ct, bool pauseOnQualityMismatch = true)
     {
         // A user decision to download a fresh copy trumps the conflict:
         // consume the one-shot flag and let the waterfall run.
@@ -1041,7 +1117,7 @@ internal sealed class DownloadPipeline
             return null;
         }
 
-        return await _linker.TryLinkAsync(track, db, quality, pauseOnQualityMismatch: true, ct) switch
+        return await _linker.TryLinkAsync(track, db, quality, pauseOnQualityMismatch, ct) switch
         {
             TrackLinkOutcome.Linked => "downloaded",
             TrackLinkOutcome.QualityMismatch => "needs-review",
@@ -1148,9 +1224,10 @@ internal sealed class DownloadPipeline
     /// One claimed row: the row id plus the in-process claim scope the
     /// caller disposes when the download is done.
     /// </summary>
-    internal sealed class ClaimedRow(int id, IDisposable scope) : IDisposable
+    internal sealed class ClaimedRow(int id, IDisposable scope, bool preserveLocalOnFailure = false) : IDisposable
     {
         public int Id { get; } = id;
+        public bool PreserveLocalOnFailure { get; } = preserveLocalOnFailure;
 
         public void Dispose() => scope.Dispose();
     }
@@ -1186,32 +1263,43 @@ internal sealed class DownloadPipeline
             string playlistId, HashSet<int> exclude, CancellationToken ct)
         {
             await using var db = await dbFactory.CreateDbContextAsync(ct);
-            var trackId = await db.Tracks
+            var candidate = await db.Tracks
                 .Where(t => t.PlaylistEntityId == playlistId
                     && !exclude.Contains(t.Id)
                     && (t.DownloadStatus == null || t.DownloadStatus == "pending"
-                        || t.DownloadStatus == "failed" || t.DownloadStatus == "upgradeable"))
+                        || t.DownloadStatus == "failed"
+                        || (t.DownloadStatus == "upgradeable" && !t.AutoUpgradeAttempted)))
                 .OrderBy(t => t.Position)
-                .Select(t => t.Id)
+                .Select(t => new { t.Id, t.DownloadStatus })
                 .FirstOrDefaultAsync(ct);
-            if (trackId == 0) return (null, false);
+            if (candidate is null) return (null, false);
+
+            var isUpgrade = candidate.DownloadStatus == "upgradeable";
 
             // Register before the row is claimed: a reader must never see an
             // in_progress row that the registry does not know about yet.
-            var scope = claims.Claim(trackId);
-            var claimed = await db.Tracks
-                .Where(t => t.Id == trackId
-                    && (t.DownloadStatus == null || t.DownloadStatus == "pending"
-                        || t.DownloadStatus == "failed" || t.DownloadStatus == "upgradeable"))
-                .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct);
+            var scope = claims.Claim(candidate.Id);
+            var claimed = isUpgrade
+                ? await db.Tracks
+                    .Where(t => t.Id == candidate.Id
+                        && t.DownloadStatus == "upgradeable"
+                        && !t.AutoUpgradeAttempted)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(t => t.DownloadStatus, "in_progress")
+                        .SetProperty(t => t.AutoUpgradeAttempted, true), ct)
+                : await db.Tracks
+                    .Where(t => t.Id == candidate.Id
+                        && (t.DownloadStatus == null || t.DownloadStatus == "pending"
+                            || t.DownloadStatus == "failed"))
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct);
             if (claimed != 1)
             {
                 scope.Dispose(); // lost the race: another caller won it
                 return (null, true);
             }
 
-            exclude.Add(trackId);
-            return (new ClaimedRow(trackId, scope), false);
+            exclude.Add(candidate.Id);
+            return (new ClaimedRow(candidate.Id, scope, isUpgrade), false);
         }
     }
 
@@ -1346,8 +1434,7 @@ internal sealed class DownloadPipeline
         {
             track.DownloadStatus = "downloaded";
             track.SpectrumAccepted = true;
-            if (track.Warning is not null && track.Warning.StartsWith("Local file is ", StringComparison.Ordinal))
-                track.Warning = null;
+            PlaylistRules.ClearStaleLocalQualityWarning(track);
             track.ReviewKind = null;
             track.ReviewText = null;
             await db.SaveChangesAsync(ct);
