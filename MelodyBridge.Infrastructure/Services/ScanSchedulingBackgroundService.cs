@@ -1,5 +1,6 @@
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
+using MelodyBridge.Infrastructure.Files;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -65,14 +66,27 @@ public class ScanSchedulingBackgroundService : BackgroundService
 
                     try
                     {
-                        await scanner.ScanAsync(new[] { new ScanLocation(loc.Path) }, stoppingToken);
+                        var report = await scanner.ScanAsync(
+                            new[] { new ScanLocation(loc.Path) }, stoppingToken);
 
                         // Re-read the row: the scanner saved through its own DbContext.
                         var fresh = await db.ScanLocations.FindAsync(new object[] { loc.Id }, stoppingToken);
                         if (fresh != null)
                         {
-                            fresh.LastScannedAt = DateTime.UtcNow;
-                            await db.SaveChangesAsync(stoppingToken);
+                            // A folder that does not exist was not scanned.
+                            // Stamping it would hide the miss for a full
+                            // schedule interval and misreport the last scan.
+                            if (report.MissingPaths.Contains(loc.Path, FileRelocator.PathComparer))
+                            {
+                                _logger.LogWarning(
+                                    "Scheduled scan found no folder at {path}; the location stays due",
+                                    loc.Path);
+                            }
+                            else
+                            {
+                                fresh.LastScannedAt = DateTime.UtcNow;
+                                await db.SaveChangesAsync(stoppingToken);
+                            }
                         }
 
                         _logger.LogInformation("Scheduled scan completed for: {path}", loc.Path);

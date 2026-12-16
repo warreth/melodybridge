@@ -83,7 +83,12 @@ public sealed class LibraryScanTask(
         {
             var rows = await db.ScanLocations
                 .Where(l => locationIds.Contains(l.Id)).ToListAsync(ct);
-            foreach (var row in rows) row.LastScannedAt = DateTime.UtcNow;
+            foreach (var row in rows)
+            {
+                // Only folders the scan actually found count as scanned.
+                if (!report.MissingPaths.Contains(row.Path, StringComparer.OrdinalIgnoreCase))
+                    row.LastScannedAt = DateTime.UtcNow;
+            }
             await db.SaveChangesAsync(ct);
         }
 

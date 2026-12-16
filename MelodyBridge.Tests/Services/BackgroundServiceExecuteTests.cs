@@ -575,4 +575,40 @@ public class BackgroundServiceExecuteTests
         Assert.That(location.LastScannedAt, Is.Not.Null,
             "a due location is scanned and stamped by the service");
     }
+
+    [Test]
+    public async Task ScanScheduler_MissingPath_IsDueButNotStampedAsScanned()
+    {
+        var missingDir = Path.Combine(_root, "no-such-scan-folder");
+
+        await using (var db = _factory.CreateDbContext())
+        {
+            db.ScanLocations.Add(new ScanLocationEntity
+            {
+                Path = missingDir,
+                ScheduleCron = "interval:10",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(_factory);
+        services.AddScoped(_ => _factory.CreateDbContext());
+        services.AddScoped<ILibraryScanner, LibraryScanner>();
+        services.AddSingleton(new LibraryReconciler(_factory, NullLogger<LibraryReconciler>.Instance));
+        var sp = services.BuildServiceProvider();
+
+        // Give the fast scheduler several polls: a missing path scans instantly.
+        await RunUntilAsync(new FastScanScheduler(sp), async () =>
+        {
+            await Task.Delay(2500);
+            return true;
+        }, TimeSpan.FromSeconds(15));
+
+        await using var verify = _factory.CreateDbContext();
+        var location = await verify.ScanLocations.AsNoTracking().SingleAsync();
+        Assert.That(location.LastScannedAt, Is.Null,
+            "a folder that does not exist was not scanned, so it must not read as scanned");
+    }
 }
