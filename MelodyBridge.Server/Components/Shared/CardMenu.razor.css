@@ -13,6 +13,15 @@
     background: var(--surface-2);
     color: var(--muted);
 }
+.card-menu-trigger.has-text {
+    width: auto;
+    height: auto;
+    min-height: 34px;
+    padding: .45rem .7rem;
+    gap: .4rem;
+    font-size: .85rem;
+    font-weight: 600;
+}
 .card-menu-trigger:hover { color: var(--text); border-color: var(--border-strong); }
 .card-menu-trigger[aria-expanded="true"] { background: var(--surface-3); color: var(--text); border-color: var(--border-strong); }
 

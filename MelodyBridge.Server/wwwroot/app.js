@@ -231,6 +231,31 @@ window.melody = (() => {
         if (element && element.isConnected) modalTrigger = element;
     }
 
+    // Enabled items of an open CardMenu, in visual order. Disabled items
+    // are skipped: they cannot take focus and the arrow keys must not
+    // land on a control that does nothing.
+    function menuItems(root) {
+        if (!root) return [];
+        return Array.from(root.querySelectorAll('button:not([disabled]), a[href]'));
+    }
+
+    function focusMenuItem(root, index) {
+        const items = menuItems(root);
+        if (!items.length) return;
+        const i = index < 0 ? items.length + index : index;
+        items[Math.min(Math.max(i, 0), items.length - 1)].focus();
+    }
+
+    function moveMenuFocus(root, delta) {
+        const items = menuItems(root);
+        if (!items.length) return;
+        const current = items.indexOf(document.activeElement);
+        const next = current === -1
+            ? (delta > 0 ? 0 : items.length - 1)
+            : (current + delta + items.length) % items.length;
+        items[next].focus();
+    }
+
     return {
         setTheme,
         setAccent,
@@ -249,6 +274,8 @@ window.melody = (() => {
         dismissErrorUi,
         focusSelector,
         rememberModalTrigger,
+        focusMenuItem,
+        moveMenuFocus,
         // Copy text to the system clipboard and report whether it worked.
         // navigator.clipboard only exists in secure contexts (https or
         // localhost), and plain-http hosts are common for self-hosted

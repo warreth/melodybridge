@@ -3,14 +3,18 @@
    and the state stays testable in bUnit. The trigger's focus handoff is
    the one part that needs the browser. *@
 @inject IJSRuntime JS
-<div class="card-menu @(_open ? "open" : null)">
-    <button type="button" class="card-menu-trigger" title="@Label" aria-label="@Label"
-            aria-expanded="@(_open ? "true" : "false")" @onclick="Toggle" @ref="_trigger">
+<div class="card-menu @(_open ? "open" : null)" @onkeydown="OnKeyDown">
+    <button type="button" class="card-menu-trigger @(TriggerText is not null ? "has-text" : null)" title="@Label" aria-label="@Label"
+            aria-expanded="@(_open ? "true" : "false")" aria-haspopup="menu" @onclick="Toggle" @ref="_trigger">
+        @if (TriggerText is not null)
+        {
+            <span>@TriggerText</span>
+        }
         <Icon Name="dots" Size="18" />
     </button>
     @if (_open)
     {
-        <div class="card-menu-items" @onclick="Close">
+        <div class="card-menu-items" role="menu" aria-label="@Label" @onclick="Close" @ref="_items">
             @ChildContent
         </div>
     }
@@ -19,6 +23,9 @@
 @code {
     [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter] public string Label { get; set; } = "More actions";
+    /// <summary>Visible trigger text (the header's "More actions" button).
+    /// Null keeps the icon-only dots trigger the cards use.</summary>
+    [Parameter] public string? TriggerText { get; set; }
     /// <summary>
     /// Optional per-click veto for returning focus to the trigger. A menu
     /// with both plain actions and dialog actions returns true for the
@@ -31,8 +38,66 @@
 
     private bool _open;
     private ElementReference _trigger;
+    private ElementReference _items;
 
     private void Toggle() => _open = !_open;
+
+    /// <summary>
+    /// Menu keyboard pattern: Escape closes and returns focus to the
+    /// trigger, ArrowDown/ArrowUp open the menu and move through its
+    /// items, Home/End jump to the ends. Tab and Enter/Space keep their
+    /// native button behavior, so the menu is fully keyboard driven.
+    /// </summary>
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && _open)
+        {
+            await Close();
+            return;
+        }
+        if (e.Key is "ArrowDown" or "ArrowUp")
+        {
+            var down = e.Key == "ArrowDown";
+            if (!_open)
+            {
+                _open = true;
+                StateHasChanged();
+                await FocusItemAsync(down ? 0 : -1);
+            }
+            else
+            {
+                await MoveFocusAsync(down ? 1 : -1);
+            }
+            return;
+        }
+        if (!_open) return;
+        if (e.Key == "Home") await FocusItemAsync(0);
+        else if (e.Key == "End") await FocusItemAsync(-1);
+    }
+
+    private async Task FocusItemAsync(int index)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("melody.focusMenuItem", _items, index);
+        }
+        catch
+        {
+            // Interop is unavailable during prerender and in some tests.
+        }
+    }
+
+    private async Task MoveFocusAsync(int delta)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("melody.moveMenuFocus", _items, delta);
+        }
+        catch
+        {
+            // Interop is unavailable during prerender and in some tests.
+        }
+    }
 
     /// <summary>Any item click closes the menu. Focus returns to the
     /// trigger only when the action does not open another surface.</summary>

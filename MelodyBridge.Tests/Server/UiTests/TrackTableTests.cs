@@ -1,5 +1,6 @@
 using AngleSharp.Dom;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Bunit;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Server.Components.Shared;
@@ -28,7 +29,11 @@ public class TrackTableTests
     };
 
     [SetUp]
-    public void Setup() => _ctx = new Bunit.BunitContext();
+    public void Setup()
+    {
+        _ctx = new Bunit.BunitContext();
+        _ctx.JSInterop.Mode = JSRuntimeMode.Loose;
+    }
 
     [TearDown]
     public void TearDown() => _ctx.Dispose();
@@ -526,7 +531,10 @@ public class TrackTableTests
         bool showRefresh = false,
         bool showDownloadGroup = false,
         Application.Services.DownloadRunState state = Application.Services.DownloadRunState.Finished,
-        bool busy = false)
+        bool busy = false,
+        int failedCount = 0,
+        bool withScan = false,
+        Action? onDelete = null)
         => _ctx.Render<PlaylistActionsHeader>(pb =>
         {
             pb.Add(h => h.Eyebrow, "Spotify playlist");
@@ -535,6 +543,11 @@ public class TrackTableTests
             pb.Add(h => h.ShowDownloadGroup, showDownloadGroup);
             pb.Add(h => h.DownloadState, state);
             pb.Add(h => h.Busy, busy);
+            pb.Add(h => h.FailedCount, failedCount);
+            if (withScan)
+                pb.Add(h => h.OnScanLocal, EventCallback.Factory.Create(new object(), () => { }));
+            if (onDelete is not null)
+                pb.Add(h => h.OnDelete, EventCallback.Factory.Create(new object(), onDelete));
         });
 
     private static string ButtonLabels(IRenderedComponent<PlaylistActionsHeader> cut)
@@ -544,14 +557,17 @@ public class TrackTableTests
     public void Header_Shows_Idle_Button_Set()
     {
         var cut = RenderHeader();
-        Assert.That(ButtonLabels(cut), Is.EqualTo("Download missing|Export CSV|Remove playlist"));
+        Assert.That(ButtonLabels(cut), Is.EqualTo("Download missing|More actions"),
+            "idle: the primary download action plus the More actions trigger, nothing else");
+        Assert.That(cut.FindAll(".card-menu-items"), Is.Empty,
+            "the menu starts closed");
     }
 
     [Test]
     public void Header_Refresh_Only_With_Live_Source()
     {
         var with = RenderHeader(showRefresh: true);
-        Assert.That(ButtonLabels(with), Does.StartWith("Refresh|"));
+        Assert.That(ButtonLabels(with), Is.EqualTo("Download missing|Refresh|More actions"));
 
         var without = RenderHeader();
         Assert.That(ButtonLabels(without), Does.Not.Contains("Refresh"));
@@ -562,7 +578,7 @@ public class TrackTableTests
     {
         var cut = RenderHeader(showDownloadGroup: true,
             state: Application.Services.DownloadRunState.Running);
-        Assert.That(ButtonLabels(cut), Is.EqualTo("Pause|Cancel|Export CSV|Remove playlist"));
+        Assert.That(ButtonLabels(cut), Is.EqualTo("Pause|Cancel|More actions"));
     }
 
     [Test]
@@ -570,7 +586,7 @@ public class TrackTableTests
     {
         var cut = RenderHeader(showDownloadGroup: true,
             state: Application.Services.DownloadRunState.Paused);
-        Assert.That(ButtonLabels(cut), Is.EqualTo("Resume|Cancel|Export CSV|Remove playlist"));
+        Assert.That(ButtonLabels(cut), Is.EqualTo("Resume|Cancel|More actions"));
     }
 
     [Test]
@@ -579,6 +595,76 @@ public class TrackTableTests
         var cut = RenderHeader(showRefresh: true, busy: true);
         var disabled = cut.FindAll(".detail-actions button[disabled]")
             .Select(b => b.TextContent.Trim()).ToList();
-        Assert.That(disabled, Is.EqualTo(new[] { "Fetching…", "Export CSV", "Remove playlist" }));
+        Assert.That(disabled, Is.EqualTo(new[] { "Fetching…" }),
+            "the visible buttons disable while busy");
+
+        cut.Find("button.card-menu-trigger").Click();
+        var menuDisabled = cut.FindAll(".card-menu-items button[disabled]")
+            .Select(b => b.TextContent.Trim()).ToList();
+        Assert.That(menuDisabled, Is.EqualTo(new[] { "Export CSV", "Remove playlist" }),
+            "the menu actions disable too");
+    }
+
+    [Test]
+    public void Header_MoreActions_OpensWithTheSecondaryActions()
+    {
+        var cut = RenderHeader(showRefresh: true, failedCount: 2, withScan: true);
+        Assert.That(ButtonLabels(cut), Is.EqualTo("Download missing|Retry failed (2)|Refresh|More actions"),
+            "failed tracks promote their retry next to the primary action");
+
+        cut.Find("button.card-menu-trigger").Click();
+        var labels = cut.FindAll(".card-menu-items button")
+            .Select(b => b.TextContent.Trim()).ToList();
+        Assert.That(labels, Is.EqualTo(new[]
+        {
+            "Retry elsewhere", "Scan local files", "Export CSV", "Remove playlist",
+        }), "the menu carries the rest, in the order the old header row used");
+    }
+
+    [Test]
+    public void Header_MoreActions_EscapeClosesAndReturnsFocusToTheTrigger()
+    {
+        var cut = RenderHeader();
+        var trigger = cut.Find("button.card-menu-trigger");
+        trigger.Click();
+        Assert.That(cut.FindAll(".card-menu-items button"), Is.Not.Empty);
+        Assert.That(trigger.GetAttribute("aria-expanded"), Is.EqualTo("true"));
+
+        cut.Find(".card-menu").KeyDown(new KeyboardEventArgs { Key = "Escape" });
+
+        Assert.That(cut.FindAll(".card-menu-items"), Is.Empty, "Escape closes the menu");
+        Assert.That(cut.Find("button.card-menu-trigger").GetAttribute("aria-expanded"), Is.EqualTo("false"));
+        _ctx.JSInterop.VerifyFocusAsyncInvoke(1,
+            "Escape returns focus to the More actions trigger");
+    }
+
+    [Test]
+    public void Header_MoreActions_ArrowDownOpensTheMenuAndFocusesTheFirstItem()
+    {
+        var cut = RenderHeader();
+        cut.Find("button.card-menu-trigger")
+            .KeyDown(new KeyboardEventArgs { Key = "ArrowDown" });
+
+        Assert.That(cut.FindAll(".card-menu-items button"), Is.Not.Empty,
+            "ArrowDown on the trigger opens the menu for keyboard users");
+        Assert.That(_ctx.JSInterop.Invocations["melody.focusMenuItem"].Count, Is.EqualTo(1),
+            "focus moves into the menu instead of staying on the trigger");
+    }
+
+    [Test]
+    public void Header_MoreActions_RemoveItemHandsFocusToTheDialog()
+    {
+        var deleted = false;
+        var cut = RenderHeader(onDelete: () => deleted = true);
+        cut.Find("button.card-menu-trigger").Click();
+        cut.FindAll(".card-menu-items button")
+            .Single(b => b.TextContent.Trim() == "Remove playlist").Click();
+
+        Assert.That(deleted, Is.True, "the menu item fires the delete action");
+        Assert.That(_ctx.JSInterop.Invocations["melody.rememberModalTrigger"].Count, Is.EqualTo(1),
+            "the menu hands its trigger to the dialog close path");
+        Assert.That(_ctx.JSInterop.Invocations.Identifiers,
+            Does.Not.Contain("FocusAsync"),
+            "the covered trigger does not steal focus from the dialog");
     }
 }
