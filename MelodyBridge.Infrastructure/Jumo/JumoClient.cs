@@ -75,6 +75,7 @@ public sealed class JumoClient
 
     private readonly HttpClient _http;
     private readonly ILogger _logger;
+    private readonly Func<TimeSpan, CancellationToken, Task> _retryDelay;
     private readonly ECDiffieHellman _ecdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
     private readonly object _ecdhLock = new();
     private readonly string _session = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -83,12 +84,26 @@ public sealed class JumoClient
     private string? _publicKey;
 
     public JumoClient(HttpClient http, ILogger logger)
+        : this(http, logger, Task.Delay)
+    {
+    }
+
+    /// <summary>
+    /// Test seam: replaces the real wait between retries so a persistent
+    /// failure test does not wait out the production backoff. Production
+    /// code uses the public constructor and waits for real.
+    /// </summary>
+    internal JumoClient(HttpClient http, ILogger logger, Func<TimeSpan, CancellationToken, Task> retryDelay)
     {
         _http = http;
         _logger = logger;
+        _retryDelay = retryDelay ?? throw new ArgumentNullException(nameof(retryDelay));
     }
 
-    /// <summary>GET through the guarded API with decoding and 429/503 retries.</summary>
+    /// <summary>
+    /// GET through the guarded API with decoding, throttle retries
+    /// (429 and 503) and transient gateway retries (502 and 504).
+    /// </summary>
     public Task<ApiResponse> ApiGetAsync(string url, CancellationToken ct)
         => SendAsync(url, ct);
 
@@ -145,17 +160,23 @@ public sealed class JumoClient
                 raw = DecodePayload(response, raw, uri.AbsoluteUri, nonce);
             }
 
-            if ((int)response.StatusCode is 429 or 503 && attempt < MaxAttempts - 1)
+            // Retry throttling (429, 503) and transient gateway failures
+            // (502, 504) with the same bounded backoff. Gateway bodies are
+            // plain error pages, not encrypted throttle payloads, so the
+            // decode branch above stays limited to 429 and 503. Client
+            // errors (4xx other than 429) are never retried.
+            if ((int)response.StatusCode is 429 or 502 or 503 or 504 && attempt < MaxAttempts - 1)
             {
-                // Use the announced wait when there is one. A bare 503 has
-                // no Retry-After, so back off exponentially instead: one
-                // second is far too short for a busy limiter.
+                // Use the announced wait when there is one. A bare 503 or
+                // gateway failure has no Retry-After, so back off
+                // exponentially instead: one second is far too short for a
+                // busy limiter or a recovering gateway.
                 var retryAfter = (int?)response.Headers.RetryAfter?.Delta?.TotalSeconds;
                 var waitSeconds = retryAfter ?? Math.Min(MaxRetrySeconds, 1 << attempt);
                 var wait = TimeSpan.FromSeconds(Math.Clamp(waitSeconds, MinRetrySeconds, MaxRetrySeconds));
-                _logger.LogDebug("Jumo throttled ({Status}), waiting {Seconds:0}s before retry {Attempt}",
+                _logger.LogDebug("Jumo returned {Status}, waiting {Seconds:0}s before retry {Attempt}",
                     (int)response.StatusCode, wait.TotalSeconds, attempt + 1);
-                await Task.Delay(wait, ct);
+                await _retryDelay(wait, ct);
                 continue;
             }
 
