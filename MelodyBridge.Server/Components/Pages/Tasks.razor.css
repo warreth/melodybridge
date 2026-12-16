@@ -1,0 +1,109 @@
+/* Tasks page rows: one job per row inside a panel card. The meta grid
+   carries last run, duration and next run; on a phone it stacks to one
+   column so no value is squeezed or pushed off screen. */
+
+.tasks-section { margin-bottom: 1rem; }
+.tasks-notice { margin-bottom: 1rem; }
+.tasks-count { font-size: .82rem; }
+
+.tasks-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.task-row {
+    padding: .9rem 0;
+    border-top: 1px solid var(--border);
+    min-width: 0;
+}
+
+.task-row:first-child { border-top: 0; padding-top: 0; }
+.task-row:last-child { padding-bottom: 0; }
+
+.task-row-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+}
+
+.task-row-title { min-width: 0; }
+.task-row-title strong { display: block; }
+.task-row-title small {
+    display: block;
+    color: var(--muted);
+    margin-top: .15rem;
+    overflow-wrap: anywhere;
+}
+
+.task-progress-line {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    margin-top: .7rem;
+    min-width: 0;
+    font-size: .85rem;
+    color: var(--muted);
+}
+
+.task-progress-line .progress-track { flex: 1 1 auto; min-width: 0; }
+
+.task-meta {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .75rem 1rem;
+    margin: .8rem 0 0;
+}
+
+.task-meta dt {
+    font-size: .72rem;
+    color: var(--muted-2);
+    text-transform: uppercase;
+    letter-spacing: .04em;
+}
+
+.task-meta dd {
+    margin: .15rem 0 0;
+    font-size: .9rem;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.task-summary {
+    margin: .7rem 0 0;
+    font-size: .88rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.task-actions {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    flex-wrap: wrap;
+    margin-top: .8rem;
+}
+
+.task-trigger-note { font-size: .8rem; }
+.task-watcher-note { font-size: .82rem; margin: .7rem 0 0; }
+
+.tasks-api-note { color: var(--muted); margin: 0 0 .9rem; max-width: 720px; }
+
+.tasks-api-counts {
+    display: flex;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+}
+
+.tasks-api-count { display: flex; align-items: baseline; gap: .45rem; }
+.tasks-api-count strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.tasks-api-count span { color: var(--muted); font-size: .85rem; }
+
+@media (max-width: 900px) {
+    .task-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 560px) {
+    .task-meta { grid-template-columns: minmax(0, 1fr); }
+    .task-row-head { flex-direction: column; gap: .5rem; }
+}

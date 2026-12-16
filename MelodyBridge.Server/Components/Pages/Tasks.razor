@@ -1,0 +1,327 @@
+@page "/tasks"
+@using MelodyBridge.Application.Services.Tasks
+@using System.Globalization
+@inject ITaskRegistry Registry
+@implements IDisposable
+
+<PageTitle>Tasks - MelodyBridge</PageTitle>
+
+<section class="page-title">
+    <div>
+        <span class="eyebrow">System</span>
+        <div class="title-with-help">
+            <h1>Tasks</h1>
+            <HelpTip Path="guide.html#tasks" Text="Background jobs with their last run, duration and progress. Run a job now or stop a running one. Scheduled runs stay on their schedule." />
+        </div>
+        <p>Every background job in one place: what it does, when it last ran,
+            how long it took, and what happens next. Run a job now, or stop
+            one that is running. Scheduled runs keep their schedule.</p>
+    </div>
+    <div class="topbar-actions">
+        <button class="btn-modern secondary" @onclick="RefreshAsync" disabled="@refreshing">
+            <Icon Name="refresh" Size="14" /> @(refreshing ? "Refreshing..." : "Refresh")
+        </button>
+    </div>
+</section>
+
+@if (!string.IsNullOrEmpty(notice))
+{
+    <div class="hint-box tasks-notice" role="status">@notice</div>
+}
+
+@if (!string.IsNullOrEmpty(loadError))
+{
+    <div class="hint-box danger tasks-notice" role="alert">
+        Could not load the task list: @loadError
+    </div>
+}
+
+@if (snapshots.Count == 0 && string.IsNullOrEmpty(loadError))
+{
+    <section class="panel-card">
+        <EmptyState IconName="clock" Title="No background tasks yet">
+            <ChildContent>
+                <p>Background jobs show up here once they are registered. If this
+                    page stays empty after a restart, the task registry did not load.</p>
+            </ChildContent>
+        </EmptyState>
+    </section>
+}
+else
+{
+    <section class="panel-card tasks-section" aria-label="Tasks you can run">
+        <div class="panel-header">
+            <div>
+                <span class="eyebrow">Jobs</span>
+                <h2>Run now</h2>
+            </div>
+            <span class="text-muted tasks-count">@RunnableCount task@(RunnableCount == 1 ? "" : "s")</span>
+        </div>
+        <div class="tasks-list">
+            @foreach (var task in snapshots.Where(t => t.CanStart))
+            {
+                @TaskRow(task)
+            }
+        </div>
+    </section>
+
+    <section class="panel-card tasks-section" aria-label="Background loops">
+        <div class="panel-header">
+            <div>
+                <span class="eyebrow">Always on</span>
+                <h2>Background loops</h2>
+            </div>
+            <span class="text-muted tasks-count">@WatcherCount loop@(WatcherCount == 1 ? "" : "s")</span>
+        </div>
+        <div class="tasks-list">
+            @foreach (var task in snapshots.Where(t => !t.CanStart))
+            {
+                @TaskRow(task)
+            }
+        </div>
+    </section>
+
+    <section class="panel-card tasks-section" aria-label="API job queue">
+        <div class="panel-header">
+            <div>
+                <span class="eyebrow">External API</span>
+                <h2>API job queue</h2>
+            </div>
+            @if (apiQueue.Running > 0)
+            {
+                <StatusPill Variant="info" Pulse>Working</StatusPill>
+            }
+            else
+            {
+                <StatusPill Variant="neutral">Idle</StatusPill>
+            }
+        </div>
+        <p class="tasks-api-note">
+            Track requests from the v1 API queue here. One job runs at a time;
+            the rest wait. Worker last check:
+            @(apiQueue.WorkerHeartbeatUtc is { } beat ? FormatWhen(beat) : "not yet").
+        </p>
+        <div class="tasks-api-counts">
+            <div class="tasks-api-count">
+                <strong>@apiQueue.Queued</strong>
+                <span>queued</span>
+            </div>
+            <div class="tasks-api-count">
+                <strong>@apiQueue.Running</strong>
+                <span>running</span>
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    private IReadOnlyList<BackgroundTaskSnapshot> snapshots = Array.Empty<BackgroundTaskSnapshot>();
+    private ApiQueueSnapshot apiQueue = new(0, 0, null);
+    private string? loadError;
+    private string? notice;
+    private bool refreshing;
+    private Timer? _timer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Registry.Changed += OnRegistryChanged;
+        await RefreshAsync();
+        _timer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            await RefreshAsync();
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private void OnRegistryChanged() => _ = InvokeAsync(async () =>
+    {
+        await RefreshAsync();
+        StateHasChanged();
+    });
+
+    private async Task RefreshAsync()
+    {
+        refreshing = true;
+        try
+        {
+            snapshots = await Registry.GetSnapshotsAsync();
+            apiQueue = await Registry.GetApiQueueAsync();
+            loadError = null;
+        }
+        catch (Exception ex)
+        {
+            loadError = ex.Message;
+        }
+        finally
+        {
+            refreshing = false;
+        }
+    }
+
+    private async Task StartTask(string taskId)
+    {
+        notice = Registry.TryStart(taskId)
+            ? null
+            : "That task is already running, so it was not started again.";
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
+    private async Task StopTask(string taskId)
+    {
+        Registry.Stop(taskId);
+        notice = "Stopping. The run ends as cancelled once it notices.";
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
+    private int RunnableCount => snapshots.Count(t => t.CanStart);
+    private int WatcherCount => snapshots.Count(t => !t.CanStart);
+
+    private RenderFragment TaskRow(BackgroundTaskSnapshot task) => __builder =>
+    {
+        <article class="task-row" @key="task.Id">
+            <div class="task-row-head">
+                <div class="task-row-title">
+                    <strong>@task.Title</strong>
+                    <small>@task.Description</small>
+                </div>
+                <StatusPill Variant="@StateVariant(task)" Pulse="@(task.State == BackgroundTaskState.Running)">
+                    @task.StateText
+                </StatusPill>
+            </div>
+
+            @if (task.State == BackgroundTaskState.Running)
+            {
+                <div class="task-progress-line" aria-live="polite">
+                    @if (task.Progress is { Total: > 0 } progress)
+                    {
+                        <div class="progress-track" role="progressbar"
+                             aria-label="@task.Title progress"
+                             aria-valuemin="0" aria-valuemax="@progress.Total"
+                             aria-valuenow="@progress.Done"
+                             aria-valuetext="@ProgressText(progress)">
+                            <div class="progress-fill" style="width:@progress.Percent%"></div>
+                        </div>
+                        <span>@ProgressText(progress)</span>
+                    }
+                    else
+                    {
+                        <span class="spinner" aria-hidden="true"></span>
+                        <span>@(task.Progress?.Current ?? task.Progress?.Message ?? "Working...")</span>
+                    }
+                </div>
+            }
+
+            <dl class="task-meta">
+                <div>
+                    <dt>Last run</dt>
+                    <dd>@(task.LastStartedUtc is { } started ? FormatWhen(started) : "Never run")</dd>
+                </div>
+                <div>
+                    <dt>Last duration</dt>
+                    <dd>@FormatDuration(task.LastDuration)</dd>
+                </div>
+                <div>
+                    <dt>Next run</dt>
+                    <dd>
+                        @(task.NextRunUtc is { } next
+                            ? FormatWhen(next)
+                            : task.ScheduleLabel)
+                    </dd>
+                </div>
+                <div>
+                    <dt>@(task.IsWatcher ? "Last check" : "Schedule")</dt>
+                    <dd>
+                        @if (task.IsWatcher)
+                        {
+                            @(task.HeartbeatUtc is { } beat ? FormatWhen(beat) : "Not yet")
+                        }
+                        else
+                        {
+                            @task.ScheduleLabel
+                        }
+                    </dd>
+                </div>
+            </dl>
+
+            @if (!string.IsNullOrWhiteSpace(task.LastSummary))
+            {
+                <p class="task-summary">@task.LastSummary</p>
+            }
+
+            @if (task.CanStart)
+            {
+                <div class="task-actions">
+                    @if (task.State == BackgroundTaskState.Running)
+                    {
+                        <button class="btn-modern small ghost" @onclick="() => StopTask(task.Id)"
+                                aria-label="Stop @task.Title">
+                            <Icon Name="x" Size="14" /> Stop
+                        </button>
+                    }
+                    else
+                    {
+                        <button class="btn-modern small primary" @onclick="() => StartTask(task.Id)"
+                                aria-label="Run @task.Title now">
+                            <Icon Name="play" Size="14" /> Run now
+                        </button>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(task.LastTrigger))
+                    {
+                        <span class="text-muted task-trigger-note">
+                            Last run was @(task.LastTrigger == "manual" ? "started by hand" : "scheduled")
+                        </span>
+                    }
+                </div>
+            }
+            else
+            {
+                <p class="text-muted task-watcher-note">Runs on its own. @task.ScheduleLabel.</p>
+            }
+        </article>
+    };
+
+    private static string StateVariant(BackgroundTaskSnapshot task) => task.State switch
+    {
+        BackgroundTaskState.Running => "info",
+        BackgroundTaskState.Succeeded => "ok",
+        BackgroundTaskState.Failed => "err",
+        BackgroundTaskState.Cancelled => "warn",
+        _ => task.StateText == "Monitoring" ? "ok" : task.StateText == "Starting" ? "info" : "neutral",
+    };
+
+    private static string ProgressText(TaskProgress progress)
+    {
+        var text = $"{progress.Done} of {progress.Total}";
+        return string.IsNullOrWhiteSpace(progress.Current) ? text : $"{text}: {progress.Current}";
+    }
+
+    internal static string FormatWhen(DateTimeOffset at)
+    {
+        var local = at.ToLocalTime();
+        var elapsed = DateTimeOffset.UtcNow - at;
+        if (elapsed < TimeSpan.FromSeconds(45)) return "just now";
+        if (elapsed > TimeSpan.FromSeconds(-45) && elapsed < TimeSpan.FromMinutes(90))
+            return $"{(int)Math.Round(elapsed.TotalMinutes)} min ago";
+        return local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+    }
+
+    internal static string FormatDuration(TimeSpan? duration)
+    {
+        if (duration is not { } value) return "Never run";
+        if (value >= TimeSpan.FromHours(1))
+            return $"{(int)value.TotalHours} h {value.Minutes} min";
+        if (value >= TimeSpan.FromMinutes(1))
+            return $"{(int)value.TotalMinutes} min {value.Seconds} s";
+        if (value.TotalSeconds >= 10)
+            return $"{value.TotalSeconds:0} s";
+        return $"{value.TotalSeconds:0.#} s";
+    }
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+        Registry.Changed -= OnRegistryChanged;
+    }
+}
