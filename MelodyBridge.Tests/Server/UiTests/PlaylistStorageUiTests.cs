@@ -423,8 +423,7 @@ public class PlaylistStorageUiTests
             TimeSpan.FromSeconds(3));
     }
 
-    [Test]
-    public void Details_MovingFolderWithExistingFile_PromptsMoveOrLeave_AndMovesOnConfirm()
+    private string SeedPlaylistWithDownloadedFile()
     {
         var oldSub = Path.Combine(_music, "Late Night Drive");
         Directory.CreateDirectory(oldSub);
@@ -454,28 +453,140 @@ public class PlaylistStorageUiTests
             });
             db.SaveChanges();
         }
+        return existingFile;
+    }
 
+    private IRenderedComponent<PlaylistDetails> OpenFolderChangePrompt(string destRoot)
+    {
         var cut = RenderDetails();
-        var destRoot = Path.Combine(_root, "moved");
         Directory.CreateDirectory(destRoot);
         var custom = cut.FindAll(".storage-mode")
             .Single(mode => mode.TextContent.Contains("Custom folder"));
         custom.QuerySelector("input")!.Change(true);
         cut.Find(".storage-path input").Input(destRoot);
-
         cut.WaitForState(() => cut.Markup.Contains("Move existing files?"), TimeSpan.FromSeconds(4));
+        return cut;
+    }
 
-        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Move files").Click();
+    private static AngleSharp.Dom.IElement PromptButton(
+        IRenderedComponent<PlaylistDetails> cut, string label)
+        => cut.FindAll("button").Single(b => b.TextContent.Trim() == label);
+
+    [Test]
+    public void Details_MovingFolderWithExistingFile_PromptsMoveOrLeave_AndMovesOnConfirm()
+    {
+        var existingFile = SeedPlaylistWithDownloadedFile();
+        var destRoot = Path.Combine(_root, "moved");
+        var cut = OpenFolderChangePrompt(destRoot);
+
+        // The prompt renders after the save that opened it clears its
+        // in-flight flag. Rendering it with the flag still set leaves all
+        // three buttons disabled forever, because no later render runs.
+        foreach (var label in new[] { "Cancel", "Leave files behind", "Move files" })
+        {
+            Assert.That(PromptButton(cut, label).HasAttribute("disabled"), Is.False,
+                $"{label} must be clickable on the folder prompt");
+        }
+
+        PromptButton(cut, "Move files").Click();
 
         var expectedNew = Path.Combine(destRoot, "Late Night Drive", "song.mp3");
         cut.WaitForState(() => File.Exists(expectedNew) && !File.Exists(existingFile), TimeSpan.FromSeconds(4));
+        cut.WaitForState(() => !cut.Markup.Contains("Move existing files?"), TimeSpan.FromSeconds(4));
         Assert.Multiple(() =>
         {
             Assert.That(File.Exists(expectedNew), Is.True, "confirmed Move moved file on disk");
             Assert.That(File.Exists(existingFile), Is.False, "old file relocated");
             using var db = _factory.CreateDbContext();
             Assert.That(db.Tracks.Single().CurrentPath, Is.EqualTo(expectedNew));
+            Assert.That(db.Playlists.Single().TargetDirectory, Is.EqualTo(destRoot));
         });
+    }
+
+    [Test]
+    public void Details_FolderChangeCancel_ClosesPromptAndKeepsStoredFolder()
+    {
+        var existingFile = SeedPlaylistWithDownloadedFile();
+        var destRoot = Path.Combine(_root, "moved");
+        var cut = OpenFolderChangePrompt(destRoot);
+
+        PromptButton(cut, "Cancel").Click();
+
+        cut.WaitForState(() => !cut.Markup.Contains("Move existing files?"), TimeSpan.FromSeconds(4));
+        Assert.Multiple(() =>
+        {
+            Assert.That(File.Exists(existingFile), Is.True, "Cancel keeps the file in the old folder");
+            using var db = _factory.CreateDbContext();
+            Assert.That(db.Playlists.Single().TargetDirectory, Is.EqualTo(_music),
+                "Cancel writes no folder change");
+            Assert.That(db.Tracks.Single().CurrentPath, Is.EqualTo(existingFile));
+        });
+    }
+
+    [Test]
+    public void Details_FolderChangeLeaveBehind_SavesFolderAndKeepsFiles()
+    {
+        var existingFile = SeedPlaylistWithDownloadedFile();
+        var destRoot = Path.Combine(_root, "moved");
+        var cut = OpenFolderChangePrompt(destRoot);
+
+        PromptButton(cut, "Leave files behind").Click();
+
+        cut.WaitForState(() => !cut.Markup.Contains("Move existing files?"), TimeSpan.FromSeconds(4));
+        Assert.Multiple(() =>
+        {
+            Assert.That(File.Exists(existingFile), Is.True, "Leave behind keeps the file in the old folder");
+            using var db = _factory.CreateDbContext();
+            Assert.That(db.Playlists.Single().TargetDirectory, Is.EqualTo(destRoot),
+                "Leave behind still saves the new folder");
+            Assert.That(db.Tracks.Single().CurrentPath, Is.EqualTo(existingFile),
+                "Leave behind does not rewrite track paths");
+        });
+    }
+
+    [Test]
+    public void Details_AfterConfirmedMove_NavigatingToPlaylists_Loads()
+    {
+        var existingFile = SeedPlaylistWithDownloadedFile();
+        var destRoot = Path.Combine(_root, "moved");
+        var cut = OpenFolderChangePrompt(destRoot);
+
+        PromptButton(cut, "Move files").Click();
+        var expectedNew = Path.Combine(destRoot, "Late Night Drive", "song.mp3");
+        cut.WaitForState(() => File.Exists(expectedNew) && !File.Exists(existingFile), TimeSpan.FromSeconds(4));
+
+        // Navigating away disposes this page. The playlists page must then
+        // load on the moved state instead of losing the circuit.
+        cut.Dispose();
+        var list = _ctx.Render<Playlists>();
+        list.WaitForAssertion(() =>
+            Assert.That(list.Markup, Does.Contain("Late Night Drive")), TimeSpan.FromSeconds(4));
+    }
+
+    [Test]
+    public async Task Details_DisposingWhileDebouncedSavePending_DoesNotThrow()
+    {
+        SeedPlaylist(_music);
+        var cut = RenderDetails();
+        var destRoot = Path.Combine(_root, "moved");
+        Directory.CreateDirectory(destRoot);
+
+        var custom = cut.FindAll(".storage-mode")
+            .Single(mode => mode.TextContent.Contains("Custom folder"));
+        custom.QuerySelector("input")!.Change(true);
+        cut.Find(".storage-path input").Input(destRoot);
+
+        // Navigating away inside the debounce window disposes the page
+        // while its save timer is still pending.
+        cut.Instance.Dispose();
+        await Task.Delay(1200);
+
+        var unhandled = _ctx.Renderer.UnhandledException;
+        var first = await Task.WhenAny(unhandled, Task.Delay(500));
+        Assert.That(first, Is.Not.SameAs(unhandled),
+            unhandled.IsCompleted
+                ? $"disposing during the debounced save threw: {unhandled.Result}"
+                : "disposing during the debounced save must not throw");
     }
 
     [Test]
