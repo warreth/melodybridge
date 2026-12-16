@@ -110,10 +110,48 @@
 .archive-warning { margin: .75rem 0 0; }
 
 
-/* Compact playlist setup: status chips in the header, two-column fields,
-   rare overrides behind one disclosure. */
+/* Playlist setup: two-column fields behind the collapsed disclosure bar
+   above the tracks. The bar carries the title and the current values, so
+   the folded state still reads as settings, not as a mystery row. */
 .playlist-settings-card { margin-top: 1rem; }
 .playlist-settings-card .settings-head { align-items: flex-start; }
+.playlist-setup-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem .75rem;
+    min-height: 44px;
+    cursor: pointer;
+    list-style: none;
+    color: var(--text);
+}
+.playlist-setup-summary::-webkit-details-marker { display: none; }
+.playlist-setup-summary::after {
+    content: "+";
+    flex: 0 0 auto;
+    margin-left: auto;
+    font-weight: 600;
+    color: var(--muted);
+}
+.playlist-setup-details[open] .playlist-setup-summary::after { content: "-"; }
+.playlist-setup-summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+.playlist-setup-title { flex: 0 0 auto; font-size: 1rem; font-weight: 700; }
+.playlist-setup-summary-text {
+    flex: 1 1 12rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: .82rem;
+    font-weight: 400;
+}
+@media (max-width: 640px) {
+    .playlist-setup-summary-text { white-space: normal; }
+}
 
 /* One status sentence under the header: the verdict in words, with the
    downloaded count bold so the lead fact scans first. */

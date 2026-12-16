@@ -157,8 +157,8 @@ public class PlaylistsPageTests
             "the version busts the cache when the cover changes");
         Assert.That(img.GetAttribute("alt"), Is.EqualTo("Mosaic Mix"),
             "the image names the playlist for screen readers");
-        Assert.That(cover.QuerySelector(".playlist-verdict")!.TextContent, Does.Contain("Not downloaded"),
-            "a playlist with no downloads says so in its verdict sentence");
+        Assert.That(cover.QuerySelector(".playlist-verdict")!.TextContent.Trim(), Is.EqualTo("0/9"),
+            "a playlist with no downloads shows a zero fraction in its summary");
     }
 
     [Test]
@@ -707,7 +707,7 @@ public class PlaylistsPageTests
     }
 
     [Test]
-    public void Playlists_RowVerdict_SummarizesDownloadsFailuresAndProgress()
+    public void Playlists_RowVerdict_ShowsQuietFractionAndFailedCount()
     {
         SeedOnePlaylist("Complete Mix", 2, Platform.Spotify);
         SeedOnePlaylist("Partial Mix", 3, Platform.Spotify);
@@ -734,17 +734,23 @@ public class PlaylistsPageTests
         var complete = cut.FindAll(".entity-row")
             .Single(r => r.TextContent.Contains("Complete Mix"));
         Assert.That(complete.QuerySelector(".playlist-verdict")!.TextContent.Trim(),
-            Is.EqualTo("Complete"), "a finished playlist says so in one word");
-        Assert.That(complete.QuerySelector(".playlist-verdict")!.ClassList, Does.Contain("ok"));
+            Is.EqualTo("2/2"), "a finished playlist shows its fraction, nothing louder");
+        Assert.That(complete.QuerySelector(".playlist-verdict")!.ClassList,
+            Does.Not.Contain("ok").And.Not.Contain("warn").And.Not.Contain("err"),
+            "the summary carries no tone class and no color coding of its own");
+        Assert.That(complete.QuerySelectorAll(".progress-fill"), Is.Empty,
+            "the progress bar under the verdict is gone");
 
         var partialRow = cut.FindAll(".entity-row")
             .Single(r => r.TextContent.Contains("Partial Mix"));
         Assert.That(partialRow.QuerySelector(".playlist-verdict")!.TextContent.Trim(),
-            Is.EqualTo("1 of 3 downloaded (1 failed)"),
-            "the verdict folds the failed count into the same sentence");
-        Assert.That(partialRow.QuerySelector(".playlist-verdict")!.ClassList, Does.Contain("warn"));
-        Assert.That(partialRow.QuerySelector(".progress-fill")!.GetAttribute("style"),
-            Does.Contain("width:33%"), "the progress bar under the verdict matches the counts");
+            Is.EqualTo("1/3 · 1 failed"),
+            "the fraction plus the spelled-out failed count is the whole summary");
+        Assert.That(partialRow.QuerySelector(".verdict-failed")!.TextContent,
+            Does.Contain("1 failed"),
+            "the failed count is its own span, the one colored part of the summary");
+        Assert.That(partialRow.QuerySelectorAll(".progress-fill"), Is.Empty,
+            "no progress bar on a partial row either");
         Assert.That(partialRow.QuerySelector(".entity-row-meta")!.TextContent,
             Does.Contain("on disk"), "the meta line carries the size on disk");
     }

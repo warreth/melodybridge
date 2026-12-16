@@ -461,18 +461,34 @@ public class PlaylistDetailsQualityTests
     }
 
     [Test]
-    public void TracksPanel_RendersBeforeTheSettingsCard()
+    public void SetupDisclosure_SitsAboveTracks_AndStartsCollapsed()
     {
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-1"));
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Tracks (2)")), TimeSpan.FromSeconds(3));
 
-        Assert.That(cut.Markup.IndexOf("Tracks (2)", StringComparison.Ordinal),
-            Is.LessThan(cut.Markup.IndexOf("Playlist setup", StringComparison.Ordinal)),
-            "tracks come first, settings after");
-        Assert.That(cut.Markup.IndexOf("playlist-status-sentence", StringComparison.Ordinal),
+        var setupIndex = cut.Markup.IndexOf("Playlist setup", StringComparison.Ordinal);
+        Assert.That(setupIndex, Is.GreaterThanOrEqualTo(0),
+            "the setup disclosure is on the page");
+        Assert.That(setupIndex,
             Is.LessThan(cut.Markup.IndexOf("Tracks (2)", StringComparison.Ordinal)),
-            "the status sentence sits between the header and the tracks");
+            "the setup disclosure sits above the tracks, reachable without scrolling past them");
+        Assert.That(cut.Markup.IndexOf("playlist-status-sentence", StringComparison.Ordinal),
+            Is.LessThan(setupIndex),
+            "the status sentence sits between the header and the setup disclosure");
+
+        var details = cut.Find("details.playlist-setup-details");
+        Assert.That(details.HasAttribute("open"), Is.False,
+            "the setup starts folded away, so the tracks stay first on the page");
+        var summary = details.QuerySelector("summary.playlist-setup-summary");
+        Assert.That(summary, Is.Not.Null, "the disclosure bar is a summary row");
+        Assert.That(summary!.TextContent, Does.Contain("Playlist setup"));
+        Assert.That(summary.TextContent, Does.Contain("publishing on"),
+            "the folded bar shows the current values, not just a label");
+        Assert.That(summary.TextContent, Does.Contain("manual"),
+            "the folded bar names the sync schedule");
+        Assert.That(details.QuerySelectorAll("input").Count, Is.GreaterThan(0),
+            "the setup controls themselves live inside the disclosure");
     }
 
     [Test]

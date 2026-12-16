@@ -151,7 +151,6 @@ else
             var selectable = !playlist.IsSystem;
             var selected = selectable && selectedPlaylistIds.Contains(playlist.Id);
             var verdict = PlaylistVerdict(playlist, downloaded, failed, total, attention, run);
-            var verdictPercent = total > 0 ? downloaded * 100 / total : 0;
             <div class="entity-row @(selectionMode && selectable ? "selecting" : null) @(selected ? "selected" : null)" @key="playlist.Id">
                 @if (selectionMode)
                 {
@@ -214,15 +213,13 @@ else
                         </small>
                     </span>
                     <span class="entity-row-state">
-                        <span class="playlist-verdict @verdict.Tone" title="@verdict.Title">
-                            <span class="playlist-verdict-dot" aria-hidden="true"></span>@verdict.Text
-                        </span>
-                        @if (total > 0)
-                        {
-                            <span class="progress-track playlist-row-progress" aria-hidden="true">
-                                <span class="progress-fill" style="width:@verdictPercent%"></span>
-                            </span>
-                        }
+                        @* Quiet by design: the fraction is the summary, in the
+                           same muted small text as the meta column. Only a
+                           failed or review count keeps a color, and it is
+                           spelled out in words, so color never works alone.
+                           Rare states (sync failed, partial sync, live run)
+                           ride along as visually hidden words plus the title. *@
+                        <span class="playlist-verdict" title="@verdict.Title">@if (verdict.HiddenPrefix is { } hiddenPrefix) { <span class="visually-hidden">@hiddenPrefix</span> }<span>@verdict.Text</span>@if (verdict.FailedText is { } failedText) { <span class="verdict-failed"> · @failedText</span> }@if (verdict.ReviewText is { } reviewText) { <span> · @reviewText</span> }</span>
                     </span>
                     <span class="entity-row-meta">
                         <span>@(sizeBytes > 0 ? $"{TrackDisplay.Size(sizeBytes)} on disk" : "Nothing on disk")</span>
@@ -1316,43 +1313,47 @@ else
     private static string QualityLabel(string preferredFormat) => QualityPresets.LabelFor(preferredFormat);
 
     /// <summary>
-    /// The one verdict sentence a row carries. Every fact the old pill
-    /// stack showed (downloaded count, failures, reviews, a partial or
-    /// failed sync) folds into the sentence or its parenthetical, so the
-    /// row stays one line of height at desktop width.
+    /// The quiet summary a row carries: a plain downloaded fraction, with
+    /// the failed and review counts spelled out in words after it.
+    /// No sentence, no dot, no progress bar: the overview stays scannable
+    /// at a glance and the counts do the talking. States the fraction
+    /// cannot say on its own (a failed or partial sync, a live run) ride
+    /// along as a hidden prefix for screen readers plus the title, so
+    /// nothing important is conveyed by color alone.
     /// </summary>
-    private static (string Text, string Tone, string? Title) PlaylistVerdict(
+    private static (string Text, string? FailedText, string? ReviewText, string? Title, string? HiddenPrefix) PlaylistVerdict(
         PlaylistEntity playlist, int downloaded, int failed, int total, int attention,
         Application.Services.DownloadRun? run)
     {
         if (run is { State: Application.Services.DownloadRunState.Running })
-            return ($"{run.Percent}% downloading", "warn", $"Downloading: {run.Done} of {run.Total} done");
+            return ($"{run.Percent}%", null, null, $"Downloading: {run.Done} of {run.Total} done", "Downloading ");
         if (run is { State: Application.Services.DownloadRunState.Paused })
-            return ("Paused", "warn", "Download paused");
+            return ("Paused", null, null, "Download paused", null);
 
         var review = Math.Max(0, attention - failed);
-        var parts = new List<string>();
-        if (failed > 0) parts.Add($"{failed} failed");
-        if (review > 0) parts.Add($"{review} to review");
-        var suffix = parts.Count > 0 ? $" ({string.Join(", ", parts)})" : string.Empty;
+        var failedText = failed > 0 ? $"{failed} failed" : null;
+        var reviewText = review > 0 ? $"{review} to review" : null;
 
         if (playlist.LastSyncStatus == SyncStatus.Failed)
-            return ($"Sync failed{suffix}", "err", "The last source sync failed");
+            return (FractionText(downloaded, total), failedText, reviewText,
+                "The last source sync failed", "Sync failed, ");
 
         var partial = !string.IsNullOrWhiteSpace(playlist.SyncWarning)
             || playlist.LastSyncStatus == SyncStatus.CompletedWithWarning;
-        if (partial) parts.Insert(0, "partial sync");
-        suffix = parts.Count > 0 ? $" ({string.Join(", ", parts)})" : string.Empty;
+        var hiddenPrefix = partial ? "Partial sync, " : null;
         var partialTitle = playlist.SyncWarning is { Length: > 0 } warning ? warning : null;
 
         if (total > 0 && downloaded == total && !partial)
-            return ($"Complete{suffix}", review > 0 ? "warn" : "ok", "All tracks downloaded");
-        if (total == 0)
-            return ($"No tracks{suffix}", "neutral", partialTitle);
-        if (downloaded == 0)
-            return ($"Not downloaded{suffix}", "neutral", partialTitle);
-        return ($"{downloaded} of {total} downloaded{suffix}", "warn", partialTitle);
+            return (FractionText(downloaded, total), failedText, reviewText,
+                "All tracks downloaded", null);
+        return (FractionText(downloaded, total), failedText, reviewText,
+            partialTitle, hiddenPrefix);
     }
+
+    /// <summary>Downloaded over total as a plain fraction; an empty
+    /// playlist has no fraction to show, so it says so in words.</summary>
+    private static string FractionText(int downloaded, int total)
+        => total > 0 ? $"{downloaded}/{total}" : "No tracks";
 
     /// <summary>Sync date for the row meta line: readable, or why there is none.</summary>
     private static string SyncDateLabel(PlaylistEntity playlist)
