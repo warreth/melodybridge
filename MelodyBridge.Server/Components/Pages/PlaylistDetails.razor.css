@@ -18,6 +18,27 @@
     gap: .3rem;
 }
 
+/* Numeric cells stay on one line: the numbers are facts a user scans
+   down a column, and a wrapped "1411 / kbps" breaks that scan. The
+   columns get the width their longest values need (bitrate widest),
+   the actions column gives a little back, and below the width the
+   columns need the table scrolls in its wrap instead of wrapping
+   the numbers. Phones hide these columns entirely (shared app.css). */
+::deep .track-table td.col-duration,
+::deep .track-table td.col-size,
+::deep .track-table td.col-bitrate,
+::deep .track-table td.col-rate,
+::deep .track-table td.col-format {
+    white-space: nowrap;
+}
+@media (min-width: 721px) {
+    ::deep .track-table { min-width: 62rem; }
+    ::deep .track-table .col-size { width: 4.75rem; }
+    ::deep .track-table .col-bitrate { width: 5.25rem; }
+    ::deep .track-table .col-rate { width: 5rem; }
+    ::deep .track-table .col-actions { width: 11.5rem; }
+}
+
 /* Tracks header: the filter input plus the needs-attention chip. */
 .track-filters {
     display: flex;
