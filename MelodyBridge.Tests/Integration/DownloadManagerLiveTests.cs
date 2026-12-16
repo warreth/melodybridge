@@ -233,6 +233,7 @@ public class DownloadManagerLiveTests
         {
             var manager = _app.DownloadManager;
             var started = System.Diagnostics.Stopwatch.StartNew();
+            var logCountBefore = _app.Logs.Snapshot().Count;
             var path = await manager.DownloadTrackAsync(
                 new TrackQuery("Rick Astley", "Never Gonna Give You Up",
                     new DownloadQuality(AudioFormat.Opus, MinKbps: 300),
@@ -240,8 +241,11 @@ public class DownloadManagerLiveTests
                 _outDir, "mb-live-opus-impossible");
 
             var impossibleFailure = manager.LastFailure("mb-live-opus-impossible");
-            if (impossibleFailure?.Contains("300 kbps minimum", StringComparison.Ordinal) != true)
-                SkipWhenYouTubeRefused(impossibleFailure);
+            // Only this download's log lines count (the host keeps logs for
+            // the whole fixture): a bot-check here waits out the 90s
+            // cooldown before yt-dlp reports the floor, so the elapsed
+            // bound below cannot hold and the test skips as refused.
+            SkipWhenYouTubeRefused(impossibleFailure, logCountBefore);
             Assert.Multiple(() =>
             {
                 Assert.That(path, Is.Null);
@@ -260,18 +264,23 @@ public class DownloadManagerLiveTests
     }
 
     /// <summary>Skip a live YouTube check when the runner's IP was refused.</summary>
-    private void SkipWhenYouTubeRefused(string? failure)
+    private void SkipWhenYouTubeRefused(string? failure, int logCountBefore = 0)
     {
         if ((failure is not null && IsYouTubeBotCheck(failure))
-            || _app.Logs.Snapshot().Any(IsYouTubeBotCheck))
+            || _app.Logs.Snapshot().Skip(logCountBefore).Any(IsYouTubeBotCheck))
         {
             Assert.Ignore("YouTube refused this runner: " + (failure ?? "see the live test log"));
         }
     }
 
-    private static bool IsYouTubeBotCheck(string error) =>
+    // Internal for the offline bot-check tests. "YouTube bot-check" matches
+    // the recovery log lines YtDlpProcess writes before its cooldown retry;
+    // after a recovered extraction the failure text no longer carries the
+    // yt-dlp bot-check wording.
+    internal static bool IsYouTubeBotCheck(string error) =>
         error.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase)
         || error.Contains("not a bot", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("YouTube bot-check", StringComparison.OrdinalIgnoreCase)
         || error.Contains("429", StringComparison.OrdinalIgnoreCase)
         || error.Contains("Too Many Requests", StringComparison.OrdinalIgnoreCase);
 

@@ -1,4 +1,5 @@
 using MelodyBridge.Infrastructure.Downloaders;
+using MelodyBridge.Tests.Integration;
 
 namespace MelodyBridge.Tests.Infrastructure;
 
@@ -74,6 +75,28 @@ public class YtDlpBotCheckTests
     [Test]
     public void BotCheck_StraightQuoteMessage_IsDetected()
         => Assert.That(YtDlpProcess.IsBotCheckFailure(BotCheckStraightQuoteStderr), Is.True);
+
+    [Test]
+    public void BotCheckRecoveryLogLines_AreDetectedByTheLiveSkipHelper()
+    {
+        // The exact lines YtDlpProcess logs before the cooldown retry and
+        // before the alternate-client retry. After a recovered extraction
+        // the failure text carries none of the yt-dlp bot-check wording,
+        // so the live tests can only recognise a refused runner from
+        // these log lines.
+        Assert.Multiple(() =>
+        {
+            Assert.That(DownloadManagerLiveTests.IsYouTubeBotCheck(
+                "Warning: YtDlpDownloader: YouTube bot-check during yt-dlp extraction; " +
+                "waiting 90 seconds before retrying at full quality"), Is.True);
+            Assert.That(DownloadManagerLiveTests.IsYouTubeBotCheck(
+                "Warning: YtDlpDownloader: YouTube bot-check persists after the cooldown; " +
+                "retrying with player_client=tv_simply as a last resort"), Is.True);
+            Assert.That(DownloadManagerLiveTests.IsYouTubeBotCheck(
+                "yt-dlp found no audio at or above the requested 300 kbps minimum"), Is.False,
+                "the floor message alone must not skip: no bot-check, no skip");
+        });
+    }
 
     [Test]
     public void PrivateAndDeletedVideos_AreNotBotChecks()
