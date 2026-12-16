@@ -176,11 +176,16 @@ public sealed class TwoWaySyncTask(
 /// Auto sync: one pass over the playlists and liked sources with
 /// auto-sync on. The scheduled cycle only takes due playlists; a manual
 /// run forces every enabled one through the same per-playlist steps.
+/// The cycle lives on the hosted service, which DI registers as
+/// IHostedService only, so it is picked out of the hosted services.
 /// </summary>
 public sealed class AutoSyncTask(
-    AutoSyncBackgroundService autoSync,
+    IEnumerable<Microsoft.Extensions.Hosting.IHostedService> hostedServices,
     LoopHeartbeatStore heartbeats) : IBackgroundTask
 {
+    private readonly AutoSyncBackgroundService? _autoSync =
+        hostedServices.OfType<AutoSyncBackgroundService>().FirstOrDefault();
+
     public string Id => "auto-sync";
     public string Title => "Auto sync";
     public string Description =>
@@ -188,12 +193,14 @@ public sealed class AutoSyncTask(
     public bool CanStart => true;
     public string ScheduleLabel => "Checks every minute";
 
-    public bool IsRunningExternally => autoSync.IsCycleRunning;
+    public bool IsRunningExternally => _autoSync?.IsCycleRunning == true;
 
     public async Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
     {
+        if (_autoSync is null)
+            throw new InvalidOperationException("The auto-sync service is not available in this host.");
         progress.Report(new TaskProgress(0, 0, "Syncing due playlists and liked sources", null));
-        var result = await autoSync.RunCycleAsync(ct, forceAll: true);
+        var result = await _autoSync.RunCycleAsync(ct, forceAll: true);
         if (result.SkippedBecauseRunning)
             throw new InvalidOperationException("An auto-sync pass is already running.");
         return new TaskRunResult(AutoSyncBackgroundService.CycleSummary(result));
