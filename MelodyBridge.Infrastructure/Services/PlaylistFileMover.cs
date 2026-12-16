@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Files;
+using MelodyBridge.Infrastructure.Tagging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -63,7 +64,7 @@ public sealed class PlaylistFileMover
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var paths = await db.Tracks.AsNoTracking()
             .Where(t => t.PlaylistEntityId == playlistId
-                && t.DownloadStatus == "downloaded"
+                && (t.DownloadStatus == "downloaded" || t.DownloadStatus == "upgradeable")
                 && t.CurrentPath != null)
             .Select(t => t.CurrentPath!)
             .ToListAsync(ct);
@@ -104,7 +105,7 @@ public sealed class PlaylistFileMover
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var tracks = await db.Tracks
             .Where(t => t.PlaylistEntityId == playlistId
-                && t.DownloadStatus == "downloaded")
+                && (t.DownloadStatus == "downloaded" || t.DownloadStatus == "upgradeable"))
             .ToListAsync(ct);
 
         var canRelocatePrimary = moveFiles && FileRelocator.CanMove(oldFolder, newFolder);
@@ -114,11 +115,8 @@ public sealed class PlaylistFileMover
         {
             Directory.CreateDirectory(newFolder!);
 
-            var otherPaths = (await db.Tracks.AsNoTracking()
-                    .Where(t => t.PlaylistEntityId != playlistId && t.CurrentPath != null)
-                    .Select(t => t.CurrentPath!)
-                    .ToListAsync(ct))
-                .ToHashSet(FileRelocator.PathComparer);
+            var otherPaths = await SharedPathsAsync(
+                db, playlistId, tracks.Select(t => t.Id).ToHashSet(), ct);
 
             // Track already-moved primary paths within this playlist so duplicate rows
             // inside the same playlist follow the single relocated file.
@@ -126,77 +124,133 @@ public sealed class PlaylistFileMover
 
             const int SaveEvery = 20;
             var unsaved = 0;
+            var movedSourcePaths = new List<string>();
 
-            foreach (var track in tracks)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                var oldPath = track.CurrentPath;
-                if (string.IsNullOrWhiteSpace(oldPath) || !FileRelocator.IsUnder(oldPath, oldFolder!))
+                foreach (var track in tracks)
                 {
-                    skipped++;
-                    continue;
-                }
-
-                if (samePlaylistMoved.TryGetValue(oldPath, out var existingTarget))
-                {
-                    track.CurrentPath = existingTarget;
-                    relocatedTracks.Add(track);
-                    unsaved++;
-                    continue;
-                }
-
-                if (!File.Exists(oldPath))
-                {
-                    skipped++;
-                    continue;
-                }
-
-                try
-                {
-                    var relative = Path.GetRelativePath(oldFolder!, oldPath);
-                    var candidate = Path.Combine(newFolder!, relative);
-                    var destDir = Path.GetDirectoryName(candidate) ?? newFolder!;
-                    Directory.CreateDirectory(destDir);
-                    var destination = File.Exists(candidate)
-                        ? FileMove.UniqueTarget(destDir, Path.GetFileName(candidate))
-                        : candidate;
-
-                    if (otherPaths.Contains(oldPath))
+                    ct.ThrowIfCancellationRequested();
+                    var oldPath = track.CurrentPath;
+                    if (string.IsNullOrWhiteSpace(oldPath) || !FileRelocator.IsUnder(oldPath, oldFolder!))
                     {
-                        // Shared with another playlist: never move out from under them.
-                        LinkOrVerifiedCopy(oldPath, destination);
-                        copiedShared++;
-                    }
-                    else
-                    {
-                        FileMove.MoveVerifiedAcrossDevices(oldPath, destination);
-                        moved++;
+                        skipped++;
+                        continue;
                     }
 
-                    samePlaylistMoved[oldPath] = destination;
-                    track.CurrentPath = destination;
-                    relocatedTracks.Add(track);
-                    unsaved++;
-
-                    if (unsaved >= SaveEvery)
+                    if (samePlaylistMoved.TryGetValue(oldPath, out var existingTarget))
                     {
-                        await db.SaveChangesAsync(ct);
-                        unsaved = 0;
+                        track.CurrentPath = existingTarget;
+                        relocatedTracks.Add(track);
+                        unsaved++;
+                        continue;
+                    }
+
+                    try
+                    {
+                        var relative = Path.GetRelativePath(oldFolder!, oldPath);
+                        var candidate = Path.Combine(newFolder!, relative);
+                        var destDir = Path.GetDirectoryName(candidate) ?? newFolder!;
+                        Directory.CreateDirectory(destDir);
+
+                        var sourceExists = File.Exists(oldPath);
+                        var candidateExists = File.Exists(candidate);
+                        var isShared = otherPaths.Contains(oldPath);
+                        string destination;
+                        if (candidateExists && sourceExists && _hardLinks.SameFile(oldPath, candidate))
+                        {
+                            // An interrupted attempt already put the file at the
+                            // destination (a link for a shared file): reuse it
+                            // instead of creating a numbered duplicate.
+                            destination = candidate;
+                            if (isShared)
+                            {
+                                copiedShared++;
+                            }
+                            else
+                            {
+                                File.Delete(oldPath);
+                                moved++;
+                            }
+                        }
+                        else if (!sourceExists && candidateExists && TagMatches(track, candidate))
+                        {
+                            // An interrupted attempt moved the file but its row
+                            // update was lost. The tag proves the destination
+                            // holds this track, so the retry adopts it.
+                            destination = candidate;
+                            moved++;
+                        }
+                        else if (!sourceExists)
+                        {
+                            skipped++;
+                            continue;
+                        }
+                        else
+                        {
+                            destination = candidateExists
+                                ? FileMove.UniqueTarget(destDir, Path.GetFileName(candidate))
+                                : candidate;
+
+                            if (isShared)
+                            {
+                                // Shared with another playlist: never move out from under them.
+                                LinkOrVerifiedCopy(oldPath, destination);
+                                copiedShared++;
+                            }
+                            else
+                            {
+                                FileMove.MoveVerifiedAcrossDevices(oldPath, destination);
+                                moved++;
+                            }
+                        }
+
+                        samePlaylistMoved[oldPath] = destination;
+                        track.CurrentPath = destination;
+                        relocatedTracks.Add(track);
+                        movedSourcePaths.Add(oldPath);
+                        unsaved++;
+
+                        if (unsaved >= SaveEvery)
+                        {
+                            await db.SaveChangesAsync(ct);
+                            unsaved = 0;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        errors.Add($"{Path.GetFileName(oldPath)}: {ex.Message}");
+                        _logger.LogWarning(ex,
+                            "Failed to relocate '{OldPath}' for playlist {PlaylistId}", oldPath, playlistId);
                     }
                 }
-                catch (Exception ex)
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Files that already moved must not lose their row update just
+                // because the batch save had not come due yet.
+                if (unsaved > 0)
                 {
-                    failed++;
-                    errors.Add($"{Path.GetFileName(oldPath)}: {ex.Message}");
-                    _logger.LogWarning(ex,
-                        "Failed to relocate '{OldPath}' for playlist {PlaylistId}", oldPath, playlistId);
+                    try
+                    {
+                        await db.SaveChangesAsync(CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex,
+                            "Could not save the moved rows of playlist {PlaylistId} after cancellation",
+                            playlistId);
+                    }
                 }
+                PruneEmptyChangedFolders(movedSourcePaths, oldFolder!);
+                throw;
             }
 
             if (unsaved > 0)
                 await db.SaveChangesAsync(ct);
 
-            CleanupEmptyFolders(oldFolder!);
+            PruneEmptyChangedFolders(movedSourcePaths, oldFolder!);
         }
 
         // Rename secondary playlist-layout archive subfolders when the playlist is renamed and files move.
@@ -271,6 +325,7 @@ public sealed class PlaylistFileMover
         var copies = await db.TrackArchiveCopies
             .Where(c => trackIds.Contains(c.TrackId) && c.Path != null)
             .ToListAsync(ct);
+        var sharedPaths = await SharedPathsAsync(db, playlistId, trackIds, ct);
 
         var relocatedCount = 0;
 
@@ -281,15 +336,22 @@ public sealed class PlaylistFileMover
             if (!Directory.Exists(oldSub) || FileRelocator.PathsEqual(oldSub, newSub))
                 continue;
 
+            var movedSources = new List<string>();
+
             foreach (var track in tracks)
             {
                 if (track.ArchivePath is { Length: > 0 } ap && FileRelocator.IsUnder(ap, oldSub) && File.Exists(ap))
                 {
                     try
                     {
-                        var target = FileMove.UniqueTarget(newSub, Path.GetFileName(ap));
-                        FileMove.MoveVerifiedAcrossDevices(ap, target);
+                        Directory.CreateDirectory(newSub);
+                        var candidate = Path.Combine(newSub, Path.GetFileName(ap));
+                        var target = File.Exists(candidate) && !_hardLinks.SameFile(ap, candidate)
+                            ? FileMove.UniqueTarget(newSub, Path.GetFileName(candidate))
+                            : candidate;
+                        RelocateArchiveFile(ap, target, sharedPaths.Contains(ap));
                         track.ArchivePath = target;
+                        movedSources.Add(ap);
                         relocatedCount++;
                     }
                     catch (Exception ex)
@@ -309,12 +371,13 @@ public sealed class PlaylistFileMover
                     var relative = Path.GetRelativePath(oldSub, cp);
                     var candidate = Path.Combine(newSub, relative);
                     Directory.CreateDirectory(Path.GetDirectoryName(candidate)!);
-                    var target = File.Exists(candidate)
+                    var target = File.Exists(candidate) && !_hardLinks.SameFile(cp, candidate)
                         ? FileMove.UniqueTarget(Path.GetDirectoryName(candidate)!, Path.GetFileName(candidate))
                         : candidate;
-                    FileMove.MoveVerifiedAcrossDevices(cp, target);
+                    RelocateArchiveFile(cp, target, sharedPaths.Contains(cp));
                     copy.Path = target;
                     copy.UpdatedAt = DateTime.UtcNow;
+                    movedSources.Add(cp);
                     relocatedCount++;
                 }
                 catch (Exception ex)
@@ -323,7 +386,7 @@ public sealed class PlaylistFileMover
                 }
             }
 
-            CleanupEmptyFolders(oldSub);
+            PruneEmptyChangedFolders(movedSources, oldSub);
         }
 
         if (relocatedCount > 0)
@@ -401,28 +464,97 @@ public sealed class PlaylistFileMover
         return SHA256.HashData(stream);
     }
 
-    private void CleanupEmptyFolders(string root)
+    /// <summary>
+    /// Every path another playlist still references: primary paths, legacy
+    /// archive paths and named archive copies. A file found here must never
+    /// be moved out from under the row that references it.
+    /// </summary>
+    private static async Task<HashSet<string>> SharedPathsAsync(
+        MelodyBridgeDbContext db, string playlistId, IReadOnlyCollection<int> ownTrackIds,
+        CancellationToken ct)
     {
-        if (!Directory.Exists(root)) return;
-        try
+        var paths = new HashSet<string>(FileRelocator.PathComparer);
+        var others = await db.Tracks.AsNoTracking()
+            .Where(t => t.PlaylistEntityId != playlistId)
+            .Select(t => new { t.CurrentPath, t.ArchivePath })
+            .ToListAsync(ct);
+        foreach (var other in others)
         {
-            foreach (var dir in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
-                .OrderByDescending(p => p.Length))
-            {
-                try { Directory.Delete(dir, recursive: false); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-            if (!Directory.EnumerateFileSystemEntries(root).Any())
-            {
-                try { Directory.Delete(root, recursive: false); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
+            if (!string.IsNullOrWhiteSpace(other.CurrentPath)) paths.Add(other.CurrentPath);
+            if (!string.IsNullOrWhiteSpace(other.ArchivePath)) paths.Add(other.ArchivePath);
         }
-        catch (Exception ex)
+
+        var copies = await db.TrackArchiveCopies.AsNoTracking()
+            .Where(c => c.Path != null)
+            .Select(c => new { c.TrackId, c.Path })
+            .ToListAsync(ct);
+        foreach (var copy in copies)
         {
-            _logger.LogDebug(ex, "Could not clean up empty directory {Root}", root);
+            if (ownTrackIds.Contains(copy.TrackId)) continue;
+            if (!string.IsNullOrWhiteSpace(copy.Path)) paths.Add(copy.Path!);
+        }
+        return paths;
+    }
+
+    private static bool TagMatches(TrackEntity track, string candidate)
+    {
+        if (string.IsNullOrWhiteSpace(track.MelodyId)) return false;
+        var tag = TaglibHelper.ReadMelodyId(candidate);
+        return string.Equals(tag, track.MelodyId, StringComparison.Ordinal);
+    }
+
+    /// <summary>Moves one archive file to its renamed home, or links it there
+    /// when another row still references the source path.</summary>
+    private void RelocateArchiveFile(string source, string target, bool isShared)
+    {
+        if (FileRelocator.PathsEqual(source, target)) return;
+        if (_hardLinks.SameFile(source, target))
+        {
+            // The destination already names the same bytes. An unshared move
+            // still owes the old folder its cleanup; a shared one keeps it.
+            if (!isShared) File.Delete(source);
+            return;
+        }
+        if (isShared)
+            LinkOrVerifiedCopy(source, target);
+        else
+            FileMove.MoveVerifiedAcrossDevices(source, target);
+    }
+
+    /// <summary>
+    /// Prunes the folders the given moved files came from, bottom up, up to
+    /// and including the stop folder. Only ancestors of a moved file are
+    /// touched: an unrelated empty folder under the old folder stays put,
+    /// and a folder that still holds files stops the climb.
+    /// </summary>
+    private static void PruneEmptyChangedFolders(IEnumerable<string> changedFiles, string stopFolder)
+    {
+        foreach (var file in changedFiles.Distinct(FileRelocator.PathComparer))
+            PruneEmptyAncestors(file, stopFolder);
+    }
+
+    private static void PruneEmptyAncestors(string filePath, string stopFolder)
+    {
+        var stop = PlaylistRules.TrimTrailingSeparators(Path.GetFullPath(stopFolder));
+        var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        while (!string.IsNullOrEmpty(dir))
+        {
+            if (!FileRelocator.PathsEqual(dir, stop) && !FileRelocator.IsUnder(dir, stop))
+                return;
+            try
+            {
+                Directory.Delete(dir, recursive: false);
+            }
+            catch (IOException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
+            if (FileRelocator.PathsEqual(dir, stop)) return;
+            dir = Path.GetDirectoryName(dir);
         }
     }
 }
