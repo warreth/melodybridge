@@ -48,10 +48,20 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
     }
 
     private readonly AsyncLocal<MediaServerSyncReport?> _lastReport = new();
+    private MediaServerSyncReport? _lastReportFallback;
+
+    // The AsyncLocal keeps concurrent syncs on separate flows apart. The
+    // fallback covers the caller that awaits a sync and then reads the
+    // report on its own flow, where the AsyncLocal value set inside the
+    // sync is not visible.
     public MediaServerSyncReport? LastReport
     {
-        get => _lastReport.Value;
-        private set => _lastReport.Value = value;
+        get => _lastReport.Value ?? _lastReportFallback;
+        private set
+        {
+            _lastReport.Value = value;
+            _lastReportFallback = value;
+        }
     }
 
     public SubsonicSync(HttpClient http, ILogger<SubsonicSync> logger, INavidromeSettings settings)
