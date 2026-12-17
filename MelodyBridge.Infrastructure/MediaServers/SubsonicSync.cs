@@ -47,8 +47,12 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
             new List<string> { id }, ct);
     }
 
-    private MediaServerSyncReport? _lastReport;
-    public MediaServerSyncReport? LastReport => _lastReport;
+    private readonly AsyncLocal<MediaServerSyncReport?> _lastReport = new();
+    public MediaServerSyncReport? LastReport
+    {
+        get => _lastReport.Value;
+        private set => _lastReport.Value = value;
+    }
 
     public SubsonicSync(HttpClient http, ILogger<SubsonicSync> logger, INavidromeSettings settings)
     {
@@ -160,11 +164,11 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
             string? best = null;
             foreach (var song in songs.EnumerateArray())
             {
-                var title = song.GetProperty("title").GetString();
-                if (!string.Equals(title, track.Title, StringComparison.OrdinalIgnoreCase)) continue;
-                var artist = song.TryGetProperty("artist", out var a) ? a.GetString() : null;
-                if (!string.IsNullOrEmpty(track.Artist)
-                    && !string.Equals(artist, track.Artist, StringComparison.OrdinalIgnoreCase)) continue;
+                var title = song.GetProperty("title").GetString()?.Trim();
+                if (!string.Equals(title, track.Title?.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+                var artist = song.TryGetProperty("artist", out var a) ? a.GetString()?.Trim() : null;
+                if (!string.IsNullOrWhiteSpace(track.Artist) && !ArtistsMatch(artist, track.Artist))
+                    continue;
 
                 // Archive-source targets must resolve the exact file, not
                 // the first song with the same title and artist.
@@ -215,7 +219,8 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
             {
                 foreach (var row in items.EnumerateArray())
                 {
-                    if (row.GetProperty("name").GetString() == name)
+                    var rowName = row.GetProperty("name").GetString()?.Trim();
+                    if (string.Equals(rowName, name.Trim(), StringComparison.OrdinalIgnoreCase))
                     {
                         existingId = row.GetProperty("id").GetString();
                         break;
@@ -234,7 +239,7 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
                 _logger.LogWarning(
                     "Subsonic sync for '{Name}': no track resolved out of {Unresolved}; playlist left untouched",
                     name, unresolved.Count);
-                _lastReport = new MediaServerSyncReport(0, unresolved.ToArray(), null,
+                LastReport = new MediaServerSyncReport(0, unresolved.ToArray(), null,
                     $"no track resolved ({unresolved.Count} failed); playlist left untouched",
                     Succeeded: false);
                 return;
@@ -247,7 +252,7 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
                 var updateUrl = AuthUrl(baseUrl, username, password, "createPlaylist",
                     $"&playlistId={Uri.EscapeDataString(existingId)}{songParams}");
                 await GetJsonAsync(updateUrl, ct);
-                _lastReport = new MediaServerSyncReport(songIds.Count, unresolved.ToArray(),
+                LastReport = new MediaServerSyncReport(songIds.Count, unresolved.ToArray(),
                     existingId, "Updated existing playlist");
                 return;
             }
@@ -258,13 +263,13 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
             var root = await GetJsonAsync(createUrl, ct);
             var id = root.TryGetProperty("playlist", out var pl) && pl.TryGetProperty("id", out var pid)
                 ? pid.GetString() : null;
-            _lastReport = new MediaServerSyncReport(songIds.Count, unresolved.ToArray(),
+            LastReport = new MediaServerSyncReport(songIds.Count, unresolved.ToArray(),
                 id, "Created playlist");
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to call the Subsonic API to upsert playlist");
-            _lastReport = new MediaServerSyncReport(songIds.Count, unresolved.ToArray(),
+            LastReport = new MediaServerSyncReport(songIds.Count, unresolved.ToArray(),
                 null, $"Error: {ex.Message}", Succeeded: false);
         }
     }
@@ -285,6 +290,17 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
         if (likedIds.Count > 0)
             _logger.LogInformation("Starred {Starred}/{Total} liked songs on the Subsonic server", starred, likedIds.Count);
         return starred >= likedIds.Count;
+    }
+
+    private static bool ArtistsMatch(string? serverArtist, string? localArtist)
+    {
+        if (string.IsNullOrWhiteSpace(localArtist)) return true;
+        if (string.IsNullOrWhiteSpace(serverArtist)) return false;
+        if (string.Equals(serverArtist.Trim(), localArtist.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+        var serverParts = serverArtist.Split(new[] { ',', ';', '/' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var localParts = localArtist.Split(new[] { ',', ';', '/' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return serverParts.Any(sp => localParts.Any(lp => string.Equals(sp, lp, StringComparison.OrdinalIgnoreCase)));
     }
 
     /// <summary>Subsonic URLs need a scheme; default to plain http.</summary>

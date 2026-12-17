@@ -55,8 +55,12 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
             connection.UserId, ct);
     }
 
-    private MediaServerSyncReport? _lastReport;
-    public MediaServerSyncReport? LastReport => _lastReport;
+    private readonly AsyncLocal<MediaServerSyncReport?> _lastReport = new();
+    public MediaServerSyncReport? LastReport
+    {
+        get => _lastReport.Value;
+        private set => _lastReport.Value = value;
+    }
 
     public JellyfinSync(HttpClient http, ILogger<JellyfinSync> logger,
         IJellyfinSettings settings, PlaylistCoverStatusStore? coverStatus = null)
@@ -512,7 +516,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                     _logger.LogWarning(
                         "Jellyfin sync for '{Name}': no track resolved out of {Unresolved}; playlist left untouched",
                         name, unresolved.Count);
-                    _lastReport = new MediaServerSyncReport(0, unresolved.ToArray(), null,
+                    LastReport = new MediaServerSyncReport(0, unresolved.ToArray(), null,
                         $"no track resolved ({unresolved.Count} failed); playlist left untouched",
                         Succeeded: false);
                     return null;
@@ -525,7 +529,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                 if (current is not null && current.SequenceEqual(itemIds))
                 {
                     _logger.LogInformation("Playlist '{name}' is unchanged ({Count} items)", name, itemIds.Count);
-                    _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
+                    LastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         existingId, "Playlist unchanged");
                     return existingId;
                 }
@@ -538,7 +542,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                     HttpMethod.Post, JsonContent.Create(payload), ct);
                 if (update.IsSuccessStatusCode)
                 {
-                    _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
+                    LastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         existingId, "Updated existing playlist");
                     return existingId;
                 }
@@ -547,7 +551,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                 {
                     _logger.LogWarning("Jellyfin returned {status} when updating playlist {name}",
                         update.StatusCode, name);
-                    _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
+                    LastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         existingId, $"Update failed with {update.StatusCode}", Succeeded: false);
                     return existingId;
                 }
@@ -563,7 +567,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                 _logger.LogWarning(
                     "Jellyfin sync for '{Name}': no track resolved out of {Unresolved}; playlist left untouched",
                     name, unresolved.Count);
-                _lastReport = new MediaServerSyncReport(0, unresolved.ToArray(), null,
+                LastReport = new MediaServerSyncReport(0, unresolved.ToArray(), null,
                     $"no track resolved ({unresolved.Count} failed); playlist left untouched",
                     Succeeded: false);
                 return null;
@@ -578,12 +582,12 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                 {
                     var created = await resp.Content.ReadFromJsonAsync<JellyfinPlaylist>(cancellationToken: ct);
                     createdId = created?.Id;
-                    _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
+                    LastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         createdId, "Created playlist");
                 }
                 catch
                 {
-                    _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
+                    LastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                         null, "Created playlist (no id)");
                 }
                 return createdId;
@@ -592,7 +596,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
             {
                 _logger.LogWarning("Jellyfin returned {status} when creating playlist {name}",
                     resp.StatusCode, name);
-                _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
+                LastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                     null, $"Create failed with {resp.StatusCode}", Succeeded: false);
                 return null;
             }
@@ -600,12 +604,12 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to call Jellyfin API to upsert playlist");
-            _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
+            LastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                 null, $"Error: {ex.Message}", Succeeded: false);
         }
 
-        if (_lastReport == null)
-            _lastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
+        if (LastReport == null)
+            LastReport = new MediaServerSyncReport(itemIds.Count, unresolved.ToArray(),
                 null, "Completed with warnings");
         return null;
     }

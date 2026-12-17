@@ -731,6 +731,22 @@ public class DownloadManager : IDownloadManager
                             continue;
                         }
 
+                        // Reject corrupt or truncated audio bytes inside the
+                        // waterfall so a broken file falls through to the next source.
+                        var integrity = FileIntegrity.Check(result.FilePath);
+                        if (integrity.Issue == IntegrityIssue.Corrupt
+                            && !integrity.ToolMissing
+                            && !integrity.ToolFailed)
+                        {
+                            _health.RecordFailure(downloader.Id);
+                            skippedByInvalid++;
+                            _logger.LogInformation(
+                                "{Name} produced corrupt audio for '{Title}' ({Reason}); rejecting",
+                                downloader.Name, query.Title, integrity.Reason);
+                            FileCleanup.DeleteQuietly(result.FilePath);
+                            continue;
+                        }
+
                         // One tagging point for every plugin: the MELODY_ID in
                         // the file is what survives a database wipe, so it is
                         // written here, once, after the file passed the band

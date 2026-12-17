@@ -47,7 +47,7 @@ else
                             ShowDownloadGroup="@DownloadGroupVisible"
                             DownloadState="@CurrentRunState"
                             Busy="@busy"
-                            HasCover="@HasCover"
+                            HasCover="@hasCover"
                             IsCustomCover="@playlist.CoverIsCustom"
                             HasSourceCover="@(!string.IsNullOrWhiteSpace(playlist.CoverImageUrl))"
                             CanGenerateCollage="@(!PlaylistCoverStore.ShouldNeverGenerateCollage(playlist))"
@@ -849,9 +849,14 @@ else
         // stamp, and the rows reload when it moved. An idle tick changes
         // nothing, so a thousand-row table is not re-rendered every
         // second while nothing happens.
-        refreshTimer = new Timer(_ => InvokeAsync(async () =>
+        refreshTimer = new Timer(_ =>
         {
-            if (disposed) return;
+            if (disposed || Interlocked.Exchange(ref _refreshTickInFlight, 1) != 0) return;
+            _ = InvokeAsync(async () =>
+            {
+                try
+                {
+                    if (disposed) return;
             var previous = observedRun;
             var observed = Coordinator.RunFor(PlaylistId);
             var justFinished = previous is { State: not Application.Services.DownloadRunState.Finished }
@@ -883,9 +888,15 @@ else
                 lastIdleReloadUtc = DateTime.UtcNow;
                 observedVersion = Store.DataVersion;
             }
-            if (reload || active)
-                StateHasChanged();
-        }), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+                    if (reload || active)
+                        StateHasChanged();
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _refreshTickInFlight, 0);
+                }
+            });
+        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
 
     /// <summary>
@@ -931,6 +942,8 @@ else
 
         var settings = await settingsTask;
         playlist = await playlistTask;
+        if (playlist is not null) everLoaded = true;
+        RefreshHasCover();
         showFilenameColumn = SettingsStore.ParseBool(settings.GetValueOrDefault("show_filename"), false);
         resolvedDefaultMusicPath = settings.GetValueOrDefault("music_path", "/music");
         playlistFolders = SettingsStore.ParseBool(settings.GetValueOrDefault("playlist_folders"), true);
@@ -1061,6 +1074,7 @@ else
             var refreshed = await Store.GetForDisplayAsync(PlaylistId);
             if (refreshed is null || disposed) return;
             playlist = refreshed;
+            RefreshHasCover();
             await InvokeAsync(StateHasChanged);
         }
         catch (Exception)
@@ -1074,6 +1088,7 @@ else
         var refreshed = await Store.GetForDisplayAsync(PlaylistId);
         if (refreshed is null) return;
         playlist = refreshed;
+        RefreshHasCover();
         StateHasChanged();
     }
 
@@ -1145,9 +1160,15 @@ else
         }
     }
 
-    private bool HasCover => playlist is not null
-        && !string.IsNullOrWhiteSpace(playlist.CoverImagePath)
-        && File.Exists(playlist.CoverImagePath);
+    private bool hasCover;
+    private int _refreshTickInFlight;
+
+    private void RefreshHasCover()
+    {
+        hasCover = playlist is not null
+            && !string.IsNullOrWhiteSpace(playlist.CoverImagePath)
+            && File.Exists(playlist.CoverImagePath);
+    }
 
     /// <summary>One re-query of the playlist after the store reported a change:
     /// the rows and the download stats both come from the freshly loaded
@@ -1168,9 +1189,11 @@ else
                 Notifications.Warn("This playlist was removed in another window.", "Open playlists", "/playlists");
                 Navigation.NavigateTo("/playlists");
             }
+            hasCover = false;
             return;
         }
         everLoaded = true;
+        RefreshHasCover();
         ApplyCounts();
         filteredCache = null;
     }
@@ -1221,6 +1244,7 @@ else
     /// </summary>
     private void StartArchiveProbe(IReadOnlyList<TrackEntity>? rows = null)
     {
+        if (!HasDefaultArchiveTarget) return;
         rows ??= (IReadOnlyList<TrackEntity>?)playlist?.Tracks ?? Array.Empty<TrackEntity>();
         var paths = rows
             .Where(t => t.DownloadStatus == "downloaded" && !string.IsNullOrWhiteSpace(t.ArchivePath))

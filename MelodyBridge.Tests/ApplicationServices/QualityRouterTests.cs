@@ -75,10 +75,10 @@ public class QualityRouterTests
 
             Directory.CreateDirectory(outputDirectory);
             var path = Path.Combine(outputDirectory, $"{id}.{fileExt}");
-            // The manager sniffs real bytes before accepting a file, so the
-            // spy writes the matching container magic.
+            // The manager sniffs real bytes and checks integrity before accepting
+            // a file, so the spy writes valid container frames.
             File.WriteAllBytes(path, fileExt == "flac"
-                ? "fLaC"u8.ToArray()
+                ? TestAudio.MinimalFlac()
                 : TestAudio.MinimalMp3());
             return Task.FromResult(new DownloaderDownloadResult(true, path, null));
         }

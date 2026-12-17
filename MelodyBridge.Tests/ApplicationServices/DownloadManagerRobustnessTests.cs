@@ -287,4 +287,38 @@ public class DownloadManagerRobustnessTests
         Assert.That(path, Does.EndWith("fit.mp3"));
         Assert.That(fat.DownloadedUrls, Is.Empty, "the 320 kbps hit must not download under a 256 cap");
     }
+
+    [Test]
+    public async Task CorruptDownload_IsRejected_NextPluginWins()
+    {
+        var corrupt = new StubPlugin("corrupt")
+        {
+            Hit = new DownloaderSearchHit("Song", "Artist", "https://x/corrupt", TimeSpan.FromSeconds(200)),
+            WriteFile = (_, dir) =>
+            {
+                // Valid ID3v2 header so extension sniffing passes, followed by zeroed garbage.
+                var path = Path.Combine(dir, "corrupt.mp3");
+                var bytes = new byte[64];
+                bytes[0] = (byte)'I'; bytes[1] = (byte)'D'; bytes[2] = (byte)'3'; bytes[3] = 0x03;
+                File.WriteAllBytes(path, bytes);
+                return path;
+            },
+        };
+        var good = new StubPlugin("good")
+        {
+            Hit = new DownloaderSearchHit("Song", "Artist", "https://x/good", TimeSpan.FromSeconds(200)),
+            WriteFile = (_, dir) => WriteMp3(dir, "good"),
+        };
+        var manager = Manager(corrupt, good);
+
+        var path = await manager.DownloadTrackAsync(
+            new TrackQuery("Artist", "Song", DownloadQuality.Any), _dir, "mel-corrupt");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(path, Does.EndWith("good.mp3"));
+            Assert.That(File.Exists(Path.Combine(_dir, "corrupt.mp3")), Is.False,
+                "corrupt file is deleted instead of blocking fallback");
+        });
+    }
 }

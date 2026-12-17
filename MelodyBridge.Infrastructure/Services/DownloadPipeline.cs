@@ -587,8 +587,10 @@ internal sealed class DownloadPipeline
         var extension = Path.GetExtension(path);
 
         // Try the plain name first, then the numbered suffixes. A stat per
-        // attempt is cheap; enumerating the whole folder for every
-        // download is O(n^2) over a playlist and hurts on network mounts.
+        // attempt is cheap; when a name looks free on case-sensitive disks
+        // we also check once for a case-insensitive twin so Linux never creates
+        // "Song.flac" next to "song.flac".
+        Dictionary<string, string>? caseInsensitiveFiles = null;
         for (var suffix = 1; suffix < 100; suffix++)
         {
             var candidate = suffix == 1
@@ -597,16 +599,19 @@ internal sealed class DownloadPipeline
             if (PlaylistStore.PathsEqual(candidate, path)) return path;
 
             using var scope = await _pathLocks.AcquireAsync(candidate, ct);
-            if (File.Exists(candidate))
+            var existing = File.Exists(candidate)
+                ? candidate
+                : FindCaseTwin(directory, candidate, path, ref caseInsensitiveFiles);
+            if (existing is not null)
             {
                 // The same track's old file, no longer owned by any row
                 // (a playlist that was removed and re-added). Replacing it
                 // keeps the plain name instead of creating " (2)" next to
                 // it. A file another row still points at is left alone.
-                if (!await IsSameTrackOrphanAsync(db, track, candidate, ct)) continue;
+                if (!await IsSameTrackOrphanAsync(db, track, existing, ct)) continue;
 
-                var backup = candidate + ".mb-old-" + Guid.NewGuid().ToString("N");
-                File.Move(candidate, backup);
+                var backup = existing + ".mb-old-" + Guid.NewGuid().ToString("N");
+                File.Move(existing, backup);
                 try
                 {
                     File.Move(path, candidate);
@@ -614,7 +619,7 @@ internal sealed class DownloadPipeline
                 }
                 catch
                 {
-                    if (!File.Exists(candidate)) File.Move(backup, candidate);
+                    if (!File.Exists(existing)) File.Move(backup, existing);
                     throw;
                 }
                 _logger.LogInformation(
@@ -640,6 +645,36 @@ internal sealed class DownloadPipeline
             }
         }
         return path;
+    }
+
+    private static string? FindCaseTwin(
+        string directory,
+        string candidate,
+        string sourcePath,
+        ref Dictionary<string, string>? map)
+    {
+        if (OperatingSystem.IsWindows()) return null;
+        if (map is null)
+        {
+            map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (var entry in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
+                {
+                    var name = Path.GetFileName(entry);
+                    if (!string.IsNullOrEmpty(name))
+                        map.TryAdd(name, entry);
+                }
+            }
+            catch
+            {
+                // Best effort only: fall through to exact move check.
+            }
+        }
+        var targetName = Path.GetFileName(candidate);
+        if (map.TryGetValue(targetName, out var twin) && !PlaylistStore.PathsEqual(twin, sourcePath))
+            return twin;
+        return null;
     }
 
     /// <summary>
@@ -1279,27 +1314,37 @@ internal sealed class DownloadPipeline
             // Register before the row is claimed: a reader must never see an
             // in_progress row that the registry does not know about yet.
             var scope = claims.Claim(candidate.Id);
-            var claimed = isUpgrade
-                ? await db.Tracks
-                    .Where(t => t.Id == candidate.Id
-                        && t.DownloadStatus == "upgradeable"
-                        && !t.AutoUpgradeAttempted)
-                    .ExecuteUpdateAsync(s => s
-                        .SetProperty(t => t.DownloadStatus, "in_progress")
-                        .SetProperty(t => t.AutoUpgradeAttempted, true), ct)
-                : await db.Tracks
-                    .Where(t => t.Id == candidate.Id
-                        && (t.DownloadStatus == null || t.DownloadStatus == "pending"
-                            || t.DownloadStatus == "failed"))
-                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct);
-            if (claimed != 1)
+            try
             {
-                scope.Dispose(); // lost the race: another caller won it
-                return (null, true);
-            }
+                var claimed = await SqliteDatabase.RetryBusyAsync(
+                    () => isUpgrade
+                        ? db.Tracks
+                            .Where(t => t.Id == candidate.Id
+                                && t.DownloadStatus == "upgradeable"
+                                && !t.AutoUpgradeAttempted)
+                            .ExecuteUpdateAsync(s => s
+                                .SetProperty(t => t.DownloadStatus, "in_progress")
+                                .SetProperty(t => t.AutoUpgradeAttempted, true), ct)
+                        : db.Tracks
+                            .Where(t => t.Id == candidate.Id
+                                && (t.DownloadStatus == null || t.DownloadStatus == "pending"
+                                    || t.DownloadStatus == "failed"))
+                            .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct),
+                    ct: ct);
+                if (claimed != 1)
+                {
+                    scope.Dispose(); // lost the race: another caller won it
+                    return (null, true);
+                }
 
-            exclude.Add(candidate.Id);
-            return (new ClaimedRow(candidate.Id, scope, isUpgrade), false);
+                exclude.Add(candidate.Id);
+                return (new ClaimedRow(candidate.Id, scope, isUpgrade), false);
+            }
+            catch
+            {
+                scope.Dispose();
+                throw;
+            }
         }
     }
 
@@ -1405,7 +1450,11 @@ internal sealed class DownloadPipeline
         var kept = warning
             .Split("; ", StringSplitOptions.RemoveEmptyEntries)
             .Where(part => !part.StartsWith("archive copy failed:", StringComparison.Ordinal)
+                && !part.StartsWith("archive copy failed (", StringComparison.Ordinal)
                 && !part.StartsWith("archive copy unverified:", StringComparison.Ordinal)
+                && !part.StartsWith("archive copy unverified (", StringComparison.Ordinal)
+                && !part.StartsWith("managed Jellyfin link failed", StringComparison.OrdinalIgnoreCase)
+                && !part.StartsWith("managed Jellyfin republish failed", StringComparison.OrdinalIgnoreCase)
                 && !part.StartsWith("another track already owns the archive file", StringComparison.Ordinal)
                 // The tail of the legacy sentence, split off on the ";" it
                 // carried.
@@ -1522,8 +1571,9 @@ internal sealed class DownloadPipeline
         track.SampleRateHz = null;
         track.FileSizeBytes = null;
         track.MediaType = null;
+        track.AutoUpgradeAttempted = false;
         track.AvoidPluginId = string.IsNullOrEmpty(avoid) ? null : avoid;
-        await db.SaveChangesAsync(ct);
+        await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
         _changes.Bump();
         _logger.LogInformation(
             "Quality review for '{Title}': retrying{Elsewhere}",

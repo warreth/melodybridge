@@ -185,19 +185,23 @@ public class DownloadCoordinator : IDownloadCoordinator
         public int Failed;
         /// <summary>This run's work queue; replaced at every run start.</summary>
         public WorkQueue Work = new(new List<(int, string, string?)>());
+        /// <summary>True once RunAsync has finished and disposed Cts and Gate.</summary>
+        public bool Disposed;
     }
 
     private readonly ConcurrentDictionary<string, RunHandle> _runs = new();
     private readonly object _startLock = new();
 
     /// <summary>
-    /// The work predicate: never downloaded, pending or failed. Shared by
-    /// the run's work list and the pending check the auto-sync scheduler
+    /// The work predicate: never downloaded, pending, failed, or an
+    /// upgradeable track whose one automatic upgrade has not run yet. Shared
+    /// by the run's work list and the pending check the auto-sync scheduler
     /// asks, so both always agree on what "work" means.
     /// </summary>
     private static readonly Expression<Func<TrackEntity, bool>> PendingWork =
         t => t.DownloadStatus == null || t.DownloadStatus == "pending"
-            || t.DownloadStatus == "failed" || t.DownloadStatus == "upgradeable";
+            || t.DownloadStatus == "failed"
+            || (t.DownloadStatus == "upgradeable" && !t.AutoUpgradeAttempted);
 
     public DownloadCoordinator(
         IServiceProvider services,
@@ -281,28 +285,26 @@ public class DownloadCoordinator : IDownloadCoordinator
             {
                 lock (handle.Sync)
                 {
+                    if (handle.Disposed || handle.Snapshot.State != DownloadRunState.Paused) return;
                     handle.Snapshot = handle.Snapshot with { State = DownloadRunState.Running };
+                    handle.Gate.Set();
                 }
-                handle.Gate.Set();
                 _logger.LogInformation("Download run for {Playlist} resumed", playlistId);
             }
             else if (handle.Snapshot.State == DownloadRunState.Finished)
             {
+                // Allocate a fresh handle so the previous RunAsync finally block
+                // can finish logging, auto-publishing, and disposing its own
+                // Cts/Gate without racing the new run.
                 var name = handle.Snapshot.PlaylistName;
-                handle.Cts.Dispose();
-                handle.Cts = new CancellationTokenSource();
-                handle.Gate.Dispose();
-                handle.Gate = new ManualResetEventSlim(true);
-                lock (handle.Sync)
+                var next = new RunHandle();
+                lock (next.Sync)
                 {
-                    handle.InFlight = 0;
-                    handle.Done = 0;
-                    handle.Failed = 0;
-                    handle.Work = new WorkQueue(new List<(int, string, string?)>());
-                    handle.Snapshot = new DownloadRun(playlistId, name,
+                    next.Snapshot = new DownloadRun(playlistId, name,
                         0, 0, 0, null, null, DownloadRunState.Running, DateTime.UtcNow);
                 }
-                handle.Task = Task.Run(() => RunAsync(playlistId, handle));
+                _runs[playlistId] = next;
+                next.Task = Task.Run(() => RunAsync(playlistId, next));
             }
         }
     }
@@ -312,7 +314,7 @@ public class DownloadCoordinator : IDownloadCoordinator
         if (!_runs.TryGetValue(playlistId, out var h)) return;
         lock (h.Sync)
         {
-            if (h.Snapshot.State != DownloadRunState.Running) return;
+            if (h.Disposed || h.Snapshot.State != DownloadRunState.Running) return;
             h.Gate.Reset();
             h.Snapshot = h.Snapshot with { State = DownloadRunState.Paused };
         }
@@ -325,11 +327,11 @@ public class DownloadCoordinator : IDownloadCoordinator
         if (!_runs.TryGetValue(playlistId, out var h)) return;
         lock (h.Sync)
         {
-            if (h.Snapshot.State is not (DownloadRunState.Running or DownloadRunState.Paused)) return;
+            if (h.Disposed || h.Snapshot.State is not (DownloadRunState.Running or DownloadRunState.Paused)) return;
             h.Snapshot = h.Snapshot with { State = DownloadRunState.Cancelling };
+            h.Gate.Set(); // unblock the pause gate so cancellation proceeds
+            h.Cts.Cancel();
         }
-        h.Gate.Set(); // unblock the pause gate so cancellation proceeds
-        h.Cts.Cancel();
         _logger.LogInformation("Download run for {Playlist} cancelled", playlistId);
     }
 
@@ -526,6 +528,16 @@ public class DownloadCoordinator : IDownloadCoordinator
                 && runScope.ServiceProvider.GetService<AutoPublishService>() is { } autoPublish)
             {
                 await autoPublish.PublishIfEnabledAsync(playlistId, CancellationToken.None);
+            }
+
+            lock (handle.Sync)
+            {
+                if (!handle.Disposed)
+                {
+                    handle.Disposed = true;
+                    try { handle.Cts.Dispose(); } catch { /* best effort */ }
+                    try { handle.Gate.Dispose(); } catch { /* best effort */ }
+                }
             }
         }
     }

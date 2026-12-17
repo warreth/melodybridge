@@ -22,6 +22,7 @@ internal sealed class PlaylistSnapshots
     private readonly TrackLinker? _linker;
     private readonly DataChangeTracker _changes;
     private readonly PlaylistCoverStore? _covers;
+    private readonly ArchiveCopyService? _archiveCopies;
 
     public PlaylistSnapshots(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -31,7 +32,8 @@ internal sealed class PlaylistSnapshots
         ILogger logger,
         TrackLinker? linker = null,
         DataChangeTracker? changes = null,
-        PlaylistCoverStore? covers = null)
+        PlaylistCoverStore? covers = null,
+        ArchiveCopyService? archiveCopies = null)
     {
         _dbFactory = dbFactory;
         _providers = providers;
@@ -41,6 +43,7 @@ internal sealed class PlaylistSnapshots
         _linker = linker;
         _changes = changes ?? new DataChangeTracker();
         _covers = covers;
+        _archiveCopies = archiveCopies;
     }
 
     /// <summary>
@@ -458,6 +461,13 @@ internal sealed class PlaylistSnapshots
             .Where(track => pinnedIds.Contains(track.Id)
                 && (track.ExternalId is null || !incomingIds.Contains(track.ExternalId))));
 
+        var mirrorRemovedMelodyIds = mode == PlaylistSyncMode.Mirror
+            ? removed.Where(t => !string.IsNullOrWhiteSpace(t.MelodyId))
+                .Select(t => t.MelodyId!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList()
+            : new List<string>();
+
         if (mode == PlaylistSyncMode.Mirror)
         {
             db.Tracks.RemoveRange(removed);
@@ -557,6 +567,21 @@ internal sealed class PlaylistSnapshots
             await db.SaveChangesAsync(ct);
             return true;
         }, ct: ct);
+        if (_archiveCopies is not null && mirrorRemovedMelodyIds.Count > 0)
+        {
+            try
+            {
+                await _archiveCopies.ReconcileCanonicalManagedLinksAsync(mirrorRemovedMelodyIds, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Managed link reconcile after Mirror sync skipped");
+            }
+        }
         _changes.Bump();
 
         // The library may already hold some of these tracks (the same

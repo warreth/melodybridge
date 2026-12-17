@@ -26,6 +26,7 @@ public class SyncJobRunner : ISyncJobRunner
     private readonly ILogger<SyncJobRunner> _logger;
     private readonly MediaServerProfileStore? _profiles;
     private readonly PlaylistCoverStore? _covers;
+    private readonly DataChangeTracker? _changes;
 
     public SyncJobRunner(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -33,7 +34,8 @@ public class SyncJobRunner : ISyncJobRunner
         IEnumerable<IMediaServerSync> mediaServers,
         ILogger<SyncJobRunner> logger,
         MediaServerProfileStore? profiles = null,
-        PlaylistCoverStore? covers = null)
+        PlaylistCoverStore? covers = null,
+        DataChangeTracker? changes = null)
     {
         _dbFactory = dbFactory;
         _m3uGenerator = m3uGenerator;
@@ -41,6 +43,7 @@ public class SyncJobRunner : ISyncJobRunner
         _logger = logger;
         _profiles = profiles;
         _covers = covers;
+        _changes = changes;
     }
 
     public async Task<SyncJobRunLog> RunJobAsync(SyncJob job, CancellationToken ct = default)
@@ -290,6 +293,7 @@ public class SyncJobRunner : ISyncJobRunner
                 }
                 catch { /* tolerate unreadable warnings JSON */ }
                 await db2.SaveChangesAsync(ct);
+                _changes?.Bump();
 
                 return new SyncJobRunLog(DateTime.UtcNow,
                     errors.Count == 0 ? SyncStatus.Completed : SyncStatus.Failed,
@@ -826,7 +830,9 @@ public class SyncJobRunner : ISyncJobRunner
             // profile; the password comes from the same profile, so its
             // username wins over a legacy job's user field. Jellyfin keeps
             // the job's user id: it selects whose favorites get marked.
-            var userId = job.JellyfinUserId;
+            var userId = string.IsNullOrWhiteSpace(job.JellyfinUserId)
+                ? profile.UserId
+                : job.JellyfinUserId;
             if (MediaServerKinds.IsSubsonic(profile.Kind)
                 && !string.IsNullOrWhiteSpace(profile.Username))
             {

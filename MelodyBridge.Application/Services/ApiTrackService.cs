@@ -224,7 +224,11 @@ public sealed class ApiTrackService
             db.ApiJobs.Add(job);
             try
             {
-                await db.SaveChangesAsync(ct);
+                await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, ct: ct);
             }
             catch (DbUpdateException)
             {
@@ -259,7 +263,11 @@ public sealed class ApiTrackService
                     job.UpdatedAt = DateTime.UtcNow;
                     job.CompletedAt = DateTime.UtcNow;
                     job.RequestJson = null;
-                    await db.SaveChangesAsync(ct);
+                    await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, ct: ct);
                 }
                 return true;
             }, ct: ct);
@@ -283,7 +291,11 @@ public sealed class ApiTrackService
                 if (row is null || row.Status is "completed" or "failed") return null;
                 row.Status = "downloading";
                 row.UpdatedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync(ct);
+                await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, ct: ct);
                 return row;
             }, ct: ct);
         }
@@ -434,7 +446,11 @@ public sealed class ApiTrackService
             row.DownloadStatus = "pending";
             row.DownloadError = null;
             row.Warning = null;
+            await SqliteDatabase.RetryBusyAsync(async () =>
+        {
             await db.SaveChangesAsync(ct);
+            return true;
+        }, ct: ct);
             return row;
         }
 
@@ -463,7 +479,11 @@ public sealed class ApiTrackService
         db.Tracks.Add(row);
         var playlistRow = await db.Playlists.FirstAsync(p => p.Id == playlist.Id, ct);
         playlistRow.TrackCount = await db.Tracks.CountAsync(t => t.PlaylistEntityId == playlist.Id, ct) + 1;
-        await db.SaveChangesAsync(ct);
+        await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, ct: ct);
         return row;
     }
 
@@ -483,7 +503,11 @@ public sealed class ApiTrackService
         job.UpdatedAt = DateTime.UtcNow;
         job.CompletedAt = DateTime.UtcNow;
         job.RequestJson = null;
-        await db.SaveChangesAsync(ct);
+        await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, ct: ct);
     }
 
     private async Task FailAsync(string jobId, string error, CancellationToken ct)

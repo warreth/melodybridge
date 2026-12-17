@@ -149,4 +149,20 @@ public class AttentionActionsTests
         Assert.That(result.Done, Is.EqualTo(1));
         Assert.That(_store.DownloadCalls, Is.Zero);
     }
+
+    [Test]
+    public void StripArchiveFailures_RemovesManagedJellyfinWarnings_AndPreservesOthers()
+    {
+        var warning = string.Join("; ", new[]
+        {
+            "file has low bandwidth",
+            "managed Jellyfin link failed: destination folder missing",
+            "managed Jellyfin republish failed (Jellyfin Opus): disk full",
+            "archive copy failed: read-only share",
+        });
+
+        var cleaned = DownloadPipeline.StripArchiveFailures(warning);
+
+        Assert.That(cleaned, Is.EqualTo("file has low bandwidth"));
+    }
 }

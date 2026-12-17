@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Audio;
 using MelodyBridge.Infrastructure.Data;
@@ -32,6 +34,7 @@ public sealed class TwoWaySyncService
     private readonly PlaylistStore _store;
     private readonly ISyncJobRunner? _jobs;
     private readonly DownloadsLibraryService? _library;
+    private readonly DataChangeTracker? _changes;
     private readonly ILogger<TwoWaySyncService> _logger;
 
     /// <summary>How long an upgrade waits for Jellyfin to index the new
@@ -52,7 +55,8 @@ public sealed class TwoWaySyncService
         ILogger<TwoWaySyncService> logger,
         ISyncJobRunner? jobs = null,
         IEnumerable<IMediaServerFavoriteWriter>? favoriteWriters = null,
-        DownloadsLibraryService? library = null)
+        DownloadsLibraryService? library = null,
+        DataChangeTracker? changes = null)
     {
         _dbFactory = dbFactory;
         _settings = settings;
@@ -67,6 +71,7 @@ public sealed class TwoWaySyncService
         _store = store;
         _jobs = jobs;
         _library = library;
+        _changes = changes;
         _logger = logger;
     }
 
@@ -322,14 +327,22 @@ public sealed class TwoWaySyncService
                 var nextIsrc = external.Isrc ?? row.Isrc;
                 var nextMbid = external.RecordingMbid ?? row.RecordingMbid;
 
+                // Preserve existing Title/Artist on upstream Source rows so a
+                // server's truncated FirstArtist never clobbers multi-artist metadata.
+                var keepSourceMeta = string.Equals(nextOrigin, TrackOrigins.Source, StringComparison.Ordinal);
+                var nextTitle = keepSourceMeta && !string.IsNullOrWhiteSpace(row.Title)
+                    ? row.Title : external.Title;
+                var nextArtist = keepSourceMeta && !string.IsNullOrWhiteSpace(row.Artist)
+                    ? row.Artist : external.Artist;
+
                 var changed = !string.Equals(row.Origin, nextOrigin, StringComparison.Ordinal)
                     || row.PinnedLocal != nextPinned
                     || !string.Equals(row.ExternalId, nextExternalId, StringComparison.Ordinal)
                     || row.IsLiked != nextIsLiked
                     || row.AddedAt != nextAddedAt
                     || !string.Equals(row.DownloadError, nextDownloadError, StringComparison.Ordinal)
-                    || !string.Equals(row.Title, external.Title, StringComparison.Ordinal)
-                    || !string.Equals(row.Artist, external.Artist, StringComparison.Ordinal)
+                    || !string.Equals(row.Title, nextTitle, StringComparison.Ordinal)
+                    || !string.Equals(row.Artist, nextArtist, StringComparison.Ordinal)
                     || !string.Equals(row.Album, nextAlbum, StringComparison.Ordinal)
                     || row.DurationMs != nextDurationMs
                     || !string.Equals(row.Isrc, nextIsrc, StringComparison.Ordinal)
@@ -343,8 +356,8 @@ public sealed class TwoWaySyncService
                     row.IsLiked = nextIsLiked;
                     row.AddedAt = nextAddedAt;
                     row.DownloadError = nextDownloadError;
-                    row.Title = external.Title;
-                    row.Artist = external.Artist;
+                    row.Title = nextTitle;
+                    row.Artist = nextArtist;
                     row.Album = nextAlbum;
                     row.DurationMs = nextDurationMs;
                     row.Isrc = nextIsrc;
@@ -431,9 +444,12 @@ public sealed class TwoWaySyncService
                     candidate: match, dedupEnabled: true);
                 if (outcome == TrackLinkOutcome.Linked)
                 {
-                    if (!playlist.IsSystemLiked)
+                    if (!playlist.IsSystemLiked
+                        && string.Equals(linkedRow.Origin, TrackOrigins.MediaServer, StringComparison.Ordinal))
+                    {
                         linkedRow.PinnedLocal = true;
-                    linkedRow.ExternalId = external.ItemId;
+                    }
+                    linkedRow.ExternalId ??= external.ItemId;
                     await SaveAsync(linkDb, ct);
                     state.Refresh(linkedRow);
                     if (playlist.IsSystemLiked && _library is not null)
@@ -846,7 +862,7 @@ public sealed class TwoWaySyncService
             SyncMode = "Additive",
         };
         db.PlaylistSources.Add(source);
-        await db.SaveChangesAsync(ct);
+        await SaveAsync(db, ct);
         return source;
     }
 
@@ -996,6 +1012,7 @@ public sealed class TwoWaySyncService
         if (managed is null) return true;
 
         string newPath;
+        string expectedSourcePath;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             var promoted = await db.Tracks.FirstOrDefaultAsync(t => t.Id == promotedTrackId, ct);
@@ -1007,6 +1024,25 @@ public sealed class TwoWaySyncService
                 return false;
             }
             newPath = path;
+            expectedSourcePath = path;
+            var sourceProfileId = managed.SourceProfileId?.Trim();
+            if (string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+            {
+                if (!string.IsNullOrWhiteSpace(promoted.ArchivePath) && File.Exists(promoted.ArchivePath))
+                    expectedSourcePath = promoted.ArchivePath;
+            }
+            else if (!string.IsNullOrWhiteSpace(sourceProfileId))
+            {
+                var namedSource = await db.TrackArchiveCopies.AsNoTracking()
+                    .Where(copy => copy.TrackId == promotedTrackId
+                        && copy.ProfileId == sourceProfileId
+                        && copy.Path != null
+                        && (copy.Warning == null || copy.Warning == ""))
+                    .Select(copy => copy.Path)
+                    .FirstOrDefaultAsync(ct);
+                if (!string.IsNullOrWhiteSpace(namedSource) && File.Exists(namedSource))
+                    expectedSourcePath = namedSource;
+            }
             try
             {
                 await _archiveCopies.ArchiveExtraCopiesAsync(promoted, db, managed.Id, ct);
@@ -1033,13 +1069,17 @@ public sealed class TwoWaySyncService
                     && copy.Warning == null)
                 .Select(copy => copy.Path)
                 .FirstOrDefaultAsync(ct);
+            var expectedExt = ArchiveCopier.TargetExtension(
+                expectedSourcePath,
+                ArchiveCopier.ShouldCopyDirectlyInsteadOfTranscode(expectedSourcePath, managed.Format, out _)
+                    ? "auto"
+                    : managed.Format);
             var sameBytes = !string.IsNullOrWhiteSpace(newCopyPath)
                 && File.Exists(newCopyPath)
-                && (new HardLinkService().SameFile(newPath, newCopyPath)
-                    || new FileInfo(newCopyPath).Length == new FileInfo(newPath).Length);
-            if (string.IsNullOrWhiteSpace(newCopyPath) || !sameBytes
-                || !string.Equals(Path.GetExtension(newCopyPath),
-                    Path.GetExtension(newPath), StringComparison.OrdinalIgnoreCase))
+                && new FileInfo(newCopyPath).Length > 0
+                && (new HardLinkService().SameFile(expectedSourcePath, newCopyPath)
+                    || string.Equals(Path.GetExtension(newCopyPath), expectedExt, StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(newCopyPath) || !sameBytes)
             {
                 await SetWarningAsync(promotedTrackId,
                     "managed Jellyfin link failed: the new hard link was not created", ct);
@@ -1056,11 +1096,17 @@ public sealed class TwoWaySyncService
                 .Where(entry => entry.Copy.ProfileId == managed.Id
                     && entry.Copy.Path != null)
                 .ToListAsync(ct);
-            var pathRows = copies.Select(entry => entry.Copy.Path!).ToList();
+            var nonManagedCopyPaths = await db.TrackArchiveCopies.AsNoTracking()
+                .Where(copy => copy.ProfileId != managed.Id && copy.Path != null)
+                .Select(copy => copy.Path!)
+                .ToListAsync(ct);
             var trackPaths = await db.Tracks.AsNoTracking()
                 .Where(track => track.CurrentPath != null || track.ArchivePath != null)
                 .Select(track => new { track.Id, track.CurrentPath, track.ArchivePath })
                 .ToListAsync(ct);
+            var hardLinks = new HardLinkService();
+            var isAutoManaged = string.IsNullOrWhiteSpace(managed.Format)
+                || string.Equals(ArchiveCopier.NormalizeFormat(managed.Format), "auto", StringComparison.OrdinalIgnoreCase);
 
             foreach (var entry in copies)
             {
@@ -1072,9 +1118,10 @@ public sealed class TwoWaySyncService
                 var path = entry.Copy.Path!;
                 if (PlaylistRules.PathEquals(path, newCopyPath)) continue;
 
-                var referenced = pathRows.Any(other =>
-                        !string.Equals(other, path, StringComparison.Ordinal)
-                        && PlaylistRules.PathEquals(other, path))
+                var referenced = copies.Any(other =>
+                        other.Copy.TrackId != entry.Copy.TrackId
+                        && PlaylistRules.PathEquals(other.Copy.Path, path))
+                    || nonManagedCopyPaths.Any(other => PlaylistRules.PathEquals(other, path))
                     || trackPaths.Any(track =>
                         track.Id != promotedTrackId
                         && (PlaylistRules.PathEquals(track.CurrentPath, path)
@@ -1086,7 +1133,7 @@ public sealed class TwoWaySyncService
                     continue;
                 }
 
-                if (File.Exists(path))
+                if (File.Exists(path) && (!isAutoManaged || hardLinks.LinkCount(path) is > 1))
                 {
                     using var pathLock = await PathLockTable.Shared.AcquireAsync(path, ct);
                     try
@@ -1427,10 +1474,11 @@ public sealed class TwoWaySyncService
            && string.Equals(first.TrimEnd('/'), second.TrimEnd('/'),
                StringComparison.OrdinalIgnoreCase);
 
-    private static Task SaveAsync(MelodyBridgeDbContext db, CancellationToken ct)
+    private Task SaveAsync(MelodyBridgeDbContext db, CancellationToken ct)
         => SqliteDatabase.RetryBusyAsync(async () =>
         {
             await db.SaveChangesAsync(ct);
+            _changes?.Bump();
             return true;
         }, ct: ct);
 
@@ -1530,7 +1578,38 @@ public sealed class TwoWaySyncService
     }
 
     private static string Normalize(string? value)
-        => (value ?? string.Empty).Trim().ToLowerInvariant();
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var decomposed = value.Trim().Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder(decomposed.Length);
+        var lastSpace = false;
+        foreach (var ch in decomposed)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(ch) == UnicodeCategory.NonSpacingMark)
+                continue;
+            var mapped = ch switch
+            {
+                '\u2018' or '\u2019' or '\u2032' => '\'',
+                '\u201C' or '\u201D' or '\u2033' => '"',
+                '\u2010' or '\u2011' or '\u2012' or '\u2013' or '\u2014' or '\u2212' => '-',
+                _ => char.ToLowerInvariant(ch),
+            };
+            if (char.IsWhiteSpace(mapped))
+            {
+                if (!lastSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    lastSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(mapped);
+                lastSpace = false;
+            }
+        }
+        return sb.ToString().TrimEnd();
+    }
 
     private static IReadOnlyList<string> ArtistKeys(string? artist)
     {
@@ -1546,7 +1625,7 @@ public sealed class TwoWaySyncService
 
         TryAdd(SearchTerms.CleanArtist(artist ?? string.Empty));
         foreach (var part in full.Split(
-                     new[] { ';', '/' },
+                     new[] { ';', '/', ',' },
                      StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             TryAdd(part);

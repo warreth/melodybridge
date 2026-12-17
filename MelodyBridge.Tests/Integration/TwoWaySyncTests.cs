@@ -799,6 +799,35 @@ public class TwoWaySyncTests
         Assert.That(rows[0].Id, Is.EqualTo(row.Id));
     }
 
+    [Test]
+    public async Task DiacriticAndCommaMultiArtist_MatchesExistingRowWithoutDuplicating()
+    {
+        var liked = await _rig.AddPlaylistAsync(
+            "Liked Songs", sourceUrl: "spotify:liked", quality: "auto");
+        var flac = _rig.AudioFile("diacritic-artist", "flac");
+        var row = await _rig.AddTrackAsync(
+            liked.Id, "Jose Gonzalez, Artist B", "Don't Panic", "mel-diacritic", flac,
+            origin: TrackOrigins.Source);
+        await using (var setupDb = await _rig.DbFactory.CreateDbContextAsync())
+        {
+            var stored = await setupDb.Tracks.FirstAsync(t => t.Id == row.Id);
+            stored.DurationMs = 3000;
+            await setupDb.SaveChangesAsync();
+        }
+        _rig.Reader.Favorites.Add(new MediaServerLibraryTrack(
+            "item-diacritic", "Don\u2019t Panic", "Jos\u00e9 Gonz\u00e1lez", null,
+            TimeSpan.FromSeconds(3), "/server/diacritic.flac", null, null, true));
+
+        await _rig.TwoWay.PollAsync();
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        var rows = await db.Tracks.AsNoTracking()
+            .Where(t => t.PlaylistEntityId == liked.Id)
+            .ToListAsync();
+        Assert.That(rows, Has.Count.EqualTo(1));
+        Assert.That(rows[0].Id, Is.EqualTo(row.Id));
+    }
+
     private sealed class MutableSourceProvider : ISourceProvider
     {
         private readonly List<Track> _tracks;

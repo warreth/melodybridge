@@ -721,12 +721,17 @@ else
             ? kind
             : "all";
 
+    private int _loadSeq;
+
     private async Task LoadAsync()
     {
-        _loadCts?.Cancel();
-        _loadCts?.Dispose();
-        _loadCts = new CancellationTokenSource();
-        var ct = _loadCts.Token;
+        var seq = Interlocked.Increment(ref _loadSeq);
+        var previousCts = _loadCts;
+        var nextCts = new CancellationTokenSource();
+        _loadCts = nextCts;
+        try { previousCts?.Cancel(); } catch (ObjectDisposedException) { }
+        previousCts?.Dispose();
+        var ct = nextCts.Token;
         loading = true;
         try
         {
@@ -743,7 +748,8 @@ else
         }
         finally
         {
-            loading = false;
+            if (seq == Volatile.Read(ref _loadSeq))
+                loading = false;
         }
     }
 
@@ -1043,9 +1049,11 @@ else
         Repair.Changed -= OnRepairChanged;
         ArchiveBackfill.Changed -= OnArchiveBackfillChanged;
         if (_mode is not null) _mode.Changed -= OnModeChanged;
-        _loadCts?.Cancel();
-        _loadCts?.Dispose();
-        _actionCts?.Cancel();
-        _actionCts?.Dispose();
+        var loadCts = Interlocked.Exchange(ref _loadCts, null);
+        try { loadCts?.Cancel(); } catch (ObjectDisposedException) { }
+        loadCts?.Dispose();
+        var actionCts = Interlocked.Exchange(ref _actionCts, null);
+        try { actionCts?.Cancel(); } catch (ObjectDisposedException) { }
+        actionCts?.Dispose();
     }
 }

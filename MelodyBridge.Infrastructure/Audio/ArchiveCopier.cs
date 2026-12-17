@@ -130,6 +130,20 @@ public static class ArchiveCopier
         => Path.Combine(archiveDirectory, BuildTargetName(primaryPath, archiveFormat));
 
     /// <summary>
+    /// Resolves the actual output path including direct-copy no-upscale
+    /// fallback, so callers compute locks, collisions, and up-to-date
+    /// checks against the real extension Copy writes.
+    /// </summary>
+    public static string EffectiveTargetPath(string primaryPath, string archiveDirectory, string? archiveFormat)
+    {
+        var effectiveFormat = File.Exists(primaryPath)
+            && ShouldCopyDirectlyInsteadOfTranscode(primaryPath, archiveFormat, out _)
+            ? "auto"
+            : archiveFormat;
+        return TargetPath(primaryPath, archiveDirectory, effectiveFormat);
+    }
+
+    /// <summary>
     /// The preferred name first, then numbered variants that the filesystem
     /// keeps apart: "Song.opus", "Song (2).opus", "Song (3).opus". A flat
     /// archive folder gives two different songs the same name; the second

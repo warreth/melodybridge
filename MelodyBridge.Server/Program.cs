@@ -229,6 +229,21 @@ if (Environment.GetEnvironmentVariable("MELODYBRIDGE_MUSIC_PATH") is { Length: >
 await DownloadsPlaylistService.ApplyUpgradeDefaultsAsync(
     app.Services.GetRequiredService<SettingsStore>(), databaseExistedAtStartup);
 
+// Drain any downloads cleanup deletions interrupted mid-flight before
+// library reconciliation scans the same folders.
+{
+    await using var checkDb = app.Services
+        .GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>()
+        .CreateDbContext();
+    var hasDeleting = await checkDb.Tracks.AsNoTracking()
+        .AnyAsync(t => t.DownloadStatus == "deleting");
+    if (hasDeleting)
+    {
+        var downloadsCleanup = app.Services.GetRequiredService<DownloadsCleanupService>();
+        await downloadsCleanup.RunAsync();
+    }
+}
+
 // Reconcile playlist tracks with files on disk: relink what still
 // exists, queue re-downloads for what vanished while the app was down.
 {

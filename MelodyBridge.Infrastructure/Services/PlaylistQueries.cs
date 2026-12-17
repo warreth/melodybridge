@@ -490,10 +490,17 @@ internal sealed class PlaylistQueries
             else if (!entity.IsSystem)
                 entity.TargetDirectory = targetDirectory.Length == 0 ? null : targetDirectory;
         }
+        var previousFormat = entity.PreferredFormat;
         if (syncMode is not null) entity.SyncMode = syncMode.Value.ToString();
         if (preferredFormat is { Length: > 0 } fmt)
             entity.PreferredFormat = PlaylistStore.IsValidFormat(fmt) ? fmt : "auto";
         await db.SaveChangesAsync(ct);
+        if (!string.Equals(previousFormat, entity.PreferredFormat, StringComparison.OrdinalIgnoreCase))
+        {
+            await SqliteDatabase.RetryBusyAsync(() => db.Tracks
+                .Where(t => t.PlaylistEntityId == playlistId && t.AutoUpgradeAttempted)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.AutoUpgradeAttempted, false), ct), ct: ct);
+        }
         _changes.Bump();
     }
 
@@ -517,6 +524,9 @@ internal sealed class PlaylistQueries
             ?? throw new InvalidOperationException($"Playlist '{playlistId}' not found");
         var previousName = entity.Name;
         var previousTarget = entity.TargetDirectory;
+        var previousFormat = entity.PreferredFormat;
+        var previousStrict = entity.StrictQuality;
+        var previousAllowContainer = entity.AllowContainerChange;
         if (!entity.IsSystem && name is { Length: > 0 } n) entity.Name = n;
         entity.ScheduleCron = schedule.ToString();
         entity.AutoSyncEnabled = schedule.Mode != ScanScheduleMode.Manual;
@@ -613,6 +623,14 @@ internal sealed class PlaylistQueries
         }
 
         await db.SaveChangesAsync(ct);
+        if (!string.Equals(previousFormat, entity.PreferredFormat, StringComparison.OrdinalIgnoreCase)
+            || previousStrict != entity.StrictQuality
+            || previousAllowContainer != entity.AllowContainerChange)
+        {
+            await SqliteDatabase.RetryBusyAsync(() => db.Tracks
+                .Where(t => t.PlaylistEntityId == playlistId && t.AutoUpgradeAttempted)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.AutoUpgradeAttempted, false), ct), ct: ct);
+        }
         _changes.Bump();
     }
 

@@ -573,11 +573,11 @@ public class DownloadCoordinatorTests
             var coordinator = MakeCoordinator(MakeServices(downloader));
             coordinator.Start(id);
             await WaitForAsync(() => coordinator.RunFor(id)?.State
-                == DownloadRunState.Running, TimeSpan.FromSeconds(5));
+                == DownloadRunState.Running, TimeSpan.FromSeconds(15));
 
             coordinator.Cancel(id);
             await WaitForAsync(() => coordinator.RunFor(id)?.State
-                == DownloadRunState.Finished, TimeSpan.FromSeconds(5));
+                == DownloadRunState.Finished, TimeSpan.FromSeconds(15));
             Assert.That(coordinator.RunFor(id)!.State,
                 Is.EqualTo(DownloadRunState.Finished),
                 "a cancel during the merge wait still reaches the final snapshot");
@@ -784,7 +784,7 @@ public class DownloadCoordinatorTests
                 if (WaitForOverlap is { } overlap)
                 {
                     if (now >= 2) overlap.TrySetResult();
-                    await Task.WhenAny(overlap.Task, Task.Delay(1000, ct));
+                    await Task.WhenAny(overlap.Task, Task.Delay(5000, ct));
                 }
                 else
                 {

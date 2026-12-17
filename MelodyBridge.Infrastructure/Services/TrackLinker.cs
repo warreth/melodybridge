@@ -417,7 +417,7 @@ public sealed class TrackLinker
         var linked = await LinkPendingTracksAsync(playlist, db, ct);
         if (linked > 0)
         {
-            await db.SaveChangesAsync(ct);
+            await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
             _changes?.Bump();
             _logger.LogInformation(
                 "Linked {Count} shared {Word} of '{Playlist}' to existing files (zero new bytes)",
@@ -495,91 +495,117 @@ public sealed class TrackLinker
         var adopted = 0;
         var rewritten = 0;
         var linkedTracks = new List<TrackEntity>();
+        var heldClaims = new List<IDisposable>();
         // One archive target resolution for the whole pass: every track
         // here belongs to this playlist, so the per-track resolution in
         // the archive half would only repeat the same reads.
         var archiveTarget = await ResolveArchiveTargetAsync(playlist.Id, db, ct);
-        foreach (var track in pending)
+        try
         {
-            ct.ThrowIfCancellationRequested();
-
-            DedupMatch? candidate = null;
-            if (byMelodyId.TryGetValue(track.MelodyId!, out var rows))
-                candidate = PickFor(track, rows, requested)?.Match;
-
-            var adoptedThisTrack = false;
-            if (candidate is null && folderIndex is not null)
+            foreach (var track in pending)
             {
-                var path = folderIndex.Find(track.MelodyId!);
-                if (path is null)
+                ct.ThrowIfCancellationRequested();
+
+                DedupMatch? candidate = null;
+                if (byMelodyId.TryGetValue(track.MelodyId!, out var rows))
+                    candidate = PickFor(track, rows, requested)?.Match;
+
+                var adoptedThisTrack = false;
+                if (candidate is null && folderIndex is not null)
                 {
-                    var legacy = folderIndex.FindByMetadata(
-                        track.Artist, track.Title, DurationOf(track),
-                        id => id is { Length: > 0 } && ownedIds!.Contains(id),
-                        path => ownedPaths!.Contains(path));
-                    if (legacy is not null)
+                    var path = folderIndex.Find(track.MelodyId!);
+                    if (path is null)
                     {
-                        // The file already exists and no other row owns its
-                        // old id: give it the deterministic id so this and
-                        // every later scan agree on which track it is.
-                        TaglibHelper.WriteMelodyId(legacy, track.MelodyId!);
-                        path = legacy;
-                        rewritten++;
+                        var legacy = folderIndex.FindByMetadata(
+                            track.Artist, track.Title, DurationOf(track),
+                            id => id is { Length: > 0 } && ownedIds!.Contains(id),
+                            path => ownedPaths!.Contains(path));
+                        if (legacy is not null)
+                        {
+                            // The file already exists and no other row owns its
+                            // old id: give it the deterministic id so this and
+                            // every later scan agree on which track it is.
+                            TaglibHelper.WriteMelodyId(legacy, track.MelodyId!);
+                            path = legacy;
+                            rewritten++;
+                        }
+                    }
+
+                    if (path is not null)
+                    {
+                        candidate = MatchFor(path);
+                        adoptedThisTrack = true;
                     }
                 }
 
-                if (path is not null)
+                if (candidate is null) continue;
+
+                // The same claim the download pipeline uses: a concurrent run
+                // and this pass never link the same row twice; the claim stays
+                // active until the batch save lands (or is released on failure).
+                var previousStatus = track.DownloadStatus;
+                var claim = _claims.Claim(track.Id);
+                int claimed;
+                try
                 {
-                    candidate = MatchFor(path);
-                    adoptedThisTrack = true;
+                    claimed = await SqliteDatabase.RetryBusyAsync(() => db.Tracks
+                        .Where(t => t.Id == track.Id
+                            && (t.DownloadStatus == null || t.DownloadStatus == "pending" || t.DownloadStatus == "failed"))
+                        .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct), ct: ct);
+                }
+                catch
+                {
+                    claim.Dispose();
+                    throw;
+                }
+                if (claimed != 1)
+                {
+                    claim.Dispose();
+                    continue;
+                }
+
+                var linkedThisTrack = false;
+                try
+                {
+                    var outcome = await TryLinkCoreAsync(track, db, requested,
+                        pauseOnQualityMismatch: false, ct, candidate: candidate,
+                        acceptQualityDifference: false, warning: null,
+                        resolvedFolder: folder, dedupEnabled: true,
+                        archiveTarget: archiveTarget,
+                        deferArchiveExtraCopies: _archiveCopies is not null);
+                    linkedThisTrack = outcome == TrackLinkOutcome.Linked;
+                    if (linkedThisTrack)
+                    {
+                        linked++;
+                        linkedTracks.Add(track);
+                        heldClaims.Add(claim);
+                        if (adoptedThisTrack) adopted++;
+                    }
+                }
+                finally
+                {
+                    if (!linkedThisTrack)
+                    {
+                        // Leave the row exactly as it was: no review, no error.
+                        await RestoreStatusAsync(db, track.Id, previousStatus);
+                        claim.Dispose();
+                    }
                 }
             }
 
-            if (candidate is null) continue;
+            // The extra archive copies the links deferred: one batch pass
+            // over the linked tracks, after every primary archive in this
+            // pass is on disk (the named profiles may mirror it).
+            if (linkedTracks.Count > 0 && _archiveCopies is not null)
+                await _archiveCopies.ArchiveExtraCopiesForTracksAsync(linkedTracks, db, ct);
 
-            // The same claim the download pipeline uses: a concurrent run
-            // and this pass never link the same row twice; the claim is
-            // released on failure so a later attempt can still run.
-            var previousStatus = track.DownloadStatus;
-            using var claim = _claims.Claim(track.Id);
-            var claimed = await db.Tracks
-                .Where(t => t.Id == track.Id
-                    && (t.DownloadStatus == null || t.DownloadStatus == "pending" || t.DownloadStatus == "failed"))
-                .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, "in_progress"), ct);
-            if (claimed != 1) continue;
-
-            var linkedThisTrack = false;
-            try
-            {
-                var outcome = await TryLinkCoreAsync(track, db, requested,
-                    pauseOnQualityMismatch: false, ct, candidate: candidate,
-                    acceptQualityDifference: false, warning: null,
-                    resolvedFolder: folder, dedupEnabled: true,
-                    archiveTarget: archiveTarget,
-                    deferArchiveExtraCopies: _archiveCopies is not null);
-                linkedThisTrack = outcome == TrackLinkOutcome.Linked;
-                if (linkedThisTrack)
-                {
-                    linked++;
-                    linkedTracks.Add(track);
-                    if (adoptedThisTrack) adopted++;
-                }
-            }
-            finally
-            {
-                if (!linkedThisTrack)
-                {
-                    // Leave the row exactly as it was: no review, no error.
-                    await RestoreStatusAsync(db, track.Id, previousStatus, ct);
-                }
-            }
+            if (linked > 0 || db.ChangeTracker.HasChanges())
+                await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
         }
-
-        // The extra archive copies the links deferred: one batch pass
-        // over the linked tracks, after every primary archive in this
-        // pass is on disk (the named profiles may mirror it).
-        if (linkedTracks.Count > 0 && _archiveCopies is not null)
-            await _archiveCopies.ArchiveExtraCopiesForTracksAsync(linkedTracks, db, ct);
+        finally
+        {
+            foreach (var held in heldClaims) held.Dispose();
+        }
 
         if (linked > 0 || rewritten > 0)
         {
@@ -615,12 +641,13 @@ public sealed class TrackLinker
 
     /// <summary>The claim release: back to the status the row had before.</summary>
     private static async Task RestoreStatusAsync(
-        MelodyBridgeDbContext db, int trackId, string? previousStatus, CancellationToken ct)
+        MelodyBridgeDbContext db, int trackId, string? previousStatus)
     {
         try
         {
-            await db.Tracks.Where(t => t.Id == trackId)
-                .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, previousStatus), ct);
+            await SqliteDatabase.RetryBusyAsync(() => db.Tracks.Where(t => t.Id == trackId)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.DownloadStatus, previousStatus), CancellationToken.None),
+                ct: CancellationToken.None);
         }
         catch (Exception)
         {

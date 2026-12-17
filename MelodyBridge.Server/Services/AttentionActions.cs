@@ -150,11 +150,19 @@ public sealed class AttentionActions : IAttentionActions
                     var track = await db.Tracks.FirstOrDefaultAsync(t => t.Id == id, token);
                     if (track is not null)
                         await _archives.ArchiveExtraCopiesAsync(track, db, ct: token);
-                    if (ok) Interlocked.Increment(ref done);
+                    var refreshed = await db.Tracks.AsNoTracking()
+                        .FirstOrDefaultAsync(t => t.Id == id, token);
+                    var stillArchiveIssue = refreshed is not null
+                        && AttentionClassifier.Classify(
+                            refreshed.DownloadStatus,
+                            refreshed.DownloadError,
+                            refreshed.ReviewKind,
+                            refreshed.Warning) == AttentionKinds.Archive;
+                    if (ok || !stillArchiveIssue) Interlocked.Increment(ref done);
                     else
                     {
                         Interlocked.Increment(ref failed);
-                        messages.Add($"Track {id}: {reason ?? "the archive copy could not be written"}");
+                        messages.Add($"Track {id}: {refreshed?.Warning ?? reason ?? "the archive copy could not be written"}");
                     }
                 }
                 catch (OperationCanceledException)

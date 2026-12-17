@@ -87,7 +87,13 @@ public sealed class DownloadsCleanupService
         var retentionDays = DownloadsPlaylistService.EffectiveRetentionDays(playlist);
         var maxBytes = DownloadsPlaylistService.EffectiveMaxBytes(playlist);
         if (retentionDays == 0 && maxBytes == 0)
-            return new DownloadsCleanupResult(0, 0, 0, false);
+        {
+            await using var checkDb = await _dbFactory.CreateDbContextAsync(ct);
+            var hasDeleting = await checkDb.Tracks.AsNoTracking()
+                .AnyAsync(t => t.PlaylistEntityId == playlist.Id && t.DownloadStatus == "deleting", ct);
+            if (!hasDeleting)
+                return new DownloadsCleanupResult(0, 0, 0, false);
+        }
 
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);

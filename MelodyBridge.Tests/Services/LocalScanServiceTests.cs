@@ -572,4 +572,50 @@ public class LocalScanServiceTests
             Assert.That(File.Exists(opusFile), Is.True);
         });
     }
+
+    [Test]
+    public async Task ScanPlaylistAsync_InProgressTrack_IsSkippedAndUntouched()
+    {
+        var playlistFolder = Path.Combine(_music, "Active Run");
+        Directory.CreateDirectory(playlistFolder);
+        var file = Path.Combine(playlistFolder, "active.mp3");
+        File.WriteAllBytes(file, SilenceMp3());
+        TaglibHelper.WriteMelodyId(file, "mel-in-flight");
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-active",
+                Name = "Active Run",
+                SourceUrl = "https://example.com/active",
+                TargetDirectory = _music,
+                UsePlaylistSubfolder = true,
+                PreferredFormat = "mp3",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "mel-in-flight",
+                        Title = "Active",
+                        Artist = "Artist",
+                        Position = 0,
+                        DownloadStatus = "in_progress",
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await _scan.ScanPlaylistAsync("pl-active");
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var track = await check.Tracks.AsNoTracking().SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(track.DownloadStatus, Is.EqualTo("in_progress"),
+                "scan must never steal or overwrite an active download claim");
+            Assert.That(track.CurrentPath, Is.Null);
+        });
+    }
 }

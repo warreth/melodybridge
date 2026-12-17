@@ -26,6 +26,14 @@ public static class TestAudio
     }
 
     /// <summary>
+    /// A minimal valid FLAC (STREAMINFO + silence frames, 44.1 kHz mono)
+    /// that passes AudioSignature, TagLib#, and ffprobe integrity checks.
+    /// </summary>
+    public static byte[] MinimalFlac()
+        => Convert.FromBase64String(
+            "ZkxhQ4AAACIEAAQAAAALAAAMCsRA8AAACJ1Rbz+oPZd9RMBQ4p5aHzQQ//ipCABQAAAAA5//+KkIAVcAAABv5//4aQgCnOoAAADFrw==");
+
+    /// <summary>
     /// A real one second opus-in-webm on disk. WebM tags are not writable,
     /// which makes it the fixture for "the file cannot carry its id".
     /// </summary>

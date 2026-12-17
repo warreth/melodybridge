@@ -3,6 +3,7 @@ using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Files;
 using MelodyBridge.Infrastructure.Services;
+using MelodyBridge.Infrastructure.Tagging;
 using MelodyBridge.Tests.Integration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -644,6 +645,185 @@ public class QualityUpgradeTests
                 Assert.That(File.Exists(unwantedFlacLink), Is.False,
                     "no duplicate FLAC link is created in the Opus-backed Jellyfin library");
             });
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
+    public async Task ReconcileCanonicalManagedLinks_RemovesRedundantManagedHardlink_AndProtectsSingleLinks()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-sweep-{Guid.NewGuid():N}");
+        var musicDir = Path.Combine(root, "music");
+        var archiveDir = Path.Combine(root, "archive");
+        var jellyfinDir = Path.Combine(root, "jellyfin");
+        Directory.CreateDirectory(musicDir);
+        Directory.CreateDirectory(archiveDir);
+        Directory.CreateDirectory(jellyfinDir);
+
+        try
+        {
+            var factory = new TestSqliteFactory(Path.Combine(root, "state.db"));
+            await using (var init = await factory.CreateDbContextAsync())
+                await init.Database.EnsureCreatedAsync();
+
+            var settings = new SettingsStore(factory);
+            await settings.SetAsync("music_path", musicDir);
+            await settings.SetAsync("playlist_folders", "false");
+            await settings.SetAsync("archive_path", archiveDir);
+            await settings.SetAsync("archive_format", "opus");
+
+            var opusArchive = Path.Combine(archiveDir, "Turnstile - Duplicate Song.opus");
+            var redundantSource = Path.Combine(musicDir, "Other Playlist", "Artist - Duplicate Song.flac");
+            Directory.CreateDirectory(Path.GetDirectoryName(redundantSource)!);
+            await File.WriteAllBytesAsync(opusArchive, "opus bytes"u8.ToArray());
+            await File.WriteAllBytesAsync(redundantSource, TestAudio.MinimalFlac());
+            TaglibHelper.WriteMelodyId(redundantSource, "mel-sweep-1");
+
+            var managedFolder = Path.Combine(jellyfinDir, "Turnstile", "GLOW ON");
+            Directory.CreateDirectory(managedFolder);
+            var redundantHardlink = Path.Combine(managedFolder, "Turnstile - Duplicate Song.flac");
+            var hardLinks = new HardLinkService();
+            hardLinks.Create(redundantHardlink, redundantSource);
+
+            // An unreferenced single-link file in the managed folder must NEVER be deleted
+            // because no primary exists elsewhere to recover its audio bytes from.
+            var singleLinkFile = Path.Combine(managedFolder, "Turnstile - Unique File.flac");
+            await File.WriteAllBytesAsync(singleLinkFile, TestAudio.MinimalFlac());
+            TaglibHelper.WriteMelodyId(singleLinkFile, "mel-sweep-1");
+
+            var changes = new DataChangeTracker();
+            var archiveCopies = new ArchiveCopyService(
+                factory, settings, NullLogger<ArchiveCopyService>.Instance, changes: changes);
+
+            var winnerPrimary = Path.Combine(musicDir, "Blackout.flac");
+            await File.WriteAllBytesAsync(winnerPrimary, TestAudio.MinimalFlac());
+
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                db.ArchiveProfiles.Add(new ArchiveProfileEntity
+                {
+                    Id = "jellyfin:conn-1",
+                    Name = "Jellyfin Opus",
+                    RootPath = jellyfinDir,
+                    Format = "auto",
+                    SourceProfileId = SyncSourceVariants.DefaultArchive,
+                    Layout = ArchiveProfileLayouts.Album,
+                    HardLink = true,
+                    ManagedBy = "jellyfin:conn-1",
+                    AlwaysInclude = true,
+                    Enabled = true,
+                });
+                db.Playlists.Add(new PlaylistEntity
+                {
+                    Id = "pl-sweep",
+                    Name = "Opus Playlist",
+                    SourceUrl = "https://example.com/sweep",
+                    TargetDirectory = musicDir,
+                    PreferredFormat = "opus",
+                    PublishToMediaServer = true,
+                    ArchiveEnabled = true,
+                });
+                db.Tracks.Add(new TrackEntity
+                {
+                    PlaylistEntityId = "pl-sweep",
+                    MelodyId = "mel-sweep-1",
+                    Title = "Duplicate Song",
+                    Artist = "Turnstile",
+                    Album = "GLOW ON",
+                    DownloadStatus = "downloaded",
+                    CurrentPath = winnerPrimary,
+                    ArchivePath = opusArchive,
+                    MediaType = "flac",
+                    Bitrate = 1056,
+                });
+                await db.SaveChangesAsync();
+            }
+
+            await archiveCopies.ReconcileCanonicalManagedLinksAsync(["mel-sweep-1"]);
+
+            var canonicalOpus = Path.Combine(managedFolder, "Turnstile - Duplicate Song.opus");
+            Assert.Multiple(() =>
+            {
+                Assert.That(File.Exists(canonicalOpus), Is.True, "canonical Opus link is placed");
+                Assert.That(File.Exists(redundantHardlink), Is.False,
+                    "existing redundant FLAC hardlink (LinkCount > 1) is cleaned up");
+                Assert.That(File.Exists(redundantSource), Is.True,
+                    "source FLAC outside managed library survives");
+                Assert.That(File.Exists(singleLinkFile), Is.True,
+                    "single-link file (LinkCount == 1) is never deleted");
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { /* best effort */ }
+        }
+    }
+
+    [Test]
+    public async Task AutoUpgradeAttempted_ResetsWhenQualityRaisedOrDownloaderEnabled()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"mb-reset-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var factory = new TestSqliteFactory(Path.Combine(root, "state.db"));
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Playlists.Add(new PlaylistEntity
+                {
+                    Id = "pl-reset",
+                    Name = "Reset Test",
+                    SourceUrl = "https://example.com/reset",
+                    PreferredFormat = "opus",
+                    Tracks = new List<TrackEntity>
+                    {
+                        new()
+                        {
+                            MelodyId = "mel-reset-1",
+                            Title = "Upgradeable Track",
+                            Artist = "Artist",
+                            Position = 0,
+                            DownloadStatus = "upgradeable",
+                            AutoUpgradeAttempted = true,
+                        },
+                    },
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var queries = new PlaylistQueries(
+                factory, new SettingsStore(factory), null, null,
+                NullLogger<PlaylistQueries>.Instance, new DataChangeTracker());
+            await queries.UpdateSettingsAsync(
+                "pl-reset", null, false, null, null, null, preferredFormat: "flac");
+
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                var track = await db.Tracks.SingleAsync(t => t.MelodyId == "mel-reset-1");
+                Assert.That(track.AutoUpgradeAttempted, Is.False,
+                    "changing playlist quality resets AutoUpgradeAttempted");
+                track.AutoUpgradeAttempted = true;
+                await db.SaveChangesAsync();
+            }
+
+            var registry = new DownloaderRegistry(
+                Array.Empty<IDownloader>(),
+                factory,
+                new Moq.Mock<IPluginConfig>().Object,
+                NullLogger<DownloaderRegistry>.Instance);
+            await registry.SetEnabledAsync("qobuz", false);
+            await registry.SetEnabledAsync("qobuz", true);
+
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                var track = await db.Tracks.SingleAsync(t => t.MelodyId == "mel-reset-1");
+                Assert.That(track.AutoUpgradeAttempted, Is.False,
+                    "enabling a downloader plugin resets AutoUpgradeAttempted");
+            }
         }
         finally
         {

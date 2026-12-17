@@ -165,7 +165,7 @@ public class QualityLadderTests
 
             Directory.CreateDirectory(outputDirectory);
             var path = Path.Combine(outputDirectory, $"{id}.{ext}");
-            File.WriteAllBytes(path, ext == "flac" ? "fLaC"u8.ToArray() : TestAudio.MinimalMp3());
+            File.WriteAllBytes(path, ext == "flac" ? TestAudio.MinimalFlac() : TestAudio.MinimalMp3());
             return Task.FromResult(new DownloaderDownloadResult(true, path, null));
         }
     }

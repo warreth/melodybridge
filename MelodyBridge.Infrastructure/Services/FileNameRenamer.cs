@@ -177,7 +177,17 @@ public sealed class FileNameRenamer
             // the name since the plan was built.
             if (File.Exists(move.NewPath) || !File.Exists(move.OldPath)) return false;
             File.Move(move.OldPath, move.NewPath);
-            if (await UpdateRowsAsync(move, db, ct)) return true;
+            bool updated;
+            try
+            {
+                updated = await UpdateRowsAsync(move, db, ct);
+            }
+            catch
+            {
+                TryMoveBack(move.NewPath, move.OldPath);
+                throw;
+            }
+            if (updated) return true;
             // The rows moved on between the plan and the update (a
             // re-download): put the file back where they point.
             TryMoveBack(move.NewPath, move.OldPath);
@@ -212,31 +222,45 @@ public sealed class FileNameRenamer
     private async Task<bool> UpdateRowsAsync(
         PlannedMove move, MelodyBridgeDbContext db, CancellationToken ct)
     {
-        // The pass shares one context across moves; clear it so the
-        // copy-row read below sees database state, not instances the
-        // previous move tracked.
-        db.ChangeTracker.Clear();
-        // A download that started after the plan must win: its row is no
-        // longer "downloaded" once it claims the track.
-        var query = db.Tracks.Where(t => t.DownloadStatus == "downloaded");
-        query = move.Archive
-            ? query.Where(t => t.ArchivePath == move.OldPath)
-            : query.Where(t => t.CurrentPath == move.OldPath);
-        var updated = move.Archive
-            ? await query.ExecuteUpdateAsync(
-                s => s.SetProperty(t => t.ArchivePath, move.NewPath), ct)
-            : await query.ExecuteUpdateAsync(
-                s => s.SetProperty(t => t.CurrentPath, move.NewPath), ct);
-
-        // Named archive copies keep their own rows; they follow the primary
-        // rename in every profile folder.
-        if (updated > 0 && !move.Archive && _archiveCopies is not null)
+        return await SqliteDatabase.RetryBusyAsync(async () =>
         {
-            foreach (var trackId in move.TrackIds)
-                await _archiveCopies.RenameForTrackAsync(trackId, move.NewPath, db, ct);
-            await db.SaveChangesAsync(ct);
-        }
-        return updated > 0;
+            // The pass shares one context across moves; clear it so the
+            // copy-row read below sees database state, not instances from a
+            // previous move or retry attempt.
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            try
+            {
+                // A download that started after the plan must win: its row is no
+                // longer "downloaded" once it claims the track.
+                var query = db.Tracks.Where(t => t.DownloadStatus == "downloaded");
+                query = move.Archive
+                    ? query.Where(t => t.ArchivePath == move.OldPath)
+                    : query.Where(t => t.CurrentPath == move.OldPath);
+                var updated = move.Archive
+                    ? await query.ExecuteUpdateAsync(
+                        s => s.SetProperty(t => t.ArchivePath, move.NewPath), ct)
+                    : await query.ExecuteUpdateAsync(
+                        s => s.SetProperty(t => t.CurrentPath, move.NewPath), ct);
+
+                // Named archive copies keep their own rows; they follow the primary
+                // rename in every profile folder.
+                if (updated > 0 && !move.Archive && _archiveCopies is not null)
+                {
+                    foreach (var trackId in move.TrackIds)
+                        await _archiveCopies.RenameForTrackAsync(trackId, move.NewPath, db, ct);
+                    await db.SaveChangesAsync(ct);
+                }
+
+                await tx.CommitAsync(ct);
+                return updated > 0;
+            }
+            catch
+            {
+                await tx.RollbackAsync(ct);
+                throw;
+            }
+        }, ct: ct);
     }
 
     /// <summary>One file to move; the archive copy is its own move. The

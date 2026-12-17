@@ -117,6 +117,8 @@
     private string? _lastValue;
     private bool _lastSubfolder = true;
     private string? _emittedValue;
+    private IReadOnlyList<PlaylistArchiveRoot>? _lastArchiveRoots;
+    private readonly Dictionary<string, bool> _archiveRootExists = new(StringComparer.Ordinal);
 
     [Parameter] public string? Value { get; set; }
     [Parameter] public EventCallback<string?> ValueChanged { get; set; }
@@ -164,7 +166,9 @@
         get
         {
             var selected = UserArchiveRoots.FirstOrDefault(root => ArchiveKey(root) == _selectedKey);
-            return selected is not null && !Directory.Exists(selected.Root);
+            return selected is not null
+                && _archiveRootExists.TryGetValue(selected.Root, out var exists)
+                && !exists;
         }
     }
 
@@ -175,6 +179,18 @@
 
     protected override void OnParametersSet()
     {
+        if (!ReferenceEquals(ArchiveRoots, _lastArchiveRoots))
+        {
+            _lastArchiveRoots = ArchiveRoots;
+            _archiveRootExists.Clear();
+            foreach (var root in UserArchiveRoots)
+            {
+                bool exists;
+                try { exists = Directory.Exists(root.Root); }
+                catch { exists = false; }
+                _archiveRootExists[root.Root] = exists;
+            }
+        }
         if (Value == _lastValue && UsePlaylistSubfolder == _lastSubfolder) return;
         _lastValue = Value;
         _lastSubfolder = UsePlaylistSubfolder;

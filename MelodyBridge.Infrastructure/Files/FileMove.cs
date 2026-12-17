@@ -23,16 +23,27 @@ public static class FileMove
         }
     }
 
-    /// <summary>Moves across devices by copying and deleting.</summary>
+    /// <summary>Moves across devices by copying to a unique temp file and deleting.</summary>
     public static void MoveAcrossDevices(string source, string target)
     {
         try
         {
             File.Move(source, target);
         }
-        catch (IOException)
+        catch (IOException) when (File.Exists(source) && !File.Exists(target))
         {
-            File.Copy(source, target, overwrite: true);
+            var directory = Path.GetDirectoryName(target) ?? ".";
+            var temp = Path.Combine(directory, $".mb-move-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.Copy(source, temp, overwrite: false);
+                File.Move(temp, target);
+            }
+            catch
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                throw;
+            }
             File.Delete(source);
         }
     }

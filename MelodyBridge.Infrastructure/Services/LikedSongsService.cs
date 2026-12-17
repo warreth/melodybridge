@@ -364,7 +364,11 @@ public sealed class LikedSongsService
                 // Save the detached claims first: the orphan check reads
                 // the database, and the link it is judging still exists
                 // there until this write lands.
-                await db.SaveChangesAsync(ct);
+                await SqliteDatabase.RetryBusyAsync(async () =>
+                {
+                    await db.SaveChangesAsync(ct);
+                    return true;
+                }, ct: ct);
                 foreach (var link in staleLinks)
                 {
                     if (await LikedPlaylistService.RemoveIfUnclaimedAsync(db, link.TrackId, ct))
@@ -374,7 +378,11 @@ public sealed class LikedSongsService
 
             await SqliteDatabase.RetryBusyAsync(async () =>
             {
-                await db.SaveChangesAsync(ct);
+                await SqliteDatabase.RetryBusyAsync(async () =>
+                {
+                    await db.SaveChangesAsync(ct);
+                    return true;
+                }, ct: ct);
                 return true;
             }, ct: ct);
         }
@@ -541,7 +549,11 @@ public sealed class LikedSongsService
             {
                 await SqliteDatabase.RetryBusyAsync(async () =>
                 {
+                    await SqliteDatabase.RetryBusyAsync(async () =>
+                {
                     await db.SaveChangesAsync(ct);
+                    return true;
+                }, ct: ct);
                     return true;
                 }, ct: ct);
             }
@@ -613,7 +625,11 @@ public sealed class LikedSongsService
                 {
                     source.LastError = error.Length <= 2000 ? error : error[..2000];
                 }
-                await db.SaveChangesAsync(ct);
+                await SqliteDatabase.RetryBusyAsync(async () =>
+                {
+                    await db.SaveChangesAsync(ct);
+                    return true;
+                }, ct: ct);
             }
             return true;
         }, ct: ct);

@@ -778,6 +778,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _backfillWasRunning = Backfill.IsRunning;
         Backfill.Changed += OnBackfillChanged;
         await LoadDataAsync();
         _mode = Services.GetService<MelodyBridge.Server.Services.UiModeService>();
@@ -788,6 +789,7 @@
         }
     }
 
+    private bool _backfillWasRunning;
     private MelodyBridge.Server.Services.UiModeService? _mode;
     private bool IsSimple => _mode is { IsAdvanced: false };
 
@@ -1194,7 +1196,15 @@
                 try { return Directory.Exists(loc.Path ?? ""); } catch { return false; }
             });
 
-    private void OnBackfillChanged() => _ = InvokeAsync(StateHasChanged);
+    private void OnBackfillChanged() => _ = InvokeAsync(async () =>
+    {
+        var running = Backfill.IsRunning;
+        var finished = _backfillWasRunning && !running;
+        _backfillWasRunning = running;
+        if (finished)
+            await LoadDataAsync();
+        StateHasChanged();
+    });
 
     private sealed record LocationFootprint(int Files, long Bytes);
 

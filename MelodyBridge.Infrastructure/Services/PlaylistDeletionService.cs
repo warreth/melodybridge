@@ -125,91 +125,139 @@ public sealed class PlaylistDeletionService
     public async Task<PlaylistDeleteResult> DeleteAsync(
         string playlistId, PlaylistDeleteOptions options, CancellationToken ct = default)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var entity = await db.Playlists
-            .Include(playlist => playlist.Tracks)
-            .FirstOrDefaultAsync(playlist => playlist.Id == playlistId, ct);
-        if (entity is null || entity.IsSystem)
+        PlaylistDeletePlan plan;
+        Guard guard;
+        await using (var readDb = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            var snapshot = await readDb.Playlists.AsNoTracking()
+                .Include(playlist => playlist.Tracks)
+                .FirstOrDefaultAsync(playlist => playlist.Id == playlistId, ct);
+            if (snapshot is null || snapshot.IsSystem)
+            {
+                return new PlaylistDeleteResult(
+                    playlistId, string.Empty, 0, 0, 0, 0, Array.Empty<string>())
+                {
+                    Removed = false,
+                };
+            }
+
+            plan = await BuildPlanAsync(readDb, snapshot, ct, options);
+            guard = await ReadGuardAsync(readDb, snapshot, ct);
+        }
+
+        // Pre-probe audio bitrates before opening the SQLite write transaction
+        // so ffprobe disk I/O never holds the database lock.
+        var preProbedBitrates = new Dictionary<string, int?>(StringComparer.Ordinal);
+        foreach (var file in plan.Files)
+        {
+            if (file.ExactShared || file.Unreadable || !file.Transfer || file.TransferTrackId is null || file.IsArchive)
+                continue;
+            if (!preProbedBitrates.ContainsKey(file.Path) && File.Exists(file.Path))
+                preProbedBitrates[file.Path] = Audio.BitrateProbe.MeasureKbps(file.Path);
+        }
+
+        var failed = new List<string>();
+        var transferred = 0;
+        var deleting = new List<PlaylistDeleteFile>();
+        var affectedMelodyIds = new List<string>();
+        var removed = false;
+
+        await SqliteDatabase.RetryBusyAsync(async () =>
+        {
+            failed = new List<string>();
+            transferred = 0;
+            deleting = new List<PlaylistDeleteFile>();
+            affectedMelodyIds = new List<string>();
+
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var entity = await db.Playlists
+                .Include(playlist => playlist.Tracks)
+                .FirstOrDefaultAsync(playlist => playlist.Id == playlistId, ct);
+            if (entity is null || entity.IsSystem)
+            {
+                removed = false;
+                return true;
+            }
+
+            foreach (var file in plan.Files)
+            {
+                if (file.ExactShared || file.Unreadable) continue;
+                var selected = file.IsArchive
+                    ? options.DeleteArchiveFiles
+                    : options.DeletePrimaryFiles;
+                // A planned last-copy transfer runs whatever the file choices
+                // say: the dialog promises the dependent playlist keeps the
+                // bytes, and removing the row otherwise leaves them unowned.
+                if (file.Transfer && file.TransferTrackId is { } targetId)
+                {
+                    var outcome = await TransferAsync(db, file, targetId, preProbedBitrates, ct);
+                    if (outcome == TransferOutcome.Transferred)
+                    {
+                        transferred++;
+                        continue;
+                    }
+                    // The dependent row already owns a usable copy, so this
+                    // file is redundant. The choice for its role decides, and
+                    // nothing failed.
+                    if (outcome == TransferOutcome.AlreadyOwned)
+                    {
+                        if (selected) deleting.Add(file);
+                        continue;
+                    }
+                    failed.Add(file.Path);
+                    continue;
+                }
+                if (!selected) continue;
+                deleting.Add(file);
+            }
+
+            // The transfer helper re-reads its target row inside the transaction,
+            // so a copy that arrives after the plan becomes a redundant file
+            // instead of a failed transfer.
+            var ownTrackIds = entity.Tracks.Select(track => track.Id).ToList();
+            var copies = await db.TrackArchiveCopies
+                .Where(copy => ownTrackIds.Contains(copy.TrackId))
+                .ToListAsync(ct);
+            var claims = await db.PlaylistTrackSources
+                .Where(claim => ownTrackIds.Contains(claim.TrackId))
+                .ToListAsync(ct);
+            affectedMelodyIds = entity.Tracks
+                .Select(track => track.MelodyId)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            db.TrackArchiveCopies.RemoveRange(copies);
+            db.PlaylistTrackSources.RemoveRange(claims);
+            var coverUploads = await db.PlaylistCoverUploads
+                .Where(upload => upload.PlaylistId == playlistId)
+                .ToListAsync(ct);
+            db.PlaylistCoverUploads.RemoveRange(coverUploads);
+            db.Tracks.RemoveRange(entity.Tracks);
+            db.Playlists.Remove(entity);
+
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                removed = true;
+            }
+            catch
+            {
+                await transaction.RollbackAsync(ct);
+                throw;
+            }
+            return true;
+        }, ct: ct);
+
+        if (!removed)
         {
             return new PlaylistDeleteResult(
                 playlistId, string.Empty, 0, 0, 0, 0, Array.Empty<string>())
             {
                 Removed = false,
             };
-        }
-
-        var plan = await BuildPlanAsync(db, entity, ct, options);
-        var failed = new List<string>();
-        var transferred = 0;
-        var deleting = new List<PlaylistDeleteFile>();
-        foreach (var file in plan.Files)
-        {
-            if (file.ExactShared || file.Unreadable) continue;
-            var selected = file.IsArchive
-                ? options.DeleteArchiveFiles
-                : options.DeletePrimaryFiles;
-            // A planned last-copy transfer runs whatever the file choices
-            // say: the dialog promises the dependent playlist keeps the
-            // bytes, and removing the row otherwise leaves them unowned.
-            if (file.Transfer && file.TransferTrackId is { } targetId)
-            {
-                var outcome = await TransferAsync(db, file, targetId, ct);
-                if (outcome == TransferOutcome.Transferred)
-                {
-                    transferred++;
-                    continue;
-                }
-                // The dependent row already owns a usable copy, so this
-                // file is redundant. The choice for its role decides, and
-                // nothing failed.
-                if (outcome == TransferOutcome.AlreadyOwned)
-                {
-                    if (selected) deleting.Add(file);
-                    continue;
-                }
-                failed.Add(file.Path);
-                continue;
-            }
-            if (!selected) continue;
-            deleting.Add(file);
-        }
-
-        // The transfer helper re-reads its target row inside the transaction,
-        // so a copy that arrives after the plan becomes a redundant file
-        // instead of a failed transfer.
-        var ownTrackIds = entity.Tracks.Select(track => track.Id).ToList();
-        var copies = await db.TrackArchiveCopies
-            .Where(copy => ownTrackIds.Contains(copy.TrackId))
-            .ToListAsync(ct);
-        var claims = await db.PlaylistTrackSources
-            .Where(claim => ownTrackIds.Contains(claim.TrackId))
-            .ToListAsync(ct);
-        var affectedMelodyIds = entity.Tracks
-            .Select(track => track.MelodyId)
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .Select(id => id!)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-        db.TrackArchiveCopies.RemoveRange(copies);
-        db.PlaylistTrackSources.RemoveRange(claims);
-        var coverUploads = await db.PlaylistCoverUploads
-            .Where(upload => upload.PlaylistId == playlistId)
-            .ToListAsync(ct);
-        db.PlaylistCoverUploads.RemoveRange(coverUploads);
-        db.Tracks.RemoveRange(entity.Tracks);
-        db.Playlists.Remove(entity);
-
-        var guard = await ReadGuardAsync(db, entity, ct);
-        try
-        {
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-        }
-        catch
-        {
-            await transaction.RollbackAsync(ct);
-            throw;
         }
 
         var deletedPaths = new List<string>();
@@ -269,11 +317,12 @@ public sealed class PlaylistDeletionService
     /// the target row is gone, or the write fails.
     /// </summary>
     private async Task<TransferOutcome> TransferAsync(
-        MelodyBridgeDbContext db, PlaylistDeleteFile file, int targetTrackId, CancellationToken ct)
+        MelodyBridgeDbContext db, PlaylistDeleteFile file, int targetTrackId,
+        IReadOnlyDictionary<string, int?> preProbedBitrates, CancellationToken ct)
     {
         try
         {
-            return await TransferCoreAsync(db, file, targetTrackId, ct);
+            return await TransferCoreAsync(db, file, targetTrackId, preProbedBitrates, ct);
         }
         catch (OperationCanceledException)
         {
@@ -287,7 +336,8 @@ public sealed class PlaylistDeletionService
     }
 
     private async Task<TransferOutcome> TransferCoreAsync(
-        MelodyBridgeDbContext db, PlaylistDeleteFile file, int targetTrackId, CancellationToken ct)
+        MelodyBridgeDbContext db, PlaylistDeleteFile file, int targetTrackId,
+        IReadOnlyDictionary<string, int?> preProbedBitrates, CancellationToken ct)
     {
         var target = await db.Tracks.FirstOrDefaultAsync(track => track.Id == targetTrackId, ct);
         if (target is null) return TransferOutcome.Failed;
@@ -335,7 +385,9 @@ public sealed class PlaylistDeletionService
         {
             var quality = await RequestedQualityAsync(db, target, ct);
             var existingFormat = Path.GetExtension(file.Path).TrimStart('.').ToLowerInvariant();
-            var bitrate = Audio.BitrateProbe.MeasureKbps(file.Path);
+            var bitrate = preProbedBitrates.TryGetValue(file.Path, out var cachedBitrate)
+                ? cachedBitrate
+                : Audio.BitrateProbe.MeasureKbps(file.Path);
             var qualityMatches = DedupQuality.Matches(existingFormat, bitrate, quality);
             target.CurrentPath = file.Path;
             target.FileSizeBytes = file.SizeBytes;

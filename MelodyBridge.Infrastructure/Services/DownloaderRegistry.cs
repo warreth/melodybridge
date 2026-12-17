@@ -64,6 +64,7 @@ public class DownloaderRegistry : IDownloaderRegistry
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
         var row = await db.ProviderStates.FindAsync(id);
+        var wasEnabled = row?.IsEnabled == true;
         if (row is null)
         {
             row = new ProviderStateRow { ProviderId = id, IsEnabled = enabled };
@@ -71,8 +72,14 @@ public class DownloaderRegistry : IDownloaderRegistry
         }
         else row.IsEnabled = enabled;
 
-        await db.SaveChangesAsync();
+        await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync());
         _enabled[id] = enabled;
+        if (enabled && !wasEnabled)
+        {
+            await SqliteDatabase.RetryBusyAsync(() => db.Tracks
+                .Where(t => t.DownloadStatus == "upgradeable" && t.AutoUpgradeAttempted)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.AutoUpgradeAttempted, false)));
+        }
         _logger.LogInformation("Downloader {Id} {State}", id, enabled ? "enabled" : "disabled");
     }
 

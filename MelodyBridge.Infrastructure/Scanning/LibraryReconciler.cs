@@ -25,19 +25,22 @@ public class LibraryReconciler
     private readonly SettingsStore? _settings;
     private readonly TrackLinker? _linker;
     private readonly DataChangeTracker? _changes;
+    private readonly ITrackClaimRegistry? _claims;
 
     public LibraryReconciler(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
         ILogger<LibraryReconciler> logger,
         SettingsStore? settings = null,
         TrackLinker? linker = null,
-        DataChangeTracker? changes = null)
+        DataChangeTracker? changes = null,
+        ITrackClaimRegistry? claims = null)
     {
         _dbFactory = dbFactory;
         _logger = logger;
         _settings = settings;
         _linker = linker;
         _changes = changes;
+        _claims = claims;
     }
 
     /// <summary>Run once at startup. Returns (relinked, markedPending).</summary>
@@ -197,10 +200,15 @@ public class LibraryReconciler
                 // A paused dedup conflict is a pending human decision: no
                 // library pass may settle it behind the user's back.
                 if (track.DownloadStatus == "needs-review") continue;
-                // Cleanup owns this row after it marked the file for
-                // deletion. Never turn a half-deleted track into a fresh
-                // download while the cleanup pass is still finishing.
+                // Cleanup or an active live download owns this row: never rewrite it
+                // while the cleanup pass or an in-process worker owns it. Dead
+                // startup claims without a live claim still recover normally.
                 if (track.DownloadStatus == "deleting") continue;
+                if (track.DownloadStatus == "in_progress"
+                    && (_claims?.IsLive(track.Id) ?? false))
+                {
+                    continue;
+                }
 
                 // Fast path: the remembered path still exists, unless it
                 // points into an archive folder that is NOT this playlist's primary destination.
@@ -363,7 +371,7 @@ public class LibraryReconciler
 
         if (relinked > 0 || lost > 0 || moved > 0)
         {
-            await db.SaveChangesAsync(ct);
+            await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
             _changes?.Bump();
         }
 

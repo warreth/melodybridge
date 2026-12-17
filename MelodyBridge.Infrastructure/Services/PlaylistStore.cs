@@ -180,7 +180,7 @@ public partial class PlaylistStore
         _queries = new PlaylistQueries(
             dbFactory, _settings, coverArt, lyrics, logger, _changes, () => Verification(), archiveCopies);
         _snapshots = new PlaylistSnapshots(
-            dbFactory, _providers, _accountProviders, _settings, logger, _linker, _changes, covers);
+            dbFactory, _providers, _accountProviders, _settings, logger, _linker, _changes, covers, archiveCopies);
         _transfer = new PlaylistTransfer(dbFactory, _queries, _snapshots);
         _pipeline = new DownloadPipeline(
             dbFactory, downloadManager, _settings, _linker,

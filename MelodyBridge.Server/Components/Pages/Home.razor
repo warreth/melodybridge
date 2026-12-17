@@ -859,6 +859,8 @@ else
         // when the probe has a new one: the page never waits for a media
         // server that does not answer.
         MediaProbe.Changed += OnMediaStatusChanged;
+        _repairRunner = Services.GetService<IAttentionRepairRunner>();
+        if (_repairRunner is not null) _repairRunner.Changed += OnRepairChanged;
 
         // Load the mode before the checklist check: stepCount depends on it.
         _mode = Services.GetService<UiModeService>();
@@ -918,14 +920,46 @@ else
         StateHasChanged();
     }
 
+    private IAttentionRepairRunner? _repairRunner;
+    private int _refreshTickInFlight;
+
+    private void OnRepairChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            repairRun = _repairRunner?.Current;
+            if (repairRun is { State: not AttentionRepairState.Running })
+                await RefreshStats(force: true);
+            StateHasChanged();
+        });
+    }
+
     private void StartRefreshTimer()
     {
         _timer?.Dispose();
-        _timer = new Timer(_ => InvokeAsync(async () =>
+        _timer = new Timer(_ =>
         {
-            await RefreshStats();
-            StateHasChanged();
-        }), null, 5000, 5000);
+            if (_disposed || Interlocked.Exchange(ref _refreshTickInFlight, 1) != 0) return;
+            _ = InvokeAsync(async () =>
+            {
+                try
+                {
+                    if (_disposed) return;
+                    await RefreshStats();
+                    if (!_disposed) StateHasChanged();
+                }
+                catch
+                {
+                    // Best effort timer refresh; errors on circuit shutdown must not crash.
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _refreshTickInFlight, 0);
+                }
+            });
+        }, null, 5000, 5000);
     }
 
     /// <summary>
@@ -1160,6 +1194,7 @@ else
     {
         _disposed = true;
         MediaProbe.Changed -= OnMediaStatusChanged;
+        if (_repairRunner is not null) _repairRunner.Changed -= OnRepairChanged;
         if (_mode is not null) _mode.Changed -= OnModeChanged;
         _timer?.Dispose();
     }

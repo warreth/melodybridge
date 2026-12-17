@@ -1161,4 +1161,51 @@ public class LibraryReconcilerTests
         });
     }
 
+    [Test]
+    public async Task InProgressTrack_IsSkippedByReconciler()
+    {
+        var folder = Path.Combine(_dir, "ActiveRecon");
+        Directory.CreateDirectory(folder);
+        var file = Path.Combine(folder, "active.mp3");
+        File.Copy(RealMp3(), file);
+        TaglibHelper.WriteMelodyId(file, "mb-recon-in-progress");
+
+        int trackId;
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var track = new TrackEntity
+            {
+                MelodyId = "mb-recon-in-progress",
+                Title = "In Progress",
+                Artist = "Artist",
+                Position = 0,
+                DownloadStatus = "in_progress",
+            };
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-recon-active",
+                Name = "ActiveRecon",
+                SourceUrl = "https://example.com/active",
+                SourcePlatform = Platform.Spotify,
+                TargetDirectory = folder,
+                UsePlaylistSubfolder = false,
+                Tracks = new List<TrackEntity> { track },
+            });
+            await db.SaveChangesAsync();
+            trackId = track.Id;
+        }
+
+        var claims = new LiveTrackClaims();
+        using var activeClaim = claims.Claim(trackId);
+        var reconciler = new LibraryReconciler(
+            _factory, NullLogger<LibraryReconciler>.Instance, OldLayoutSettings(), claims: claims);
+        var (relinked, lost) = await reconciler.ReconcileAllAsync();
+
+        Assert.That((relinked, lost), Is.EqualTo((0, 0)));
+        await using var check = await _factory.CreateDbContextAsync();
+        var saved = await check.Tracks.AsNoTracking().SingleAsync(t => t.MelodyId == "mb-recon-in-progress");
+        Assert.That(saved.DownloadStatus, Is.EqualTo("in_progress"));
+        Assert.That(saved.CurrentPath, Is.Null);
+    }
+
 }

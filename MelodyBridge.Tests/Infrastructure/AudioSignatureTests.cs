@@ -132,6 +132,20 @@ public class AudioSignatureTests
     }
 
     [Test]
+    public void Flac_WithId3v2Header_IsDetectedAsFlac()
+    {
+        // ID3v2.3 header with syncsafe tag size = 4 (0x00 0x00 0x00 0x04),
+        // 4 bytes of tag padding, then the real "fLaC" stream marker.
+        var path = WriteBytes(
+            (byte)'I', (byte)'D', (byte)'3', 0x03, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x04,
+            0x00, 0x00, 0x00, 0x00,
+            (byte)'f', (byte)'L', (byte)'a', (byte)'C', 0x00, 0x00);
+
+        Assert.That(AudioSignature.DetectContainer(path), Is.EqualTo(".flac"));
+    }
+
+    [Test]
     public void EnsureExtension_NonAudio_ReturnsNull()
     {
         var path = Path.Combine(_dir, "track.mp3");

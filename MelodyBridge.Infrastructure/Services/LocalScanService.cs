@@ -183,7 +183,9 @@ public sealed class LocalScanService
 
             foreach (var track in playlist.Tracks)
             {
-                if (track.DownloadStatus == "deleting" || track.DownloadStatus == "needs-review")
+                if (track.DownloadStatus == "deleting"
+                    || track.DownloadStatus == "needs-review"
+                    || track.DownloadStatus == "in_progress")
                     continue;
 
                 // Verify currently linked track file first.
@@ -287,7 +289,7 @@ public sealed class LocalScanService
             }
         }
 
-        await db.SaveChangesAsync(ct);
+        await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
         if (_archiveCopies is not null && relinkedMelodyIds.Count > 0)
         {
             try

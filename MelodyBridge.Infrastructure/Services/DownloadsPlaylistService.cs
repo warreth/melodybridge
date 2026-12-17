@@ -531,6 +531,7 @@ public sealed class DownloadsPlaylistService
             playlist.DownloadsRetentionDays = Math.Clamp(days, 0, 3650);
         if (maxBytes is { } bytes)
             playlist.DownloadsMaxSizeBytes = Math.Clamp(bytes, 0, long.MaxValue / 2);
+        var previousFormat = playlist.PreferredFormat;
         if (!string.IsNullOrWhiteSpace(quality) && PlaylistStore.IsValidFormat(quality))
             playlist.PreferredFormat = quality;
         if (managedConnectionId is not null)
@@ -542,6 +543,12 @@ public sealed class DownloadsPlaylistService
         if (targetDirectory is not null)
             await ApplyTargetDirectoryAsync(db, _settings, playlist, targetDirectory, ct);
         await db.SaveChangesAsync(ct);
+        if (!string.Equals(previousFormat, playlist.PreferredFormat, StringComparison.OrdinalIgnoreCase))
+        {
+            await SqliteDatabase.RetryBusyAsync(() => db.Tracks
+                .Where(t => t.PlaylistEntityId == SystemPlaylists.DownloadsId && t.AutoUpgradeAttempted)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.AutoUpgradeAttempted, false), ct), ct: ct);
+        }
         _changes?.Bump();
     }
 }

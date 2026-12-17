@@ -23,7 +23,31 @@ public static class AudioSignature
             using var stream = File.OpenRead(path);
             Span<byte> head = stackalloc byte[64];
             var read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-            return DetectContainer(head[..read]);
+            var container = DetectContainer(head[..read]);
+            if (container == ".mp3"
+                && read >= 10
+                && head[0] == 'I' && head[1] == 'D' && head[2] == '3'
+                && (head[6] & 0x80) == 0 && (head[7] & 0x80) == 0
+                && (head[8] & 0x80) == 0 && (head[9] & 0x80) == 0)
+            {
+                // Some FLAC files carry a prepended ID3v2 header before the
+                // "fLaC" stream marker: inspect the post-tag payload before
+                // classifying the file as MP3.
+                var tagSize = (head[6] << 21) | (head[7] << 14) | (head[8] << 7) | head[9];
+                var footer = (head[5] & 0x10) != 0 ? 10 : 0;
+                var frameOffset = 10L + tagSize + footer;
+                if (stream.CanSeek && frameOffset + 4 <= stream.Length)
+                {
+                    stream.Position = frameOffset;
+                    Span<byte> magic = stackalloc byte[4];
+                    if (stream.ReadAtLeast(magic, 4, throwOnEndOfStream: false) == 4
+                        && magic[0] == 'f' && magic[1] == 'L' && magic[2] == 'a' && magic[3] == 'C')
+                    {
+                        return ".flac";
+                    }
+                }
+            }
+            return container;
         }
         catch
         {
