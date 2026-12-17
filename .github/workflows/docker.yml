@@ -107,8 +107,9 @@ jobs:
       # (for example 1.0). A manual run without a version is a :dev build
       # test, never a version tag. The v prefix is optional. A prerelease
       # (a hyphen after the version, like v1.0-rc2) must never touch
-      # :latest or the major tag: users pulling :latest get only stable
-      # releases, prereleases move the :beta channel.
+      # :latest or the major tag. Stable releases move :latest, the major
+      # tag, the exact version tag, and :beta so beta users also get the
+      # stable. Prereleases move only :beta and the exact version tag.
       - name: Resolve version
         id: version
         env:
@@ -159,8 +160,8 @@ jobs:
             # Stable only: the major tag and :latest.
             type=raw,value=${{ steps.version.outputs.major }},enable=${{ steps.version.outputs.publish == 'true' && steps.version.outputs.prerelease == 'false' && steps.version.outputs.major != '' }}
             type=raw,value=latest,enable=${{ steps.version.outputs.publish == 'true' && steps.version.outputs.prerelease == 'false' }}
-            # Prerelease only: the moving :beta channel.
-            type=raw,value=beta,enable=${{ steps.version.outputs.publish == 'true' && steps.version.outputs.prerelease == 'true' }}
+            # Both stable and prerelease: the moving :beta channel.
+            type=raw,value=beta,enable=${{ steps.version.outputs.publish == 'true' }}
 
       - name: Build and push
         uses: docker/build-push-action@v6
