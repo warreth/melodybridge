@@ -418,9 +418,9 @@ public sealed partial class LiveStackScenarios
     }
 
     private async Task<DownloadedTrack> RequestAndWaitForDownloadAsync(
-        string artist, string title, int durationSeconds)
+        string artist, string title, int durationSeconds, string format = "opus")
     {
-        var request = await _bridge.RequestTrackAsync(artist, title, durationSeconds);
+        var request = await _bridge.RequestTrackAsync(artist, title, durationSeconds, format);
         var status = E2E.ReadString(request, "status");
         var jobId = E2E.ReadString(request, "job_id");
         string? path = E2E.ReadString(request, "path");

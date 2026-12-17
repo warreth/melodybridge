@@ -82,7 +82,10 @@ FFPROBE="$(command -v ffprobe || true)"
 E2E_PROJECT="$ROOT/e2e/MelodyStack.LiveE2E/MelodyStack.LiveE2E.csproj"
 PLUGIN_PROJECT="$BRAIN_ROOT/plugins/jellyfin/src/MelodyBrain.JellyfinPlugin/MelodyBrain.JellyfinPlugin.csproj"
 PLUGIN_VERSION=""
-PLUGIN_TAG="v1.0.0-beta3"
+# The tag only names the built zip. It follows the current MelodyBrain
+# release line and can be pointed at a stable tag before cutting it, for
+# example E2E_PLUGIN_TAG=v1.0.0 ./scripts/run-live-e2e.sh --with-navidrome.
+PLUGIN_TAG="${E2E_PLUGIN_TAG:-v1.0.0-beta9}"
 PLUGIN_DIR=""
 PLUGIN_ZIP=""
 JELLYFIN_DOWNLOAD_DIR="https://repo.jellyfin.org/files/server/linux/latest-stable/amd64/"
@@ -374,10 +377,12 @@ dotnet build "$E2E_PROJECT" -c Release --nologo -v minimal
 
 say "Building the real MelodyBrain Jellyfin 12 plugin"
 [[ -f "$PLUGIN_PROJECT" ]] || fail "The MelodyBrain Jellyfin plugin project is missing at $PLUGIN_PROJECT."
-PLUGIN_VERSION="$(sed -n 's:.*<AssemblyVersion>\(.*\)</AssemblyVersion>.*:\1:p' "$PLUGIN_PROJECT" | head -n 1)"
+PLUGIN_VERSION="$(bash "$BRAIN_ROOT/plugins/jellyfin/build.sh" --print-assembly-version "$PLUGIN_TAG")" \
+  || fail "Could not map plugin tag $PLUGIN_TAG to a four-part version."
 [[ "$PLUGIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-  || fail "Could not read a four-part plugin version from $PLUGIN_PROJECT."
-bash "$BRAIN_ROOT/plugins/jellyfin/build.sh" "$PLUGIN_VERSION" "$PLUGIN_TAG"
+  || fail "Could not read a four-part plugin version for tag $PLUGIN_TAG."
+echo "  plugin tag $PLUGIN_TAG maps to plugin version $PLUGIN_VERSION"
+bash "$BRAIN_ROOT/plugins/jellyfin/build.sh" "$PLUGIN_TAG"
 PLUGIN_ZIP="$(ls -1t "$BRAIN_ROOT"/plugins/jellyfin/dist/melodybrain-jellyfin-*.zip 2>/dev/null | head -n 1)"
 [[ -n "$PLUGIN_ZIP" && -f "$PLUGIN_ZIP" ]] || fail "The Jellyfin plugin build produced no package."
 echo "  plugin package: $PLUGIN_ZIP"
