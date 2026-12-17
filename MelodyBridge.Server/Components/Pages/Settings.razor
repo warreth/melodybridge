@@ -13,6 +13,7 @@
 @inject SpotifyUnofficialAccountProvider SpotifyWeb
 @inject YouTubeAccountProvider YouTubeAccount
 @inject AppleMusicAccountProvider AppleMusic
+@inject SpotifyWriteBackService SpotifyWriteBack
 @inject MediaServerProfileStore ServerProfiles
 @inject ArchiveProfileStore ArchiveProfiles
 @inject JellyfinLibraryService JellyfinLibrary
@@ -337,6 +338,14 @@
                                 </button>
                             }
                         </div>
+                        @if (_spotifyWebHasCookie)
+                        {
+                            <p class="account-note">
+                                Optional push write-back is enabled on <strong>@spotifyWriteBackCount</strong>
+                                @(spotifyWriteBackCount == 1 ? "playlist" : "playlists").
+                                Configure target playlists on each playlist page.
+                            </p>
+                        }
                         @if (!string.IsNullOrWhiteSpace(spotifyWebMessage))
                         {
                             <div class="result-box ok">@spotifyWebMessage</div>
@@ -1535,6 +1544,7 @@ else if (activeTab == "about")
         _spotifyWebConnected = await SpotifyWeb.IsConnectedAsync();
         if (_spotifyWebConnected) _spotifyWebHasCookie = true;
         spotifyWebAcknowledged = _spotifyWebConnected;
+        spotifyWriteBackCount = await SpotifyWriteBack.GetEnabledCountAsync();
         _appleConnected = await AppleMusic.IsConnectedAsync();
         var appleToken = await AppleMusic.GetSettingAsync(AppleMusicAccountProvider.TokenKey);
         _appleHasCookie = _appleConnected || !string.IsNullOrWhiteSpace(appleToken);
@@ -1656,6 +1666,7 @@ else if (activeTab == "about")
 
     private bool _spotifyWebConnected;
     private bool _spotifyWebHasCookie;
+    private int spotifyWriteBackCount;
     private string spotifyWebCookie = string.Empty;
     private string spotifyWebSecretsUrl = string.Empty;
     private bool spotifyWebAcknowledged;

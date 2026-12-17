@@ -435,6 +435,13 @@ public partial class PlaylistStore
     public Task<PlaylistEntity> AddOrRefreshAsync(string sourceUrl, string? targetDirectory = null, CancellationToken ct = default)
         => _snapshots.AddOrRefreshAsync(sourceUrl, targetDirectory, ct);
 
+    public bool CanHandleSourceUrl(string sourceUrl)
+        => _snapshots.CanHandleSourceUrl(sourceUrl);
+
+    internal Task<(Playlist Playlist, Platform Platform)> FetchLiveAsync(
+        string sourceUrl, CancellationToken ct = default)
+        => _snapshots.FetchLiveAsync(sourceUrl, ct);
+
     public Task<(PlaylistEntity Playlist, bool NewlySaved)> AddOrRefreshDetailedAsync(
         string sourceUrl, string? targetDirectory = null, CancellationToken ct = default,
         PlaylistStorageOptions? storage = null)

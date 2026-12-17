@@ -14,6 +14,7 @@
 @inject DownloadsPlaylistService Downloads
 @inject PlaylistFileMover FileMover
 @inject LocalScanService LocalScan
+@inject PlaylistSourcesService PlaylistSources
 @inject MelodyBridge.Server.Services.NotificationService Notifications
 @inject MelodyBridge.Server.Services.UiModeService Mode
 @inject IJSRuntime JS
@@ -490,6 +491,17 @@ else
         }
     </details>
 
+    @if (playlist is { IsSystem: false, IsManualImport: false })
+    {
+        <PlaylistSourcesPanel @ref="sourcesPanel"
+                              PlaylistId="@playlist.Id"
+                              PlaylistName="@playlist.Name"
+                              SyncMode="@editSyncMode"
+                              SyncModeChanged="OnPanelSyncModeChanged"
+                              Busy="@busy"
+                              OnTracksChanged="OnMultiSourceChanged" />
+    }
+
     <section class="panel-card">
         <div class="panel-header">
             <div>
@@ -530,6 +542,8 @@ else
                         ShowFilenameColumn="@showFilenameColumn"
                         ShowArchiveState="@HasDefaultArchiveTarget"
                         ArchiveStates="@archiveStates"
+                        ShowSourceBadges="@showSourceBadges"
+                        TrackSources="@trackSourceBadges"
                         Busy="@busy"
                         OnVisibleTracksChanged="OnVisibleTracksChanged"
                         QueueLabel="@TrackQueueLabel"
@@ -550,6 +564,14 @@ else
     }
     <LikedSongsMigrationCard PlaylistId="@playlist!.Id"
                              ShowAdvanced="Mode.IsAdvanced" />
+
+    @if (playlist is { IsSystemDownloads: false })
+    {
+        <SpotifyWriteBackPanel PlaylistId="@playlist.Id"
+                               PlaylistName="@playlist.Name"
+                               IsSystemLiked="@playlist.IsSystemLiked"
+                               ShowAdvanced="Mode.IsAdvanced" />
+    }
 
 
 
@@ -1033,6 +1055,7 @@ else
             ApplyCounts();
             filteredCache = null;
         }
+        await RefreshSourceBadgesAsync();
         persisted = (editName, editTargetDirectory, editUsePlaylistSubfolder, editPublishToMediaServer, editAllowCrossDiskPublishCopy, editQuality, ArchiveSelectionKey(), editSchedule, editSyncMode, editAutoDownload, editStrictQuality, editAllowContainerChange, editTwoWaySync, editRetentionDays, editMaxGigabytes, editManagedConnectionId);
         formReady = true;
         observedRun = Coordinator.RunFor(PlaylistId);
@@ -1162,6 +1185,37 @@ else
 
     private bool hasCover;
     private int _refreshTickInFlight;
+    private PlaylistSourcesPanel? sourcesPanel;
+    private Dictionary<int, IReadOnlyList<PlaylistSourceBadge>> trackSourceBadges = new();
+    private bool showSourceBadges;
+
+    private async Task RefreshSourceBadgesAsync()
+    {
+        if (playlist is null || playlist.IsSystem || playlist.IsManualImport)
+        {
+            trackSourceBadges = new();
+            showSourceBadges = false;
+            return;
+        }
+        trackSourceBadges = await PlaylistSources.GetTrackSourceBadgesAsync(PlaylistId);
+        showSourceBadges = trackSourceBadges.Values
+            .SelectMany(list => list)
+            .Select(badge => badge.SourceId)
+            .Distinct(StringComparer.Ordinal)
+            .Count() > 1;
+    }
+
+    private async Task OnPanelSyncModeChanged(PlaylistSyncMode mode)
+    {
+        editSyncMode = mode;
+        await SaveNow();
+    }
+
+    private async Task OnMultiSourceChanged()
+    {
+        await ReloadTracksAsync();
+        StateHasChanged();
+    }
 
     private void RefreshHasCover()
     {
@@ -1194,6 +1248,7 @@ else
         }
         everLoaded = true;
         RefreshHasCover();
+        await RefreshSourceBadgesAsync();
         ApplyCounts();
         filteredCache = null;
     }
@@ -1310,7 +1365,16 @@ else
         busy = true;
         try
         {
-            await Store.RefreshAsync(PlaylistId);
+            if (await PlaylistSources.HasSourcesAsync(PlaylistId))
+            {
+                await PlaylistSources.SyncAllSourcesAsync(PlaylistId);
+                if (sourcesPanel is not null)
+                    await sourcesPanel.ReloadAsync();
+            }
+            else
+            {
+                await Store.RefreshAsync(PlaylistId);
+            }
             await Load();
         }
         finally { busy = false; }

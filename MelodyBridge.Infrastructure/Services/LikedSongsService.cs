@@ -171,7 +171,7 @@ public sealed class LikedSongsService
     /// A clean fetch is complete when it has no warning and did not return
     /// fewer tracks than the source declares.
     /// </summary>
-    private static bool IsComplete(Playlist playlist)
+    internal static bool IsComplete(Playlist playlist)
         => string.IsNullOrWhiteSpace(playlist.Warning)
            && (playlist.TrackCount is not > 0
                || (playlist.Tracks?.Count ?? 0) >= playlist.TrackCount);
@@ -665,7 +665,7 @@ public sealed class LikedSongsService
         _ => provider + " liked songs",
     };
 
-    private static TrackEntity? FindMatch(
+    internal static TrackEntity? FindMatch(
         TrackEntity mapped,
         Dictionary<string, TrackEntity> byMelody,
         Dictionary<string, TrackEntity> byIsrc,
@@ -690,7 +690,7 @@ public sealed class LikedSongsService
         return null;
     }
 
-    private static void AddIndex(
+    internal static void AddIndex(
         TrackEntity row,
         Dictionary<string, TrackEntity> byMelody,
         Dictionary<string, TrackEntity> byIsrc,
@@ -711,18 +711,18 @@ public sealed class LikedSongsService
         rows.Add(row);
     }
 
-    private static bool DurationsClose(long? first, long? second)
+    internal static bool DurationsClose(long? first, long? second)
     {
         if (first is not > 0 || second is not > 0) return true;
         return Math.Abs(first.Value - second.Value) <= 5000;
     }
 
-    private static string TitleArtistKey(string? artist, string? title)
+    internal static string TitleArtistKey(string? artist, string? title)
         => Normalize(artist) + "\u0000" + Normalize(title);
 
     private static string Normalize(string? value)
         => (value ?? string.Empty).Trim().ToLowerInvariant();
 
-    private static string NormalizeMbid(string? value)
+    internal static string NormalizeMbid(string? value)
         => string.IsNullOrWhiteSpace(value) ? "" : value.Trim().ToLowerInvariant();
 }

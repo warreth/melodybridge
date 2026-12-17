@@ -176,6 +176,24 @@ public static class TestServices
         services.AddSingleton(new MelodyBridge.Infrastructure.Accounts.SpotifyUnofficialAccountProvider(
             accountTokens,
             NullLogger<MelodyBridge.Infrastructure.Accounts.SpotifyUnofficialAccountProvider>.Instance));
+        services.AddSingleton(sp => new MelodyBridge.Infrastructure.Accounts.SpotifyWebWriteClient(
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Accounts.AccountTokenStore>(),
+            NullLogger<MelodyBridge.Infrastructure.Accounts.SpotifyWebWriteClient>.Instance,
+            sp.GetService<IEndpointCatalog>(),
+            settingsStore));
+        services.AddScoped(sp => new PlaylistSourcesService(
+            dbFactory,
+            sp.GetRequiredService<PlaylistStore>(),
+            NullLogger<PlaylistSourcesService>.Instance,
+            sp.GetService<MelodyBridge.Infrastructure.Services.TrackLinker>(),
+            sp.GetService<ArchiveCopyService>(),
+            changes,
+            sp.GetService<IDownloadTrigger>()));
+        services.AddScoped(sp => new SpotifyWriteBackService(
+            dbFactory,
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Accounts.SpotifyWebWriteClient>(),
+            NullLogger<SpotifyWriteBackService>.Instance,
+            changes));
         var appleTokens = new MelodyBridge.Infrastructure.AppleMusic.AppleMusicWebTokenProvider(
             new HttpClient(),
             NullLogger<MelodyBridge.Infrastructure.AppleMusic.AppleMusicWebTokenProvider>.Instance);

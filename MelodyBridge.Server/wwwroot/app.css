@@ -2584,6 +2584,27 @@ input[type="file"].btn-modern::file-selector-button {
     color: var(--muted-2);
     margin-top: .1rem;
 }
+.track-source-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+    margin-top: .2rem;
+}
+.track-source-badges .source-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: .05rem .4rem;
+    border-radius: 999px;
+    font-size: .68rem;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    color: var(--muted-2);
+    background: var(--surface-2, var(--card));
+}
+.track-source-badges .source-badge.shared {
+    border-color: color-mix(in srgb, var(--accent, #22c55e) 45%, var(--border));
+    color: var(--accent, #22c55e);
+}
 /* Status cells: pill plus error note stack without stretching the row. */
 .track-table .cell-status { line-height: 1.35; }
 .track-table .pill-tight { padding: .05rem .45rem; min-height: 18px; }

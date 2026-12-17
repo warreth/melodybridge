@@ -547,6 +547,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<MelodyBridge.Infrastructure.Services.DownloadsLibraryService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.LikedPlaylistService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.LikedFavoritesService>();
+        services.AddScoped<MelodyBridge.Infrastructure.Services.PlaylistSourcesService>();
+        services.AddSingleton<MelodyBridge.Infrastructure.Accounts.SpotifyWebWriteClient>();
+        services.AddScoped<MelodyBridge.Infrastructure.Services.SpotifyWriteBackService>();
         services.AddScoped<MelodyBridge.Infrastructure.Services.LikedSongsService>();
         services.AddScoped<MelodyBridge.Infrastructure.Services.LikedSongsMigrationService>();
         // The reader registry is empty until AddMediaServerSyncs adds the

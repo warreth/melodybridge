@@ -123,39 +123,29 @@ internal sealed class PlaylistSnapshots
     public async Task<PlaylistEntity> AddOrRefreshAsync(string sourceUrl, string? targetDirectory = null, CancellationToken ct = default)
         => (await AddOrRefreshDetailedAsync(sourceUrl, targetDirectory, ct)).Playlist;
 
-    /// <summary>
-    /// Same fetch, plus whether the playlist was newly saved or updated an
-    /// existing row. The add form says "updated" instead of "saved" with it.
-    /// Storage options apply to a new row only.
-    /// </summary>
-    public async Task<(PlaylistEntity Playlist, bool NewlySaved)> AddOrRefreshDetailedAsync(
-        string sourceUrl, string? targetDirectory = null, CancellationToken ct = default,
-        PlaylistStorageOptions? storage = null)
+    /// <summary>True when a registered provider or account route can fetch the URL.</summary>
+    internal bool CanHandleSourceUrl(string sourceUrl)
     {
-        storage ??= targetDirectory is null
-            ? null
-            : new PlaylistStorageOptions(targetDirectory, Array.Empty<string>(), false);
-        // Liked songs have no public URL: they are fetched through the
-        // account they belong to, never through a public provider whose
-        // ID extractor would reject the marker and fail every refresh.
+        if (string.IsNullOrWhiteSpace(sourceUrl)) return false;
+        if (ResolveLikedAccount(sourceUrl) is not null) return true;
+        if (sourceUrl.StartsWith(AppleMusicUrls.LibraryPrefix, StringComparison.OrdinalIgnoreCase))
+            return _accountProviders.OfType<AppleMusicAccountProvider>().Any();
+        return ResolveProvider(sourceUrl) is not null;
+    }
+
+    /// <summary>
+    /// Fetches a playlist live without saving a snapshot. Used by both
+    /// AddOrRefreshDetailedAsync and multi-source merging.
+    /// </summary>
+    internal async Task<(Playlist Playlist, Platform Platform)> FetchLiveAsync(
+        string sourceUrl, CancellationToken ct = default)
+    {
         if (ResolveLikedAccount(sourceUrl) is { } likedAccount)
         {
             var liked = await likedAccount.GetLikedPlaylistAsync(ct);
-            var likedPlatform = likedAccount.Name switch
-            {
-                SpotifyAccountProvider.ProviderName => Platform.Spotify,
-                SpotifyUnofficialAccountProvider.ProviderName => Platform.Spotify,
-                YouTubeAccountProvider.ProviderName => Platform.YouTubeMusic,
-                AppleMusicAccountProvider.ProviderName => Platform.AppleMusic,
-                _ => throw new InvalidOperationException($"Unknown account '{likedAccount.Name}'."),
-            };
-            return await SaveSnapshotAsync(
-                likedPlatform, liked, sourceUrl, targetDirectory, ct: ct, storage: storage);
+            return (liked, PlatformForLikedAccount(likedAccount.Name));
         }
 
-        // Apple Music library playlists have no public URL. The account
-        // picker stores a marker, and the account provider is the only path
-        // that can fetch it.
         if (sourceUrl.StartsWith(AppleMusicUrls.LibraryPrefix, StringComparison.OrdinalIgnoreCase))
         {
             var account = _accountProviders
@@ -170,8 +160,7 @@ internal sealed class PlaylistSnapshots
                 ?? throw new InvalidOperationException(
                     "Apple Music did not hand over that library playlist. "
                     + "Reconnect the web session or paste a shared link instead.");
-            return await SaveSnapshotAsync(
-                Platform.AppleMusic, libraryPlaylist, sourceUrl, targetDirectory, ct: ct, storage: storage);
+            return (libraryPlaylist, Platform.AppleMusic);
         }
 
         var provider = ResolveProvider(sourceUrl)
@@ -179,8 +168,33 @@ internal sealed class PlaylistSnapshots
                 $"No source provider can handle '{sourceUrl}'. Supported: {string.Join(", ", _providers.Select(p => p.Name))}");
 
         var playlist = await FetchWithAccountFallbackAsync(provider, sourceUrl, ct);
+        return (playlist, provider.Platform);
+    }
+
+    private static Platform PlatformForLikedAccount(string accountName) => accountName switch
+    {
+        SpotifyAccountProvider.ProviderName => Platform.Spotify,
+        SpotifyUnofficialAccountProvider.ProviderName => Platform.Spotify,
+        YouTubeAccountProvider.ProviderName => Platform.YouTubeMusic,
+        AppleMusicAccountProvider.ProviderName => Platform.AppleMusic,
+        _ => throw new InvalidOperationException($"Unknown account '{accountName}'."),
+    };
+
+    /// <summary>
+    /// Same fetch, plus whether the playlist was newly saved or updated an
+    /// existing row. The add form says "updated" instead of "saved" with it.
+    /// Storage options apply to a new row only.
+    /// </summary>
+    public async Task<(PlaylistEntity Playlist, bool NewlySaved)> AddOrRefreshDetailedAsync(
+        string sourceUrl, string? targetDirectory = null, CancellationToken ct = default,
+        PlaylistStorageOptions? storage = null)
+    {
+        storage ??= targetDirectory is null
+            ? null
+            : new PlaylistStorageOptions(targetDirectory, Array.Empty<string>(), false);
+        var (playlist, platform) = await FetchLiveAsync(sourceUrl, ct);
         return await SaveSnapshotAsync(
-            provider.Platform, playlist, sourceUrl, targetDirectory, ct: ct, storage: storage);
+            platform, playlist, sourceUrl, targetDirectory, ct: ct, storage: storage);
     }
 
     /// <summary>

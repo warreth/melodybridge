@@ -69,6 +69,7 @@ public class AutoSyncBackgroundService : BackgroundService
             var failures = scope.ServiceProvider.GetService<IBackgroundFailureSink>();
             var liked = scope.ServiceProvider.GetService<LikedPlaylistService>();
             var likedSongs = scope.ServiceProvider.GetService<LikedSongsService>();
+            var playlistSources = scope.ServiceProvider.GetService<PlaylistSourcesService>();
             var due = await store.GetDueForAutoSyncAsync(ct, forceAll);
 
             foreach (var playlist in due)
@@ -92,7 +93,15 @@ public class AutoSyncBackgroundService : BackgroundService
                 {
                     _logger.LogInformation("Auto-syncing playlist {Playlist} ({Source})",
                         playlist.Name, playlist.SourceUrl);
-                    await store.AddOrRefreshAsync(playlist.SourceUrl, playlist.TargetDirectory, ct);
+                    if (playlistSources is not null
+                        && await playlistSources.HasSourcesAsync(playlist.Id, ct))
+                    {
+                        await playlistSources.SyncAllSourcesAsync(playlist.Id, ct: ct);
+                    }
+                    else
+                    {
+                        await store.AddOrRefreshAsync(playlist.SourceUrl, playlist.TargetDirectory, ct);
+                    }
                     playlistsSynced++;
 
                     // Opt-in: a refresh that left work starts a run.

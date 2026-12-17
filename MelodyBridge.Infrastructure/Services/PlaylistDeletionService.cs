@@ -230,6 +230,14 @@ public sealed class PlaylistDeletionService
                 .ToList();
             db.TrackArchiveCopies.RemoveRange(copies);
             db.PlaylistTrackSources.RemoveRange(claims);
+            var playlistSources = await db.PlaylistSources
+                .Where(source => source.PlaylistEntityId == playlistId)
+                .ToListAsync(ct);
+            db.PlaylistSources.RemoveRange(playlistSources);
+            var writeBackTargets = await db.SpotifyWriteBackTargets
+                .Where(target => target.PlaylistEntityId == playlistId)
+                .ToListAsync(ct);
+            db.SpotifyWriteBackTargets.RemoveRange(writeBackTargets);
             var coverUploads = await db.PlaylistCoverUploads
                 .Where(upload => upload.PlaylistId == playlistId)
                 .ToListAsync(ct);

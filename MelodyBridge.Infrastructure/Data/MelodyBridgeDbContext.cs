@@ -27,6 +27,8 @@ public class MelodyBridgeDbContext : DbContext
     public DbSet<PlaylistCoverUploadEntity> PlaylistCoverUploads { get; set; }
     public DbSet<LikedPlaylistConnectionEntity> LikedPlaylistConnections { get; set; }
     public DbSet<TaskRunEntity> TaskRuns { get; set; }
+    public DbSet<SpotifyWriteBackTargetEntity> SpotifyWriteBackTargets { get; set; }
+    public DbSet<SpotifyTrackMatchEntity> SpotifyTrackMatches { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -256,6 +258,28 @@ public class MelodyBridgeDbContext : DbContext
             e.Property(r => r.Outcome).HasMaxLength(32);
             e.Property(r => r.Summary).HasMaxLength(2048);
             e.Property(r => r.Trigger).HasMaxLength(16);
+        });
+
+        modelBuilder.Entity<SpotifyWriteBackTargetEntity>(e =>
+        {
+            e.HasKey(t => t.Id);
+            e.HasIndex(t => t.PlaylistEntityId).IsUnique();
+            e.Property(t => t.Id).HasMaxLength(64);
+            e.Property(t => t.PlaylistEntityId).HasMaxLength(64);
+            e.Property(t => t.TargetMode).HasMaxLength(32);
+            e.Property(t => t.SpotifyPlaylistId).HasMaxLength(128);
+            e.Property(t => t.SpotifyPlaylistName).HasMaxLength(256);
+            e.Property(t => t.PushMode).HasMaxLength(32);
+            e.Property(t => t.LastStatus).HasMaxLength(32);
+            e.Property(t => t.LastSummary).HasMaxLength(512);
+            e.Property(t => t.LastError).HasMaxLength(2048);
+        });
+
+        modelBuilder.Entity<SpotifyTrackMatchEntity>(e =>
+        {
+            e.HasKey(m => m.MelodyId);
+            e.Property(m => m.MelodyId).HasMaxLength(64);
+            e.Property(m => m.SpotifyTrackId).HasMaxLength(128);
         });
     }
 }
@@ -897,4 +921,45 @@ public class LikedPlaylistConnectionEntity
     public bool PushFavorites { get; set; }
     public bool TwoWaySyncEnabled { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>Supported destination modes for optional Spotify sp_dc write-back.</summary>
+public static class SpotifyWriteBackModes
+{
+    public const string LikedSongs = "LikedSongs";
+    public const string ExistingPlaylist = "ExistingPlaylist";
+    public const string CreatePrivate = "CreatePrivate";
+}
+
+/// <summary>
+/// Opt-in Spotify write-back target binding for a MelodyBridge playlist or Liked Songs.
+/// Stored separately from pull Sources so push and pull remain independent.
+/// </summary>
+public class SpotifyWriteBackTargetEntity
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string PlaylistEntityId { get; set; } = string.Empty;
+    public bool Enabled { get; set; }
+    public string TargetMode { get; set; } = SpotifyWriteBackModes.CreatePrivate;
+    public string? SpotifyPlaylistId { get; set; }
+    public string? SpotifyPlaylistName { get; set; }
+    public string PushMode { get; set; } = "Additive";
+    public bool AllowLargeRemovals { get; set; }
+    public DateTime? LastPushedAt { get; set; }
+    public string? LastStatus { get; set; }
+    public string? LastSummary { get; set; }
+    public string? LastError { get; set; }
+    public int LastAddedCount { get; set; }
+    public int LastRemovedCount { get; set; }
+    public int LastUnresolvedCount { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>Cached MelodyId to Spotify track id resolution used by Spotify write-back.</summary>
+public class SpotifyTrackMatchEntity
+{
+    public string MelodyId { get; set; } = string.Empty;
+    public string SpotifyTrackId { get; set; } = string.Empty;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

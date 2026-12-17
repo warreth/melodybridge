@@ -74,7 +74,18 @@
             {
                 <tr @key="RowKey(track)">
                     <td class="text-muted col-position">@(track.Position + 1)</td>
-                    <td class="cell-title col-title"><strong title="@(track.Title ?? "Unknown")">@(track.Title ?? "Unknown")</strong></td>
+                    <td class="cell-title col-title">
+                        <strong title="@(track.Title ?? "Unknown")">@(track.Title ?? "Unknown")</strong>
+                        @if (ShowSourceBadges && TrackSources is not null && TrackSources.TryGetValue(track.Id, out var badges) && badges.Count > 0)
+                        {
+                            <div class="track-source-badges" title="@($"Claimed by {badges.Count} source(s)")">
+                                @foreach (var badge in badges)
+                                {
+                                    <span class="source-badge @(badges.Count > 1 ? "shared" : "")">@badge.DisplayName</span>
+                                }
+                            </div>
+                        }
+                    </td>
                     <td class="cell-artist col-artist" title="@(track.Artist ?? "Unknown artist")">@(track.Artist ?? "Unknown artist")</td>
                     <td class="text-muted num col-duration">@TrackDisplay.Duration(track.DurationMs)</td>
                     <td class="text-muted num col-size">@TrackDisplay.Size(track)</td>
@@ -334,6 +345,10 @@
     [Parameter] public EventCallback<TrackEntity> OnWarning { get; set; }
     /// <summary>Optional warning resolver (used to hide warnings for disabled archive destinations).</summary>
     [Parameter] public Func<TrackEntity, string?>? WarningResolver { get; set; }
+    /// <summary>Displays per-track pull-source badges when combining multiple sources.</summary>
+    [Parameter] public bool ShowSourceBadges { get; set; }
+    /// <summary>Maps track ids to their claiming sources for badge display.</summary>
+    [Parameter] public IReadOnlyDictionary<int, IReadOnlyList<MelodyBridge.Infrastructure.Services.PlaylistSourceBadge>>? TrackSources { get; set; }
     /// <summary>Raised whenever the sort changes, so the page can keep the state.</summary>
     [Parameter] public EventCallback OnSortChanged { get; set; }
 

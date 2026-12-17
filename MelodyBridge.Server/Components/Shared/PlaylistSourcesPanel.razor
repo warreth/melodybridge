@@ -1,0 +1,582 @@
+@using MelodyBridge.Core
+@using MelodyBridge.Infrastructure.Accounts
+@using MelodyBridge.Infrastructure.AppleMusic
+@using MelodyBridge.Infrastructure.Data
+@using MelodyBridge.Infrastructure.Services
+@inject PlaylistSourcesService SourcesService
+@inject IEnumerable<IAccountSourceProvider> Accounts
+
+<section class="panel-card playlist-sources-panel" aria-label="Playlist pull sources">
+    <div class="sources-head">
+        <div class="sources-head-copy">
+            <div class="sources-title-row">
+                <span class="eyebrow">Sources (Pull from)</span>
+                <span class="source-count-pill">@sources.Count @(sources.Count == 1 ? "source" : "sources")</span>
+                @if (sources.Count > 1 && totalSharedCount > 0)
+                {
+                    <span class="source-shared-pill">@totalSharedCount shared across sources</span>
+                }
+            </div>
+            <h2>Where tracks come from</h2>
+            <p class="text-muted">
+                Combine multiple playlists (for example Spotify and YouTube Music) into this playlist.
+                Shared recordings stay deduplicated as one row and one download.
+            </p>
+        </div>
+
+        <div class="sync-mode-box" aria-label="Playlist sync mode">
+            <span class="sync-mode-label">Sync mode</span>
+            <div class="sync-mode-segmented" role="group" aria-label="Sync mode">
+                <button type="button"
+                        class="mode-btn @(SyncMode == PlaylistSyncMode.Additive ? "active" : "")"
+                        disabled="@(busy || Busy)"
+                        aria-pressed="@(SyncMode == PlaylistSyncMode.Additive ? "true" : "false")"
+                        @onclick="() => SelectSyncMode(PlaylistSyncMode.Additive)">
+                    Additive
+                </button>
+                <button type="button"
+                        class="mode-btn @(SyncMode == PlaylistSyncMode.Mirror ? "active" : "")"
+                        disabled="@(busy || Busy)"
+                        aria-pressed="@(SyncMode == PlaylistSyncMode.Mirror ? "true" : "false")"
+                        @onclick="() => SelectSyncMode(PlaylistSyncMode.Mirror)">
+                    Mirror
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="sync-mode-callout @(SyncMode == PlaylistSyncMode.Mirror ? "mirror" : "additive")">
+        @if (SyncMode == PlaylistSyncMode.Mirror)
+        {
+            <span>
+                <strong>Mirror mode:</strong> Refreshing removes tracks no longer listed in any active source
+                @if (sources.Count > 1)
+                {
+                    <span>(tracks still claimed by another source stay).</span>
+                }
+                else
+                {
+                    <span>(pinned local tracks stay; files on disk are not deleted).</span>
+                }
+            </span>
+        }
+        else
+        {
+            <span>
+                <strong>Additive mode:</strong> Keeps every track ever pulled from any source, even if removed upstream.
+            </span>
+        }
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(error))
+    {
+        <div class="hint-box danger" role="alert">@error</div>
+    }
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="hint-box ok" role="status">@message</div>
+    }
+
+    @if (syncing || syncComplete)
+    {
+        <ProgressReporter Title="@progressTitle"
+                          Subtitle="@progressSubtitle"
+                          MarkIcon="plus"
+                          State="@ProgressState"
+                          Done="@progressDone"
+                          Total="@progressTotal"
+                          Failed="0"
+                          Unit="tracks"
+                          Current="@progressCurrent"
+                          EtaLabel="@null"
+                          Class="panel-progress" />
+    }
+
+    <div class="sources-list">
+        @foreach (var item in sources)
+        {
+            var src = item.Source;
+            <div class="source-card">
+                <div class="source-main">
+                    <div class="source-meta-line">
+                        <span class="provider-chip provider-@src.Provider">@ProviderLabel(src.Provider)</span>
+                        <strong>@src.DisplayName</strong>
+                        @if (IsHttpUrl(src.SourceUrl))
+                        {
+                            <a href="@src.SourceUrl" target="_blank" rel="noopener" class="source-link" title="@src.SourceUrl">
+                                <Icon Name="external" Size="12" />
+                            </a>
+                        }
+                    </div>
+                    <div class="source-stats-line">
+                        <span>@item.ClaimedTracks @(item.ClaimedTracks == 1 ? "track" : "tracks")</span>
+                        @if (sources.Count > 1)
+                        {
+                            <span> · @item.ExclusiveTracks exclusive</span>
+                            <span> · @item.SharedTracks shared</span>
+                        }
+                        @if (src.LastSyncedAt is { } syncedAt)
+                        {
+                            <span> · synced @syncedAt.ToLocalTime().ToString("g")</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(src.LastError))
+                        {
+                            <span class="sync-warn"> · @src.LastError</span>
+                        }
+                    </div>
+                </div>
+                <div class="source-actions">
+                    <button type="button" class="btn-modern secondary small"
+                            disabled="@(busy || Busy)"
+                            @onclick="() => SyncOneAsync(src.Id)">
+                        Sync now
+                    </button>
+                    <button type="button" class="btn-modern ghost small"
+                            disabled="@(busy || Busy)"
+                            @onclick="() => PromptRemoveAsync(src)">
+                        Remove
+                    </button>
+                </div>
+            </div>
+        }
+    </div>
+
+    <div class="sources-add-bar">
+        <div class="sources-add-input-row">
+            <input type="text"
+                   class="source-url-input"
+                   placeholder="Paste Spotify, YouTube Music, or Apple Music playlist URL to combine..."
+                   value="@newSourceUrl"
+                   disabled="@(busy || Busy)"
+                   @oninput="e => newSourceUrl = e.Value?.ToString() ?? string.Empty" />
+            <button type="button" class="btn-modern primary"
+                    disabled="@(busy || Busy || string.IsNullOrWhiteSpace(newSourceUrl))"
+                    @onclick="AddByUrlAsync">
+                <Icon Name="plus" Size="14" /> Add source
+            </button>
+            @if (hasConnectedAccounts)
+            {
+                <button type="button" class="btn-modern secondary"
+                        disabled="@(busy || Busy)"
+                        @onclick="ToggleAccountPickerAsync">
+                    @(showAccountPicker ? "Hide account playlists" : "Pick from connected accounts")
+                </button>
+            }
+        </div>
+
+        @if (showAccountPicker)
+        {
+            <div class="account-picker-drawer">
+                <div class="account-picker-head">
+                    <input type="search" class="search-input"
+                           placeholder="Filter your account playlists..."
+                           value="@pickerFilter"
+                           @oninput="e => pickerFilter = e.Value?.ToString() ?? string.Empty" />
+                    @if (loadingAccountPlaylists)
+                    {
+                        <span class="text-muted">Loading playlists...</span>
+                    }
+                </div>
+                @if (!loadingAccountPlaylists && FilteredAccountPlaylists.Count == 0)
+                {
+                    <p class="text-muted">No unlinked account playlists match.</p>
+                }
+                else
+                {
+                    <div class="account-playlist-list">
+                        @foreach (var candidate in FilteredAccountPlaylists)
+                        {
+                            <div class="account-playlist-row">
+                                <div>
+                                    <strong>@candidate.Playlist.Name</strong>
+                                    <small class="text-muted">
+                                        @candidate.ProviderName
+                                        @if (candidate.Playlist.TrackCount is > 0)
+                                        {
+                                            <span> · @candidate.Playlist.TrackCount tracks</span>
+                                        }
+                                    </small>
+                                </div>
+                                <button type="button" class="btn-modern secondary small"
+                                        disabled="@(busy || Busy)"
+                                        @onclick="() => AddPickedAsync(candidate)">
+                                    <Icon Name="plus" Size="12" /> Add
+                                </button>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</section>
+
+@if (removePreview is { } preview)
+{
+    <div class="wizard-overlay" @onclick="CancelRemove">
+        <div class="wizard-modal remove-source-modal" role="dialog" aria-modal="true"
+             aria-labelledby="remove-source-title" @onclick:stopPropagation="true">
+            <div class="wizard-header">
+                <div>
+                    <span class="eyebrow">Remove source</span>
+                    <h3 id="remove-source-title">Remove "@preview.DisplayName"?</h3>
+                </div>
+                <button type="button" class="icon-button" aria-label="Close" title="Close" @onclick="CancelRemove">
+                    <Icon Name="x" Size="18" />
+                </button>
+            </div>
+            <div class="wizard-body">
+                <p class="text-muted">
+                    Choose what happens to tracks that came from this source. Audio files already on disk
+                    are never deleted here.
+                </p>
+                <div class="remove-choice-grid" role="radiogroup" aria-label="Source removal track handling">
+                    <label class="remove-choice-card @(!removeExclusiveTracks ? "selected" : "")">
+                        <input type="radio" name="remove-source-choice"
+                               checked="@(!removeExclusiveTracks)"
+                               @onchange="() => removeExclusiveTracks = false" />
+                        <div>
+                            <strong>Keep all tracks in playlist</strong>
+                            <span>
+                                Recommended. Removes only the source link and keeps all @preview.ClaimedTracks track(s)
+                                curated in this playlist.
+                            </span>
+                        </div>
+                    </label>
+                    <label class="remove-choice-card @(removeExclusiveTracks ? "selected" : "")">
+                        <input type="radio" name="remove-source-choice"
+                               checked="@removeExclusiveTracks"
+                               @onchange="() => removeExclusiveTracks = true" />
+                        <div>
+                            <strong>Remove tracks exclusive to this source (@preview.ExclusiveTracks)</strong>
+                            <span>
+                                Removes the @preview.ExclusiveTracks track(s) claimed only by this source.
+                                Keeps @preview.SharedTracks shared track(s) still claimed by other sources.
+                            </span>
+                        </div>
+                    </label>
+                </div>
+            </div>
+            <div class="wizard-footer">
+                <button type="button" class="btn-modern secondary" @onclick="CancelRemove">Cancel</button>
+                <span></span>
+                <button type="button" class="btn-modern danger" disabled="@busy" @onclick="ConfirmRemoveAsync">
+                    @(removeExclusiveTracks && preview.ExclusiveTracks > 0
+                        ? $"Remove source & {preview.ExclusiveTracks} tracks"
+                        : "Remove source")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public string PlaylistId { get; set; } = string.Empty;
+    [Parameter] public string PlaylistName { get; set; } = string.Empty;
+    [Parameter] public PlaylistSyncMode SyncMode { get; set; } = PlaylistSyncMode.Additive;
+    [Parameter] public EventCallback<PlaylistSyncMode> SyncModeChanged { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback OnTracksChanged { get; set; }
+
+    private sealed record AccountPlaylistOption(string ProviderName, UserPlaylist Playlist, string SourceUrl);
+
+    private string? loadedPlaylistId;
+    private List<PlaylistSourceSummary> sources = new();
+    private int totalSharedCount;
+    private string newSourceUrl = string.Empty;
+    private bool busy;
+    private string? error;
+    private string? message;
+
+    private bool syncing;
+    private bool syncComplete;
+    private int progressDone;
+    private int progressTotal;
+    private string? progressCurrent;
+    private string? progressPhase;
+    private string? progressTitle;
+    private string? progressSubtitle;
+
+    private bool hasConnectedAccounts;
+    private bool showAccountPicker;
+    private bool loadingAccountPlaylists;
+    private string pickerFilter = string.Empty;
+    private List<AccountPlaylistOption> accountPlaylists = new();
+
+    private PlaylistSourceRemovePreview? removePreview;
+    private bool removeExclusiveTracks; // Safe default: false (Keep all tracks in playlist).
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.Equals(loadedPlaylistId, PlaylistId, StringComparison.Ordinal))
+        {
+            loadedPlaylistId = PlaylistId;
+            error = null;
+            message = null;
+            showAccountPicker = false;
+            removePreview = null;
+            await LoadAsync();
+        }
+    }
+
+    public async Task ReloadAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        if (string.IsNullOrWhiteSpace(PlaylistId)) return;
+        sources = await SourcesService.GetSourcesAsync(PlaylistId);
+        totalSharedCount = sources.Sum(s => s.SharedTracks) > 0
+            ? sources.Max(s => s.SharedTracks)
+            : 0;
+        var connected = 0;
+        foreach (var account in Accounts)
+        {
+            if (await account.IsConnectedAsync()) connected++;
+        }
+        hasConnectedAccounts = connected > 0;
+    }
+
+    private ProgressReporterState ProgressState
+    {
+        get
+        {
+            if (!syncing) return ProgressReporterState.Complete;
+            if (progressTotal <= 0) return ProgressReporterState.Indeterminate;
+            return ProgressReporterState.Running;
+        }
+    }
+
+    private async Task SelectSyncMode(PlaylistSyncMode mode)
+    {
+        if (SyncMode == mode) return;
+        await SyncModeChanged.InvokeAsync(mode);
+    }
+
+    private async Task AddByUrlAsync()
+    {
+        var url = newSourceUrl.Trim();
+        if (url.Length == 0) return;
+        await RunAddAsync(url, null);
+    }
+
+    private async Task AddPickedAsync(AccountPlaylistOption option)
+    {
+        if (string.IsNullOrWhiteSpace(option.SourceUrl)) return;
+        await RunAddAsync(option.SourceUrl, option.Playlist.Name);
+    }
+
+    private async Task RunAddAsync(string url, string? nameOverride)
+    {
+        error = null;
+        message = null;
+        busy = true;
+        syncing = true;
+        syncComplete = false;
+        progressTitle = "Adding playlist source";
+        progressSubtitle = nameOverride ?? url;
+        progressDone = 0;
+        progressTotal = 0;
+        progressCurrent = null;
+        try
+        {
+            var progress = new Progress<LikedImportProgress>(UpdateProgress);
+            var res = await SourcesService.AddSourceAsync(PlaylistId, url, nameOverride, progress);
+            newSourceUrl = string.Empty;
+            syncComplete = true;
+            message = $"Added '{res.DisplayName}': {res.Added} new track(s), {res.Merged} matched existing, {res.FilesReused} local file(s) linked.";
+            await LoadAsync();
+            await OnTracksChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            syncing = false;
+            busy = false;
+        }
+    }
+
+    private async Task SyncOneAsync(string sourceId)
+    {
+        error = null;
+        message = null;
+        busy = true;
+        syncing = true;
+        syncComplete = false;
+        progressTitle = "Syncing playlist source";
+        progressSubtitle = sources.FirstOrDefault(s => s.Source.Id == sourceId)?.Source.DisplayName ?? "";
+        progressDone = 0;
+        progressTotal = 0;
+        progressCurrent = null;
+        try
+        {
+            var progress = new Progress<LikedImportProgress>(UpdateProgress);
+            var res = await SourcesService.SyncSourceAsync(PlaylistId, sourceId, progress);
+            syncComplete = true;
+            message = $"Synced '{res.DisplayName}': {res.Added} added, {res.Merged} existing, {res.Removed} removed.";
+            await LoadAsync();
+            await OnTracksChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            syncing = false;
+            busy = false;
+        }
+    }
+
+    private async Task ToggleAccountPickerAsync()
+    {
+        showAccountPicker = !showAccountPicker;
+        if (!showAccountPicker || accountPlaylists.Count > 0) return;
+
+        loadingAccountPlaylists = true;
+        try
+        {
+            var list = new List<AccountPlaylistOption>();
+            foreach (var account in Accounts)
+            {
+                if (!await account.IsConnectedAsync()) continue;
+                try
+                {
+                    var playlists = await account.GetUserPlaylistsAsync();
+                    foreach (var pl in playlists)
+                    {
+                        var sourceUrl = BuildSourceUrl(account.Name, pl);
+                        if (!string.IsNullOrWhiteSpace(sourceUrl))
+                            list.Add(new AccountPlaylistOption(account.Name, pl, sourceUrl));
+                    }
+                }
+                catch
+                {
+                    // Individual provider failures do not block sibling accounts.
+                }
+            }
+            accountPlaylists = list
+                .OrderBy(o => o.Playlist.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+        }
+        finally
+        {
+            loadingAccountPlaylists = false;
+        }
+    }
+
+    private List<AccountPlaylistOption> FilteredAccountPlaylists
+    {
+        get
+        {
+            var attachedUrls = sources
+                .Select(s => s.Source.SourceUrl)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return accountPlaylists
+                .Where(o => !attachedUrls.Contains(o.SourceUrl))
+                .Where(o => string.IsNullOrWhiteSpace(pickerFilter)
+                    || o.Playlist.Name.Contains(pickerFilter, StringComparison.OrdinalIgnoreCase)
+                    || o.ProviderName.Contains(pickerFilter, StringComparison.OrdinalIgnoreCase))
+                .Take(30)
+                .ToList();
+        }
+    }
+
+    private static string BuildSourceUrl(string providerName, UserPlaylist pl)
+    {
+        if (pl.IsLikedSongs)
+        {
+            return providerName switch
+            {
+                SpotifyAccountProvider.ProviderName => SpotifyAccountProvider.LikedSourceUrl,
+                SpotifyUnofficialAccountProvider.ProviderName => SpotifyUnofficialAccountProvider.LikedSourceUrl,
+                YouTubeAccountProvider.ProviderName => YouTubeAccountProvider.LikedSourceUrl,
+                AppleMusicAccountProvider.ProviderName => AppleMusicAccountProvider.LikedSourceUrl,
+                _ => string.Empty,
+            };
+        }
+        return providerName switch
+        {
+            SpotifyAccountProvider.ProviderName or SpotifyUnofficialAccountProvider.ProviderName
+                => $"https://open.spotify.com/playlist/{pl.Id}",
+            YouTubeAccountProvider.ProviderName
+                => $"https://music.youtube.com/playlist?list={pl.Id}",
+            AppleMusicAccountProvider.ProviderName
+                => pl.Id.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                   || pl.Id.StartsWith(AppleMusicUrls.LibraryPrefix, StringComparison.OrdinalIgnoreCase)
+                    ? pl.Id
+                    : AppleMusicUrls.LibraryPrefix + pl.Id,
+            _ => pl.Id,
+        };
+    }
+
+    private async Task PromptRemoveAsync(PlaylistSourceEntity src)
+    {
+        error = null;
+        if (src.Id.StartsWith("virtual:", StringComparison.Ordinal))
+        {
+            await SourcesService.EnsurePrimarySourceSeededAsync(PlaylistId);
+            await LoadAsync();
+            src = sources.FirstOrDefault()?.Source ?? src;
+        }
+        var preview = await SourcesService.PreviewRemoveSourceAsync(PlaylistId, src.Id);
+        if (preview is null) return;
+        removeExclusiveTracks = false; // Safe default: Keep all tracks in playlist.
+        removePreview = preview;
+    }
+
+    private void CancelRemove() => removePreview = null;
+
+    private async Task ConfirmRemoveAsync()
+    {
+        if (removePreview is not { } target) return;
+        var dropExclusive = removeExclusiveTracks;
+        removePreview = null;
+        busy = true;
+        error = null;
+        try
+        {
+            var res = await SourcesService.RemoveSourceAsync(PlaylistId, target.SourceId, dropExclusive);
+            message = res.RemovedTracks > 0
+                ? $"Removed '{target.DisplayName}' and {res.RemovedTracks} exclusive track(s) (shared tracks kept)."
+                : $"Removed '{target.DisplayName}'. All {res.DetachedClaims} track link(s) detached safely.";
+            await LoadAsync();
+            await OnTracksChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void UpdateProgress(LikedImportProgress report)
+    {
+        _ = InvokeAsync(() =>
+        {
+            progressDone = report.Done;
+            progressTotal = report.Total;
+            progressCurrent = report.Current;
+            progressPhase = report.Phase;
+            StateHasChanged();
+        });
+    }
+
+    private static bool IsHttpUrl(string? url)
+        => !string.IsNullOrWhiteSpace(url)
+           && (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+               || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase));
+
+    private static string ProviderLabel(string provider) => provider.ToLowerInvariant() switch
+    {
+        "spotify" => "Spotify",
+        "youtube" => "YouTube Music",
+        "applemusic" => "Apple Music",
+        _ => "Playlist",
+    };
+}

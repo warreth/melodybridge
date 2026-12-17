@@ -305,6 +305,32 @@ public static class SchemaPatcher
             );
             CREATE INDEX IF NOT EXISTS IX_TaskRuns_TaskKey_StartedAt
                 ON TaskRuns (TaskKey, StartedAt);
+            CREATE TABLE IF NOT EXISTS SpotifyWriteBackTargets (
+                Id TEXT NOT NULL PRIMARY KEY,
+                PlaylistEntityId TEXT NOT NULL DEFAULT '',
+                Enabled INTEGER NOT NULL DEFAULT 0,
+                TargetMode TEXT NOT NULL DEFAULT 'CreatePrivate',
+                SpotifyPlaylistId TEXT NULL,
+                SpotifyPlaylistName TEXT NULL,
+                PushMode TEXT NOT NULL DEFAULT 'Additive',
+                AllowLargeRemovals INTEGER NOT NULL DEFAULT 0,
+                LastPushedAt TEXT NULL,
+                LastStatus TEXT NULL,
+                LastSummary TEXT NULL,
+                LastError TEXT NULL,
+                LastAddedCount INTEGER NOT NULL DEFAULT 0,
+                LastRemovedCount INTEGER NOT NULL DEFAULT 0,
+                LastUnresolvedCount INTEGER NOT NULL DEFAULT 0,
+                CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00',
+                UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_SpotifyWriteBackTargets_Playlist
+                ON SpotifyWriteBackTargets (PlaylistEntityId);
+            CREATE TABLE IF NOT EXISTS SpotifyTrackMatches (
+                MelodyId TEXT NOT NULL PRIMARY KEY,
+                SpotifyTrackId TEXT NOT NULL DEFAULT '',
+                UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
+            );
             """, ct);
 
         foreach (var (table, column, definition) in Columns)
