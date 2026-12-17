@@ -224,7 +224,7 @@ else
                         <dt>Next check</dt>
                         <dd>
                             @(task.NextRunUtc is { } next
-                                ? FormatWhen(next)
+                                ? FormatNextRun(next)
                                 : task.ScheduleLabel)
                         </dd>
                     </div>
@@ -243,7 +243,7 @@ else
                         <dt>Next run</dt>
                         <dd>
                             @(task.NextRunUtc is { } next
-                                ? FormatWhen(next)
+                                ? FormatNextRun(next)
                                 : task.ScheduleLabel)
                         </dd>
                     </div>
@@ -305,6 +305,14 @@ else
     {
         var text = $"{progress.Done} of {progress.Total}";
         return string.IsNullOrWhiteSpace(progress.Current) ? text : $"{text}: {progress.Current}";
+    }
+
+    internal static string FormatNextRun(DateTimeOffset at)
+    {
+        var elapsed = DateTimeOffset.UtcNow - at;
+        if (elapsed >= TimeSpan.FromSeconds(-45))
+            return "Due now";
+        return FormatWhen(at);
     }
 
     internal static string FormatWhen(DateTimeOffset at)

@@ -102,6 +102,15 @@ public sealed class PlaylistSourcesService
             .AnyAsync(source => source.PlaylistEntityId == playlistId, ct);
     }
 
+    /// <summary>Newest source sync timestamp for a playlist, used when the parent row has none yet.</summary>
+    public async Task<DateTime?> GetLastSourceSyncedAtAsync(string playlistId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await db.PlaylistSources.AsNoTracking()
+            .Where(s => s.PlaylistEntityId == playlistId && s.LastSyncedAt != null)
+            .MaxAsync(s => (DateTime?)s.LastSyncedAt, ct);
+    }
+
     /// <summary>
     /// Ensures a regular single-source playlist has Source #1 seeded in <c>PlaylistSources</c>
     /// and its existing source-origin tracks attributed in <c>PlaylistTrackSources</c>.

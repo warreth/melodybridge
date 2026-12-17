@@ -148,6 +148,9 @@ public static class SchemaPatcher
         ("Playlists", "AllowCrossDiskPublishCopy", "INTEGER NOT NULL DEFAULT 0"),
         ("Playlists", "CachedSourceCoverUrl", "TEXT NULL"),
         ("PlaylistCoverUploads", "RemotePlaylistKey", "TEXT NOT NULL DEFAULT ''"),
+        ("SpotifyWriteBackTargets", "AutoPushEnabled", "INTEGER NOT NULL DEFAULT 1"),
+        ("SpotifyWriteBackTargets", "PushIntervalMinutes", "INTEGER NOT NULL DEFAULT 60"),
+        ("SpotifyWriteBackTargets", "LastAttemptAt", "TEXT NULL"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -314,7 +317,10 @@ public static class SchemaPatcher
                 SpotifyPlaylistName TEXT NULL,
                 PushMode TEXT NOT NULL DEFAULT 'Additive',
                 AllowLargeRemovals INTEGER NOT NULL DEFAULT 0,
+                AutoPushEnabled INTEGER NOT NULL DEFAULT 1,
+                PushIntervalMinutes INTEGER NOT NULL DEFAULT 60,
                 LastPushedAt TEXT NULL,
+                LastAttemptAt TEXT NULL,
                 LastStatus TEXT NULL,
                 LastSummary TEXT NULL,
                 LastError TEXT NULL,

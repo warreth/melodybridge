@@ -81,7 +81,7 @@
                             <div class="track-source-badges" title="@($"Claimed by {badges.Count} source(s)")">
                                 @foreach (var badge in badges)
                                 {
-                                    <span class="source-badge @(badges.Count > 1 ? "shared" : "")">@badge.DisplayName</span>
+                                    <span class="source-badge provider-@badge.Provider.ToLowerInvariant() @(badges.Count > 1 ? "shared" : "")">@badge.DisplayName</span>
                                 }
                             </div>
                         }

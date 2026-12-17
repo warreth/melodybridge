@@ -34,6 +34,7 @@
     accent-color: var(--accent);
 }
 .storage-mode {
+    position: relative;
     display: flex;
     align-items: flex-start;
     gap: .55rem;
@@ -42,6 +43,7 @@
     border-radius: var(--radius);
     background: var(--surface-2);
     cursor: pointer;
+    overflow: hidden;
     transition: border-color .15s ease, background-color .15s ease;
 }
 .storage-mode:hover { border-color: var(--border-strong, var(--border)); }
@@ -77,12 +79,13 @@
     outline: 2px solid var(--accent);
     outline-offset: 3px;
 }
-.storage-mode-copy { display: grid; gap: .15rem; min-width: 0; }
+.storage-mode-copy { display: grid; gap: .15rem; min-width: 0; flex: 1; }
 .storage-mode-copy strong { font-size: .84rem; line-height: 1.3; }
 .storage-mode-copy small {
     color: var(--muted);
     font-size: .74rem;
     line-height: 1.35;
+    overflow-wrap: anywhere;
 }
 
 .storage-folder { display: grid; gap: .35rem; }

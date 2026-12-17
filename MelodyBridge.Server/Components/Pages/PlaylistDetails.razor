@@ -75,7 +75,7 @@ else
             {
                 <span> · by @playlist.Owner</span>
             }
-            <span> · last synced @(playlist.LastSyncAt?.ToLocalTime().ToString("g") ?? "never")</span>
+            <span> · last synced @(EffectiveLastSyncAt?.ToLocalTime().ToString("g") ?? "never")</span>
             @if (!string.IsNullOrEmpty(playlist.SyncWarning))
             {
                 <span> · <span class="sync-warn" title="@playlist.SyncWarning">partial sync</span></span>
@@ -86,6 +86,7 @@ else
             }
             @if (!playlist.IsManualImport && IsWebSource(playlist.SourceUrl))
             {
+                <span> · </span>
                 <a href="@playlist.SourceUrl" target="_blank" rel="noopener" class="hint">
                     Open source <Icon Name="external" Size="12" />
                 </a>
@@ -827,14 +828,21 @@ else
     /// <summary>The coordinator's run for this playlist, kept current by the poll.</summary>
     private Application.Services.DownloadRun? run => observedRun;
 
-    /// <summary>Header label: imports are snapshots, everything else names its platform.</summary>
+    /// <summary>Header label: imports are snapshots, multi-source names all providers, else single platform.</summary>
     private string HeaderEyebrow => playlist!.IsSystem
         ? "Built-in playlist"
         : playlist.IsMigratedCopy
             ? "Static copy"
             : playlist.IsManualImport
                 ? "Imported"
-                : $"{PlatformNames.Display(playlist.SourcePlatform)} playlist";
+                : attachedSourceProviders.Count > 1
+                    ? $"Multi-source ({string.Join(" + ", attachedSourceProviders)})"
+                    : $"{PlatformNames.Display(playlist.SourcePlatform)} playlist";
+
+    private DateTime? EffectiveLastSyncAt
+        => playlist?.IsSystemLiked == true
+            ? (playlist.LastSyncAt ?? likedLastSyncedAt)
+            : playlist?.LastSyncAt;
 
     /// <summary>The Pause/Cancel pair replaces Download missing while a run is live.</summary>
     private bool DownloadGroupVisible => run is { State: not Application.Services.DownloadRunState.Finished };
@@ -1188,17 +1196,48 @@ else
     private PlaylistSourcesPanel? sourcesPanel;
     private Dictionary<int, IReadOnlyList<PlaylistSourceBadge>> trackSourceBadges = new();
     private bool showSourceBadges;
+    private List<string> attachedSourceProviders = new();
+    private DateTime? likedLastSyncedAt;
 
     private async Task RefreshSourceBadgesAsync()
     {
-        if (playlist is null || playlist.IsSystem || playlist.IsManualImport)
+        if (playlist is null)
         {
             trackSourceBadges = new();
             showSourceBadges = false;
+            attachedSourceProviders = new();
+            likedLastSyncedAt = null;
             return;
         }
+        if (playlist.IsSystemLiked)
+        {
+            trackSourceBadges = new();
+            showSourceBadges = false;
+            attachedSourceProviders = new();
+            likedLastSyncedAt = await PlaylistSources.GetLastSourceSyncedAtAsync(PlaylistId);
+            return;
+        }
+        if (playlist.IsSystem || playlist.IsManualImport)
+        {
+            trackSourceBadges = new();
+            showSourceBadges = false;
+            attachedSourceProviders = new();
+            likedLastSyncedAt = null;
+            return;
+        }
+        var attachedSources = await PlaylistSources.GetSourcesAsync(PlaylistId);
+        attachedSourceProviders = attachedSources
+            .Select(s => s.Source.Provider.ToLowerInvariant() switch
+            {
+                "spotify" => "Spotify",
+                "youtube" => "YouTube Music",
+                "applemusic" => "Apple Music",
+                _ => "Playlist",
+            })
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
         trackSourceBadges = await PlaylistSources.GetTrackSourceBadgesAsync(PlaylistId);
-        showSourceBadges = trackSourceBadges.Values
+        showSourceBadges = attachedSources.Count > 1 || trackSourceBadges.Values
             .SelectMany(list => list)
             .Select(badge => badge.SourceId)
             .Distinct(StringComparer.Ordinal)

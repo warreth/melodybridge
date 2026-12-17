@@ -200,7 +200,15 @@ else
                             @playlist.Name
                         </strong>
                         <small>
-                            @(playlist.IsSystem ? "Built-in" : playlist.IsMigratedCopy ? "Copy" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
+                            @(playlist.IsSystem
+                                ? "Built-in"
+                                : playlist.IsMigratedCopy
+                                    ? "Copy"
+                                    : playlist.IsManualImport
+                                        ? "Imported"
+                                        : multiSourceSummaries.TryGetValue(playlist.Id, out var msLabel)
+                                            ? msLabel
+                                            : PlatformNames.Display(playlist.SourcePlatform))
                             @if (!string.IsNullOrEmpty(playlist.Owner))
                             {
                                 <span> by @playlist.Owner</span>
@@ -920,6 +928,7 @@ else
 
 @code {
     private List<PlaylistEntity> playlists = new();
+    private Dictionary<string, string> multiSourceSummaries = new(StringComparer.Ordinal);
     private Application.Services.DownloadStatsRefresher statsRefresher = null!;
     private Dictionary<string, (int downloaded, int failed, int total, long sizeBytes, int attention)> downloadStats => statsRefresher.Stats;
     private bool loading = true;
@@ -1949,6 +1958,7 @@ else
     {
         if (showSkeleton) loading = true;
         playlists = await Store.GetAllAsync();
+        await LoadMultiSourceSummariesAsync();
         await statsRefresher.RefreshAsync();
         // A playlist deleted in another tab must not stay selected.
         if (selectedPlaylistIds.Count > 0)
@@ -1959,6 +1969,30 @@ else
         if (playlists.Count == 0) needsAttentionOnly = false;
         ReconcileSelectionWithVisible();
         if (showSkeleton) loading = false;
+    }
+
+    private async Task LoadMultiSourceSummariesAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var rows = await db.PlaylistSources.AsNoTracking()
+            .Where(s => !s.SourceUrl.StartsWith("media:"))
+            .Select(s => new { s.PlaylistEntityId, s.Provider })
+            .ToListAsync();
+        var next = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var group in rows.GroupBy(r => r.PlaylistEntityId, StringComparer.Ordinal))
+        {
+            var count = group.Count();
+            if (count <= 1) continue;
+            var providers = group.Select(g => g.Provider.ToLowerInvariant() switch
+            {
+                "spotify" => "Spotify",
+                "youtube" => "YouTube Music",
+                "applemusic" => "Apple Music",
+                _ => "Playlist",
+            }).Distinct(StringComparer.Ordinal).ToList();
+            next[group.Key] = $"{string.Join(" + ", providers)} · {count} sources";
+        }
+        multiSourceSummaries = next;
     }
 
     private void ShowAddForm()

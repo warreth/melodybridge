@@ -14,6 +14,7 @@ public sealed class LoopHeartbeatStore
     public static class Keys
     {
         public const string AutoSync = "auto-sync";
+        public const string SpotifyWriteBack = "spotify-writeback";
         public const string DownloadsCleanup = "downloads-cleanup";
         public const string TwoWaySync = "two-way-sync";
         public const string ScanScheduler = "scan-scheduler";

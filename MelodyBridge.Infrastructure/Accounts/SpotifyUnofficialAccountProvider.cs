@@ -78,9 +78,9 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
         ILogger<SpotifyUnofficialAccountProvider> logger,
         IEndpointCatalog? endpoints = null)
         : this(settings,
-            new SpotifyWebSession(new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
+            new SpotifyWebSession(SpotifyWebSession.CreateCookielessHttpClient(),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SpotifyWebSession>.Instance),
-            null,
+            SpotifyWebSession.CreateCookielessHttpClient(),
             logger,
             endpoints)
     {
@@ -96,7 +96,7 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
     {
         _settings = settings;
         _session = session;
-        _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _http = http ?? SpotifyWebSession.CreateCookielessHttpClient();
         _endpoints = endpoints;
         _logger = logger;
     }
@@ -334,7 +334,8 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
 
     private async Task<JsonElement> QueryAsync(string body, CancellationToken ct)
     {
-        var cookie = await _settings.GetSettingAsync(ProviderName, CookieKey, ct);
+        var rawCookie = await _settings.GetSettingAsync(ProviderName, CookieKey, ct);
+        var cookie = SpotifyCookieParser.ExtractSpDc(rawCookie);
         if (string.IsNullOrWhiteSpace(cookie))
             throw new InvalidOperationException(
                 "No Spotify session cookie is stored; paste it in the account settings.");

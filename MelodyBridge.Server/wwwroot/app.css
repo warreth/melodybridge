@@ -585,7 +585,7 @@ a:focus-visible {
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: .35; transform: scale(.8); }
 }
-.account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; }
+.account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; align-items: start; }
 /* Four provider cards in the import modal read better as a 2x2 block than
    a three-up row with one card stranded below it. */
 .import-account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -701,7 +701,15 @@ select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-s
 .account-note { color: var(--muted); font-size: .85rem; line-height: 1.5; }
 /* The credential fields and their connect button as one block. */
 .account-connect { display: grid; gap: .85rem; }
-.account-connect label { display: grid; gap: .4rem; }
+.account-connect label:not(.toggle-switch) { display: grid; gap: .4rem; }
+.account-connect .toggle-switch.wide {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: .75rem;
+    width: auto;
+    height: auto;
+}
 .provider-icon { font-size: 1.3rem; line-height: 1; }
 /* Connection rows (dashboard): icon column, flexible info, right pill.
    Flat rows with hairlines instead of a card per connection. */
@@ -2411,9 +2419,11 @@ input[type="file"].btn-modern::file-selector-button {
    Label flexes, switch keeps its box, whole row is one click target. */
 .toggle-switch.wide {
     display: flex;
+    flex-direction: row;
     align-items: center;
     gap: .75rem;
     width: auto;
+    height: auto;
     min-height: 38px;
     margin-bottom: .5rem;
     cursor: pointer;
@@ -2484,15 +2494,15 @@ input[type="file"].btn-modern::file-selector-button {
    the percentage columns first and those two collapse. */
 .track-table { table-layout: fixed; }
 .track-table .col-pos { width: 2.25rem; }
-.track-table .col-title { width: 19%; }
+.track-table .col-title { width: 20%; }
 .track-table .col-artist { width: 15%; }
-.track-table .col-num { width: 4.25rem; }
-.track-table .col-format { width: 4.25rem; }
-.track-table .col-status { width: 7rem; }
-.track-table .col-file { width: 9rem; }
+.track-table .col-num { width: 3.5rem; }
+.track-table .col-format { width: 3.5rem; }
+.track-table .col-status { width: 5.75rem; }
+.track-table .col-file { width: 7.5rem; }
 /* Wide enough for one button line: Choose source plus the icon-sized
    Remove, and a review row's Keep / Retry / Remove trio fits too. */
-.track-table .col-actions { width: 12.5rem; }
+.track-table .col-actions { width: 10.5rem; }
 /* Remove stays icon-only inside the track table (its tooltip and
    aria-label carry the word): the row actions then fit on one line and
    the title and artist columns keep real room. */
@@ -2601,9 +2611,26 @@ input[type="file"].btn-modern::file-selector-button {
     color: var(--muted-2);
     background: var(--surface-2, var(--card));
 }
+.track-source-badges .source-badge.provider-spotify {
+    border-color: color-mix(in srgb, #22c55e 40%, var(--border));
+    background: color-mix(in srgb, #22c55e 12%, transparent);
+    color: #4ade80;
+}
+.track-source-badges .source-badge.provider-youtube {
+    border-color: color-mix(in srgb, #ef4444 40%, var(--border));
+    background: color-mix(in srgb, #ef4444 12%, transparent);
+    color: #f87171;
+}
+.track-source-badges .source-badge.provider-applemusic {
+    border-color: color-mix(in srgb, #ec4899 40%, var(--border));
+    background: color-mix(in srgb, #ec4899 12%, transparent);
+    color: #f472b6;
+}
+:root[data-theme="light"] .track-source-badges .source-badge.provider-spotify { color: #15803d; }
+:root[data-theme="light"] .track-source-badges .source-badge.provider-youtube { color: #b91c1c; }
+:root[data-theme="light"] .track-source-badges .source-badge.provider-applemusic { color: #be185d; }
 .track-source-badges .source-badge.shared {
-    border-color: color-mix(in srgb, var(--accent, #22c55e) 45%, var(--border));
-    color: var(--accent, #22c55e);
+    font-weight: 700;
 }
 /* Status cells: pill plus error note stack without stretching the row. */
 .track-table .cell-status { line-height: 1.35; }

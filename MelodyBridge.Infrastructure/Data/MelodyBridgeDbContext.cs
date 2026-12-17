@@ -945,7 +945,10 @@ public class SpotifyWriteBackTargetEntity
     public string? SpotifyPlaylistName { get; set; }
     public string PushMode { get; set; } = "Additive";
     public bool AllowLargeRemovals { get; set; }
+    public bool AutoPushEnabled { get; set; } = true;
+    public int PushIntervalMinutes { get; set; } = 60;
     public DateTime? LastPushedAt { get; set; }
+    public DateTime? LastAttemptAt { get; set; }
     public string? LastStatus { get; set; }
     public string? LastSummary { get; set; }
     public string? LastError { get; set; }

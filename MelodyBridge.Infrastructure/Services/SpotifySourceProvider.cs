@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Web;
 using MelodyBridge.Core;
+using MelodyBridge.Infrastructure.Accounts;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -58,13 +59,15 @@ public partial class SpotifySourceProvider : ISourceProvider
         HttpClient? httpClient)
     {
         _logger = logger;
-        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        _httpClient = httpClient ?? SpotifyWebSession.CreateCookielessHttpClient(TimeSpan.FromSeconds(20));
         ConfigureDefaultHeaders(_httpClient);
 
         _spotifyCookie = WebCookie
                         ?? configuration?["Spotify:Cookie"];
         if (string.IsNullOrWhiteSpace(_spotifyCookie))
             _spotifyCookie = Environment.GetEnvironmentVariable("SPOTIFY_COOKIE");
+        var bare = SpotifyCookieParser.ExtractSpDc(_spotifyCookie);
+        _spotifyCookie = string.IsNullOrWhiteSpace(bare) ? null : $"sp_dc={bare}";
     }
 
     /// <summary>

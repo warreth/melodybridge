@@ -23,13 +23,28 @@ internal static class SpotifyWebGraphQl
     internal const string QueryUrl = "https://api-partner.spotify.com/pathfinder/v2/query";
 
     internal const string LibraryPlaylistsHash =
-        "9f4da031f81274d572cfedaf6fc57a737c84b43d572952200b2c36aaa8fec1c6";
+        "83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c";
 
     internal const string LikedTracksHash =
         "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240";
 
     internal const string PlaylistHash =
-        "19ff1327c29e99c208c86d7a9d8f1929cfdf3d3202a0ff4253c821f1901aa94d";
+        "9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e";
+
+    internal const string ProfileAttributesHash =
+        "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0";
+
+    internal const string LibraryMutationHash =
+        "896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148";
+
+    internal const string PlaylistMutationHash =
+        "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a";
+
+    internal const string AssistedCurationSearchHash =
+        "f78953bf9207d73493c27284103f5aeb6e728876d5793851bf79bc706127ff70";
+
+    internal const string DecorateContextTracksHash =
+        "383de00240775c39a6afe0b1055dc562b2a3930894201f9762f3fc32a74971c7";
 
     internal static string LibraryPlaylistsBody(int limit, int offset)
         => Body("libraryV3", LibraryPlaylistsHash, new
@@ -50,7 +65,60 @@ internal static class SpotifyWebGraphQl
         => Body("fetchLibraryTracks", LikedTracksHash, new { limit, offset });
 
     internal static string PlaylistBody(int limit, int offset, string playlistUri)
-        => Body("fetchPlaylist", PlaylistHash, new { limit, offset, uri = playlistUri });
+        => Body("fetchPlaylist", PlaylistHash, new
+        {
+            limit,
+            offset,
+            uri = playlistUri,
+            enableWatchFeedEntrypoint = false,
+            includeEpisodeContentRatingsV2 = false,
+        });
+
+    internal static string ProfileAttributesBody()
+        => Body("profileAttributes", ProfileAttributesHash, new { });
+
+    internal static string AddToPlaylistBody(string playlistUri, IReadOnlyList<string> itemUris)
+        => Body("addToPlaylist", PlaylistMutationHash, new
+        {
+            playlistUri,
+            playlistItemUris = itemUris,
+            newPosition = new { moveType = "BOTTOM_OF_PLAYLIST", fromUid = (string?)null },
+            interactionId = (string?)null,
+        });
+
+    internal static string RemoveFromPlaylistBody(string playlistUri, IReadOnlyList<string> uids)
+        => Body("removeFromPlaylist", PlaylistMutationHash, new
+        {
+            playlistUri,
+            uids,
+        });
+
+    internal static string AddToLibraryBody(IReadOnlyList<string> itemUris)
+        => Body("addToLibrary", LibraryMutationHash, new
+        {
+            libraryItemUris = itemUris,
+            interactionId = (string?)null,
+        });
+
+    internal static string RemoveFromLibraryBody(IReadOnlyList<string> itemUris)
+        => Body("removeFromLibrary", LibraryMutationHash, new
+        {
+            libraryItemUris = itemUris,
+        });
+
+    internal static string AssistedCurationSearchBody(string term, int limit = 8)
+        => Body("assistedCurationSearch", AssistedCurationSearchHash, new
+        {
+            term,
+            limit,
+            numberOfTopResults = limit,
+        });
+
+    internal static string DecorateContextTracksBody(IReadOnlyList<string> uris)
+        => Body("decorateContextTracks", DecorateContextTracksHash, new
+        {
+            uris,
+        });
 
     private static string Body(string operation, string hash, object variables)
         => JsonSerializer.Serialize(new
@@ -224,7 +292,7 @@ internal static class SpotifyWebGraphQl
     /// ("spotify:collection:tracks") is not a playlist and is skipped by
     /// the caller.
     /// </summary>
-    internal static UserPlaylist? MapLibraryPlaylist(JsonElement item)
+    internal static UserPlaylist? MapLibraryPlaylist(JsonElement item, string? currentUsername = null)
     {
         if (item.ValueKind != JsonValueKind.Object) return null;
         if (!item.TryGetProperty("item", out var node) || node.ValueKind != JsonValueKind.Object)
@@ -249,6 +317,10 @@ internal static class SpotifyWebGraphQl
                 ? countProp.GetInt32()
                 : 0;
 
+        var ownerUsername = OwnerUsername(data);
+        var isOwned = string.IsNullOrWhiteSpace(currentUsername)
+            || string.Equals(ownerUsername, currentUsername, StringComparison.Ordinal);
+
         return new UserPlaylist(
             id,
             name,
@@ -256,7 +328,14 @@ internal static class SpotifyWebGraphQl
             count,
             IsLikedSongs: false,
             PlaylistCover(data),
-            IsOwned: true);
+            IsOwned: isOwned);
+    }
+
+    internal static string? OwnerUsername(JsonElement data)
+    {
+        if (!TryGetPath(data, out var owner, "ownerV2", "data"))
+            return null;
+        return StringField(owner, "username");
     }
 
     internal static string? OwnerName(JsonElement data)

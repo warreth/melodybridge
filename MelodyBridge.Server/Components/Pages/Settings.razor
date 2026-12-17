@@ -90,15 +90,16 @@
             <div><span class="eyebrow">Accounts</span>
                 <div class="title-with-help">
                     <h2>Accounts</h2>
-                    <HelpTip Path="guide.html#accounts" Text="All are read-only. Public and shared links need no account; private playlists and saved songs use a web session or a file import." />
+                    <HelpTip Path="guide.html#accounts" Text="Connections are read-only by default. Optional Spotify write-back stays off until you opt in per playlist." />
                 </div>
             </div>
         </div>
         <div class="settings-section">
             <div class="hint-box">
                 Connect an account to import private playlists and saved songs.
-                Public and shared links work without one. MelodyBridge only asks
-                for read access and never changes anything on your account.
+                Public and shared links work without one. Connections are read-only
+                by default; optional Spotify sync-back only runs when you explicitly enable
+                it on a playlist.
             </div>
 
             <div class="account-section-head">
@@ -276,9 +277,9 @@
                     }
                     <div class="account-connect">
                         <label>
-                            Spotify web cookie (sp_dc value)
+                            Spotify web cookie (sp_dc value, header, or cookies.txt)
                             <input @bind="spotifyWebCookie" type="password"
-                                   placeholder="@(_spotifyWebHasCookie ? "Saved. Paste a new value to replace it." : "sp_dc=...")" />
+                                   placeholder="@(_spotifyWebHasCookie ? "Saved. Paste a new value or cookies.txt to replace it." : "sp_dc=... or Netscape cookies.txt")" />
                         </label>
                         @if (!_spotifyWebConnected)
                         {
@@ -302,7 +303,10 @@
                                     Open developer tools (F12), then Application or Storage, then
                                     Cookies for <code>open.spotify.com</code>.
                                 </li>
-                                <li>Copy the value of the cookie named <code>sp_dc</code> and paste it above.</li>
+                                <li>
+                                    Copy the value of the cookie named <code>sp_dc</code> and paste it above
+                                    (a full Cookie header or Netscape <code>cookies.txt</code> export works too; only <code>sp_dc</code> is kept).
+                                </li>
                                 @if (IsAdvanced)
                                 {
                                     <li>
@@ -331,7 +335,7 @@
                                     ? "Testing…"
                                     : _spotifyWebConnected ? "Replace and test" : "Enable account imports")
                             </button>
-                            @if (_spotifyWebConnected)
+                            @if (_spotifyWebConnected || _spotifyWebHasCookie)
                             {
                                 <button class="btn-modern ghost" @onclick="TestSpotifyWeb" disabled="@testingSpotifyWeb">
                                     @(testingSpotifyWeb ? "Testing…" : "Test session")
@@ -1924,28 +1928,14 @@ else if (activeTab == "about")
     /// the value a working install already has.
     /// </summary>
     private static string ExtractSpDcCookie(string? header)
-    {
-        var value = (header ?? string.Empty).Trim();
-        if (value.Length == 0) return string.Empty;
-        foreach (var part in value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (part.StartsWith("sp_dc=", StringComparison.OrdinalIgnoreCase))
-                return part["sp_dc=".Length..].Trim().Trim('"');
-        }
-        return NormalizeCookie(value);
-    }
+        => SpotifyCookieParser.ExtractSpDc(header);
 
     /// <summary>
-    /// Accepts the pasted value in either shape: the bare cookie or the
-    /// "sp_dc=..." pair a browser's cookie list shows.
+    /// Accepts the pasted value in any shape: bare value, "sp_dc=..." pair,
+    /// full Cookie header, or Netscape cookies.txt export. Only sp_dc is kept.
     /// </summary>
     internal static string NormalizeCookie(string? pasted)
-    {
-        var value = (pasted ?? string.Empty).Trim();
-        if (value.StartsWith("sp_dc=", StringComparison.OrdinalIgnoreCase))
-            value = value["sp_dc=".Length..].Trim();
-        return value.Trim('"');
-    }
+        => SpotifyCookieParser.ExtractSpDc(pasted);
 
     /// <summary>
     /// Accepts a bare media-user-token value, a cookie header, or a Netscape

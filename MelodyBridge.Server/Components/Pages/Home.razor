@@ -18,7 +18,7 @@
 
 @* The tour runs before the checklist: it spotlights the tabs a new user
    needs, and its last stop points at the checklist right below. *@
-@if (!showModeChoice)
+@if (!showModeChoice && _updates?.PendingReleaseNotes is null)
 {
     <GuidedTour Steps="TourSteps" PersistenceKey="tour_dismissed" />
 }
@@ -859,6 +859,8 @@ else
         // when the probe has a new one: the page never waits for a media
         // server that does not answer.
         MediaProbe.Changed += OnMediaStatusChanged;
+        _updates = Services.GetService<UpdateService>();
+        if (_updates is not null) _updates.Changed += OnUpdatesChanged;
         _repairRunner = Services.GetService<IAttentionRepairRunner>();
         if (_repairRunner is not null) _repairRunner.Changed += OnRepairChanged;
 
@@ -1189,13 +1191,20 @@ else
     /// <summary>True once the page is gone: a late verdict must not touch
     /// a disposed component.</summary>
     private bool _disposed;
+    private UpdateService? _updates;
 
     public void Dispose()
     {
         _disposed = true;
         MediaProbe.Changed -= OnMediaStatusChanged;
+        if (_updates is not null) _updates.Changed -= OnUpdatesChanged;
         if (_repairRunner is not null) _repairRunner.Changed -= OnRepairChanged;
         if (_mode is not null) _mode.Changed -= OnModeChanged;
         _timer?.Dispose();
+    }
+
+    private void OnUpdatesChanged()
+    {
+        if (!_disposed) _ = InvokeAsync(StateHasChanged);
     }
 }

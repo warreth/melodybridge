@@ -19,11 +19,22 @@ public static class PlaylistCoverDisplay
     public static string Initials(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return "MB";
-        var words = name.Split(
-            new[] { ' ', '-', '_', '/', '\\', '.' },
-            StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0) return "MB";
-        if (words.Length == 1)
+        var cleanedName = System.Text.RegularExpressions.Regex.Replace(
+            name.Trim(), @"\s*\([^)]*\)\s*$", string.Empty).Trim();
+        var words = cleanedName
+            .Split(new[] { ' ', '-', '_', '/', '\\', '.' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(w => new string(w.Where(char.IsLetterOrDigit).ToArray()))
+            .Where(w => w.Length > 0)
+            .ToList();
+        if (words.Count == 0)
+        {
+            var fallback = new string(name.Where(char.IsLetterOrDigit).ToArray());
+            if (fallback.Length == 0) return "MB";
+            return fallback.Length >= 2
+                ? fallback[..2].ToUpperInvariant()
+                : fallback.ToUpperInvariant();
+        }
+        if (words.Count == 1)
             return words[0].Length >= 2
                 ? words[0][..2].ToUpperInvariant()
                 : words[0].ToUpperInvariant();

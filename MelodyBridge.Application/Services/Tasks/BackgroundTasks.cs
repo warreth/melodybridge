@@ -340,6 +340,43 @@ public sealed class ArchiveBackfillTask(
 }
 
 /// <summary>
+/// Pushes every opt-in Spotify write-back playlist (and Liked Songs when
+/// enabled) using the saved sp_dc session cookie. Scheduled pushes run inside
+/// AutoSyncBackgroundService on each target's interval; running here forces
+/// every enabled target now.
+/// </summary>
+public sealed class SpotifyWriteBackTask(
+    IServiceScopeFactory scopes,
+    LoopHeartbeatStore heartbeats) : IBackgroundTask
+{
+    public string Id => "spotify-writeback";
+    public string Title => "Spotify sync-back";
+    public string Description =>
+        "Pushes playlists and Liked Songs with opt-in Spotify write-back enabled back to Spotify using your sp_dc cookie.";
+    public bool CanStart => true;
+    public string ScheduleLabel => "Checks every minute";
+
+    public async Task<TaskRunResult> RunAsync(CancellationToken ct, IProgress<TaskProgress> progress)
+    {
+        progress.Report(new TaskProgress(0, 0, "Checking enabled Spotify targets", null));
+        using var scope = scopes.CreateScope();
+        var writeBack = scope.ServiceProvider.GetRequiredService<SpotifyWriteBackService>();
+        var result = await writeBack.PushDueTargetsAsync(ct, forceAll: true);
+        if (result.SkippedNoCookie > 0)
+        {
+            return new TaskRunResult(
+                $"No sp_dc session cookie is configured; skipped {result.SkippedNoCookie} enabled target(s).");
+        }
+        return new TaskRunResult(
+            $"Spotify sync-back: {result.Pushed} pushed, {result.Blocked} blocked by safety guard, {result.Failed} failed.");
+    }
+
+    public Task<DateTimeOffset?> GetNextRunAsync(CancellationToken ct)
+        => Task.FromResult(TaskSummaryText.NextFromHeartbeat(
+            heartbeats, LoopHeartbeatStore.Keys.SpotifyWriteBack, TimeSpan.FromMinutes(1)));
+}
+
+/// <summary>
 /// Read-only status for a background loop that runs on its own. The
 /// heartbeat comes from the loop itself; the next check is the last beat
 /// plus the loop's interval, where the loop has one.

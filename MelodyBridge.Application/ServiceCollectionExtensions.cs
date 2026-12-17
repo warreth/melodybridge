@@ -576,6 +576,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IBackgroundTask, DownloadsCleanupTask>();
         services.AddSingleton<IBackgroundTask, TwoWaySyncTask>();
         services.AddSingleton<IBackgroundTask, AutoSyncTask>();
+        services.AddSingleton<IBackgroundTask, SpotifyWriteBackTask>();
         services.AddSingleton<IBackgroundTask, FileRenameTask>();
         services.AddSingleton<IBackgroundTask, ArchiveBackfillTask>();
         services.AddSingleton<IBackgroundTask>(sp => new WatcherTask(

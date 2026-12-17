@@ -21,19 +21,22 @@ public sealed record SpotifyOwnedPlaylist(
 public sealed record SpotifyRemoteTrackSet(
     HashSet<string> TrackIds,
     int ExpectedTotal,
-    bool Complete);
+    bool Complete,
+    IReadOnlyDictionary<string, List<string>>? TrackUidsByTrackId = null);
 
 /// <summary>
 /// Thin client that exchanges the saved Spotify web session cookie (<c>sp_dc</c>) via
-/// <see cref="SpotifyWebSession"/> for a bearer token and performs standard Web API
-/// reads/writes for optional opt-in Spotify write-back.
+/// <see cref="SpotifyWebSession"/> for a web-player access token and performs Pathfinder
+/// GraphQL / spclient reads and writes for optional opt-in Spotify write-back.
 /// Never logs or persists cookies or access tokens.
 /// </summary>
 public sealed class SpotifyWebWriteClient
 {
-    private const string ApiBase = "https://api.spotify.com/v1";
+    private const string SpClientPlaylistBase = "https://spclient.wg.spotify.com/playlist/v2";
     private const string BrowserUserAgent =
-        "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
+    private const int PageSize = 50;
+    private const int MaxItems = 20_000;
 
     private static readonly Regex PlaylistRegex = new(
         @"(?:playlist[:/])([-_A-Za-z0-9]{6,64})|^([-_A-Za-z0-9]{6,64})$",
@@ -58,9 +61,9 @@ public sealed class SpotifyWebWriteClient
         : this(
             tokens,
             new SpotifyWebSession(
-                new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
+                SpotifyWebSession.CreateCookielessHttpClient(),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SpotifyWebSession>.Instance),
-            new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
+            SpotifyWebSession.CreateCookielessHttpClient(),
             logger,
             endpoints,
             settingsStore)
@@ -91,28 +94,18 @@ public sealed class SpotifyWebWriteClient
     {
         var accountCookie = await _tokens.GetSettingAsync(
             SpotifyUnofficialAccountProvider.ProviderName, "cookie", ct);
-        if (!string.IsNullOrWhiteSpace(accountCookie))
-            return ExtractBareSpDc(accountCookie);
+        var bareAccount = SpotifyCookieParser.ExtractSpDc(accountCookie);
+        if (!string.IsNullOrWhiteSpace(bareAccount))
+            return bareAccount;
 
         if (_settingsStore is not null)
         {
             var fallback = await _settingsStore.GetAsync("spotify_cookie", string.Empty, ct);
-            var bare = ExtractBareSpDc(fallback);
-            if (!string.IsNullOrWhiteSpace(bare)) return bare;
+            var bareFallback = SpotifyCookieParser.ExtractSpDc(fallback);
+            if (!string.IsNullOrWhiteSpace(bareFallback))
+                return bareFallback;
         }
         return null;
-    }
-
-    private static string ExtractBareSpDc(string? raw)
-    {
-        var value = (raw ?? string.Empty).Trim();
-        if (value.Length == 0) return string.Empty;
-        foreach (var part in value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (part.StartsWith("sp_dc=", StringComparison.OrdinalIgnoreCase))
-                return part["sp_dc=".Length..].Trim().Trim('"');
-        }
-        return value.Trim('"');
     }
 
     public static string? ParseSpotifyPlaylistId(string? input)
@@ -133,59 +126,64 @@ public sealed class SpotifyWebWriteClient
 
     public async Task<string> GetCurrentUserIdAsync(CancellationToken ct = default)
     {
-        using var doc = await SendJsonAsync(HttpMethod.Get, $"{ApiBase}/me", null, ct);
-        var id = doc.RootElement.TryGetProperty("id", out var prop) ? prop.GetString() : null;
-        if (string.IsNullOrWhiteSpace(id))
-            throw new InvalidOperationException("Spotify did not return the current user id.");
-        return id;
+        using var data = await QueryGraphQlAsync(SpotifyWebGraphQl.ProfileAttributesBody(), ct);
+        if (SpotifyWebGraphQl.TryGetPath(data.RootElement, out var profile, "me", "profile"))
+        {
+            var username = SpotifyWebGraphQl.StringField(profile, "username");
+            if (!string.IsNullOrWhiteSpace(username))
+                return username;
+            var uri = SpotifyWebGraphQl.StringField(profile, "uri");
+            if (!string.IsNullOrWhiteSpace(uri)
+                && uri.StartsWith("spotify:user:", StringComparison.Ordinal))
+            {
+                return uri["spotify:user:".Length..];
+            }
+        }
+        throw new InvalidOperationException("Spotify did not return the current user profile.");
     }
 
     public async Task<IReadOnlyList<SpotifyOwnedPlaylist>> GetOwnedPlaylistsAsync(CancellationToken ct = default)
     {
         var userId = await GetCurrentUserIdAsync(ct);
         var owned = new List<SpotifyOwnedPlaylist>();
-        string? url = $"{ApiBase}/me/playlists?limit=50";
+        var offset = 0;
+        var scanned = 0;
+        var total = 0;
 
-        while (url is not null)
+        while (offset < MaxItems)
         {
-            using var doc = await SendJsonAsync(HttpMethod.Get, url, null, ct);
-            var root = doc.RootElement;
-            if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            using var data = await QueryGraphQlAsync(
+                SpotifyWebGraphQl.LibraryPlaylistsBody(PageSize, offset), ct);
+            if (!SpotifyWebGraphQl.TryGetPath(data.RootElement, out var container, "me", "libraryV3"))
+                throw new InvalidOperationException(
+                    "Spotify returned an unexpected library response shape.");
+
+            total = SpotifyWebGraphQl.TotalCount(container);
+            var page = SpotifyWebGraphQl.Items(container).ToList();
+            scanned += page.Count;
+
+            foreach (var item in page)
             {
-                foreach (var item in items.EnumerateArray())
-                {
-                    if (item.ValueKind != JsonValueKind.Object) continue;
-                    var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
-                    var name = item.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name)) continue;
+                var uri = item.TryGetProperty("item", out var node)
+                    ? SpotifyWebGraphQl.StringField(node, "_uri")
+                    : null;
+                if (uri == "spotify:collection:tracks")
+                    continue;
 
-                    var ownerId = item.TryGetProperty("owner", out var ownerProp)
-                        && ownerProp.ValueKind == JsonValueKind.Object
-                        && ownerProp.TryGetProperty("id", out var oidProp)
-                        ? oidProp.GetString()
-                        : null;
-                    var collaborative = item.TryGetProperty("collaborative", out var colProp)
-                        && colProp.ValueKind == JsonValueKind.True;
+                var mapped = SpotifyWebGraphQl.MapLibraryPlaylist(item, userId);
+                if (mapped is null || !mapped.IsOwned)
+                    continue;
 
-                    if (!collaborative && !string.Equals(ownerId, userId, StringComparison.Ordinal))
-                        continue;
-
-                    var count = item.TryGetProperty("tracks", out var tracksProp)
-                        && tracksProp.ValueKind == JsonValueKind.Object
-                        && tracksProp.TryGetProperty("total", out var totalProp)
-                        && totalProp.ValueKind == JsonValueKind.Number
-                        ? totalProp.GetInt32()
-                        : 0;
-                    var isPublic = item.TryGetProperty("public", out var pubProp)
-                        && pubProp.ValueKind == JsonValueKind.True;
-
-                    owned.Add(new SpotifyOwnedPlaylist(id, name, count, isPublic));
-                }
+                owned.Add(new SpotifyOwnedPlaylist(
+                    mapped.Id,
+                    mapped.Name,
+                    mapped.TrackCount,
+                    IsPublic: false));
             }
 
-            url = root.TryGetProperty("next", out var nextProp) && nextProp.ValueKind == JsonValueKind.String
-                ? nextProp.GetString()
-                : null;
+            if (page.Count == 0 || (total > 0 && scanned >= total) || (total <= 0 && page.Count < PageSize))
+                break;
+            offset += page.Count;
         }
 
         return owned;
@@ -194,65 +192,174 @@ public sealed class SpotifyWebWriteClient
     public async Task<SpotifyOwnedPlaylist> CreatePrivatePlaylistAsync(
         string userId, string name, string? description = null, CancellationToken ct = default)
     {
-        var payload = new
+        var cleanName = string.IsNullOrWhiteSpace(name) ? "MelodyBridge Playlist" : name.Trim();
+        var delta = new
         {
-            name = name.Trim(),
-            @public = false,
-            description = description ?? "Created by MelodyBridge optional sync-back",
+            ops = new object[]
+            {
+                new
+                {
+                    kind = "UPDATE_LIST_ATTRIBUTES",
+                    updateListAttributes = new
+                    {
+                        newAttributes = new
+                        {
+                            values = new
+                            {
+                                name = cleanName,
+                            },
+                        },
+                    },
+                },
+            },
         };
-        using var doc = await SendJsonAsync(
+
+        using var createdDoc = await SendJsonAsync(
             HttpMethod.Post,
-            $"{ApiBase}/users/{Uri.EscapeDataString(userId)}/playlists",
-            payload,
+            $"{SpClientPlaylistBase}/playlist",
+            delta,
             ct);
-        var root = doc.RootElement;
-        var id = root.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
-        var createdName = root.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : name;
+        var uri = SpotifyWebGraphQl.StringField(createdDoc.RootElement, "uri");
+        var id = ParseSpotifyPlaylistId(uri);
         if (string.IsNullOrWhiteSpace(id))
-            throw new InvalidOperationException("Spotify did not return the created playlist id.");
-        return new SpotifyOwnedPlaylist(id, createdName ?? name, 0, false);
+            throw new InvalidOperationException("Spotify did not return the created playlist URI.");
+
+        var playlistUri = $"spotify:playlist:{id}";
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+        var rootlistAdd = new
+        {
+            deltas = new[]
+            {
+                new
+                {
+                    ops = new object[]
+                    {
+                        new
+                        {
+                            kind = "ADD",
+                            add = new
+                            {
+                                addFirst = true,
+                                items = new[]
+                                {
+                                    new
+                                    {
+                                        uri = playlistUri,
+                                        attributes = new
+                                        {
+                                            timestamp = nowMs,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                    info = new { source = new { client = "WEBPLAYER" } },
+                },
+            },
+        };
+
+        await SendNoContentAsync(
+            HttpMethod.Post,
+            $"{SpClientPlaylistBase}/user/{Uri.EscapeDataString(userId)}/rootlist/changes",
+            rootlistAdd,
+            ct);
+
+        return new SpotifyOwnedPlaylist(id, cleanName, 0, IsPublic: false);
+    }
+
+    internal async Task RemovePlaylistFromRootlistAsync(
+        string userId, string playlistId, CancellationToken ct = default)
+    {
+        var cleanId = ParseSpotifyPlaylistId(playlistId) ?? playlistId;
+        var rootlistRemove = new
+        {
+            deltas = new[]
+            {
+                new
+                {
+                    ops = new object[]
+                    {
+                        new
+                        {
+                            kind = "REM",
+                            rem = new
+                            {
+                                itemsAsKey = true,
+                                items = new[]
+                                {
+                                    new { uri = $"spotify:playlist:{cleanId}" },
+                                },
+                            },
+                        },
+                    },
+                    info = new { source = new { client = "WEBPLAYER" } },
+                },
+            },
+        };
+
+        await SendNoContentAsync(
+            HttpMethod.Post,
+            $"{SpClientPlaylistBase}/user/{Uri.EscapeDataString(userId)}/rootlist/changes",
+            rootlistRemove,
+            ct);
     }
 
     public async Task<SpotifyRemoteTrackSet> GetPlaylistTrackIdsAsync(
         string playlistId, CancellationToken ct = default)
     {
         var cleanId = ParseSpotifyPlaylistId(playlistId) ?? playlistId;
+        var playlistUri = $"spotify:playlist:{cleanId}";
         var result = new HashSet<string>(StringComparer.Ordinal);
+        var uidsByTrackId = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var expected = 0;
         var scanned = 0;
-        string? url = $"{ApiBase}/playlists/{Uri.EscapeDataString(cleanId)}/tracks?limit=100";
+        var offset = 0;
 
-        while (url is not null)
+        while (offset < MaxItems)
         {
-            using var doc = await SendJsonAsync(HttpMethod.Get, url, null, ct);
-            var root = doc.RootElement;
-            if (root.TryGetProperty("total", out var totalProp) && totalProp.ValueKind == JsonValueKind.Number)
-                expected = Math.Max(expected, totalProp.GetInt32());
-
-            var countThisPage = 0;
-            if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            using var data = await QueryGraphQlAsync(
+                SpotifyWebGraphQl.PlaylistBody(PageSize, offset, playlistUri), ct);
+            if (!SpotifyWebGraphQl.TryGetPath(data.RootElement, out var playlistNode, "playlistV2")
+                || !playlistNode.TryGetProperty("content", out var content))
             {
-                foreach (var item in items.EnumerateArray())
+                throw new InvalidOperationException(
+                    $"Spotify could not load playlist '{cleanId}'.");
+            }
+
+            expected = Math.Max(expected, SpotifyWebGraphQl.TotalCount(content));
+            var page = SpotifyWebGraphQl.Items(content).ToList();
+            scanned += page.Count;
+
+            foreach (var item in page)
+            {
+                if (!SpotifyWebGraphQl.TryGetTrackNode(item, out var wrapperUri, out var trackData))
+                    continue;
+                var rawUri = SpotifyWebGraphQl.StringField(trackData, "uri") ?? wrapperUri;
+                var trackId = ParseSpotifyTrackId(rawUri);
+                if (string.IsNullOrWhiteSpace(trackId))
+                    continue;
+
+                result.Add(trackId);
+                var uid = SpotifyWebGraphQl.StringField(item, "uid");
+                if (!string.IsNullOrWhiteSpace(uid))
                 {
-                    countThisPage++;
-                    if (item.ValueKind != JsonValueKind.Object) continue;
-                    if (!item.TryGetProperty("track", out var trackNode) || trackNode.ValueKind != JsonValueKind.Object)
-                        continue;
-                    var id = trackNode.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
-                    if (!string.IsNullOrWhiteSpace(id))
-                        result.Add(id);
+                    if (!uidsByTrackId.TryGetValue(trackId, out var uidList))
+                    {
+                        uidList = new List<string>();
+                        uidsByTrackId[trackId] = uidList;
+                    }
+                    uidList.Add(uid);
                 }
             }
-            scanned += countThisPage;
 
-            url = root.TryGetProperty("next", out var nextProp) && nextProp.ValueKind == JsonValueKind.String
-                ? nextProp.GetString()
-                : null;
-            if (countThisPage == 0) break;
+            if (page.Count == 0 || (expected > 0 && scanned >= expected) || (expected <= 0 && page.Count < PageSize))
+                break;
+            offset += page.Count;
         }
 
         var complete = expected <= 0 || scanned >= expected;
-        return new SpotifyRemoteTrackSet(result, expected, complete);
+        return new SpotifyRemoteTrackSet(result, expected, complete, uidsByTrackId);
     }
 
     public async Task<SpotifyRemoteTrackSet> GetLikedTrackIdsAsync(CancellationToken ct = default)
@@ -260,35 +367,33 @@ public sealed class SpotifyWebWriteClient
         var result = new HashSet<string>(StringComparer.Ordinal);
         var expected = 0;
         var scanned = 0;
-        string? url = $"{ApiBase}/me/tracks?limit=50";
+        var offset = 0;
 
-        while (url is not null)
+        while (offset < MaxItems)
         {
-            using var doc = await SendJsonAsync(HttpMethod.Get, url, null, ct);
-            var root = doc.RootElement;
-            if (root.TryGetProperty("total", out var totalProp) && totalProp.ValueKind == JsonValueKind.Number)
-                expected = Math.Max(expected, totalProp.GetInt32());
+            using var data = await QueryGraphQlAsync(
+                SpotifyWebGraphQl.LikedTracksBody(PageSize, offset), ct);
+            if (!SpotifyWebGraphQl.TryGetPath(data.RootElement, out var container, "me", "library", "tracks"))
+                throw new InvalidOperationException(
+                    "Spotify returned an unexpected Liked Songs response shape.");
 
-            var countThisPage = 0;
-            if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            expected = Math.Max(expected, SpotifyWebGraphQl.TotalCount(container));
+            var page = SpotifyWebGraphQl.Items(container).ToList();
+            scanned += page.Count;
+
+            foreach (var item in page)
             {
-                foreach (var item in items.EnumerateArray())
-                {
-                    countThisPage++;
-                    if (item.ValueKind != JsonValueKind.Object) continue;
-                    if (!item.TryGetProperty("track", out var trackNode) || trackNode.ValueKind != JsonValueKind.Object)
-                        continue;
-                    var id = trackNode.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
-                    if (!string.IsNullOrWhiteSpace(id))
-                        result.Add(id);
-                }
+                if (!SpotifyWebGraphQl.TryGetTrackNode(item, out var wrapperUri, out var trackData))
+                    continue;
+                var rawUri = SpotifyWebGraphQl.StringField(trackData, "uri") ?? wrapperUri;
+                var trackId = ParseSpotifyTrackId(rawUri);
+                if (!string.IsNullOrWhiteSpace(trackId))
+                    result.Add(trackId);
             }
-            scanned += countThisPage;
 
-            url = root.TryGetProperty("next", out var nextProp) && nextProp.ValueKind == JsonValueKind.String
-                ? nextProp.GetString()
-                : null;
-            if (countThisPage == 0) break;
+            if (page.Count == 0 || (expected > 0 && scanned >= expected) || (expected <= 0 && page.Count < PageSize))
+                break;
+            offset += page.Count;
         }
 
         var complete = expected <= 0 || scanned >= expected;
@@ -299,29 +404,52 @@ public sealed class SpotifyWebWriteClient
         string playlistId, IReadOnlyList<string> trackIds, CancellationToken ct = default)
     {
         var cleanId = ParseSpotifyPlaylistId(playlistId) ?? playlistId;
+        var playlistUri = $"spotify:playlist:{cleanId}";
         foreach (var chunk in trackIds.Chunk(100))
         {
-            var uris = chunk.Select(id => $"spotify:track:{id}").ToArray();
-            await SendNoContentAsync(
-                HttpMethod.Post,
-                $"{ApiBase}/playlists/{Uri.EscapeDataString(cleanId)}/tracks",
-                new { uris },
-                ct);
+            var itemUris = chunk.Select(id => $"spotify:track:{id}").ToArray();
+            using var _ = await QueryGraphQlAsync(
+                SpotifyWebGraphQl.AddToPlaylistBody(playlistUri, itemUris), ct);
         }
     }
 
-    public async Task RemovePlaylistTracksAsync(
+    public Task RemovePlaylistTracksAsync(
         string playlistId, IReadOnlyList<string> trackIds, CancellationToken ct = default)
+        => RemovePlaylistTracksAsync(playlistId, trackIds, null, ct);
+
+    public async Task RemovePlaylistTracksAsync(
+        string playlistId,
+        IReadOnlyList<string> trackIds,
+        IReadOnlyDictionary<string, List<string>>? uidsByTrackId,
+        CancellationToken ct = default)
     {
+        if (trackIds.Count == 0) return;
+
         var cleanId = ParseSpotifyPlaylistId(playlistId) ?? playlistId;
-        foreach (var chunk in trackIds.Chunk(100))
+        var playlistUri = $"spotify:playlist:{cleanId}";
+        var lookup = uidsByTrackId;
+        if (lookup is null || lookup.Count == 0)
         {
-            var tracks = chunk.Select(id => new { uri = $"spotify:track:{id}" }).ToArray();
-            await SendNoContentAsync(
-                HttpMethod.Delete,
-                $"{ApiBase}/playlists/{Uri.EscapeDataString(cleanId)}/tracks",
-                new { tracks },
-                ct);
+            var snapshot = await GetPlaylistTrackIdsAsync(cleanId, ct);
+            lookup = snapshot.TrackUidsByTrackId;
+        }
+
+        var uids = new List<string>();
+        if (lookup is not null)
+        {
+            foreach (var trackId in trackIds)
+            {
+                if (lookup.TryGetValue(trackId, out var found))
+                    uids.AddRange(found);
+            }
+        }
+        if (uids.Count == 0)
+            return;
+
+        foreach (var chunk in uids.Chunk(100))
+        {
+            using var _ = await QueryGraphQlAsync(
+                SpotifyWebGraphQl.RemoveFromPlaylistBody(playlistUri, chunk), ct);
         }
     }
 
@@ -330,11 +458,9 @@ public sealed class SpotifyWebWriteClient
     {
         foreach (var chunk in trackIds.Chunk(50))
         {
-            await SendNoContentAsync(
-                HttpMethod.Put,
-                $"{ApiBase}/me/tracks",
-                new { ids = chunk },
-                ct);
+            var itemUris = chunk.Select(id => $"spotify:track:{id}").ToArray();
+            using var _ = await QueryGraphQlAsync(
+                SpotifyWebGraphQl.AddToLibraryBody(itemUris), ct);
         }
     }
 
@@ -343,11 +469,9 @@ public sealed class SpotifyWebWriteClient
     {
         foreach (var chunk in trackIds.Chunk(50))
         {
-            await SendNoContentAsync(
-                HttpMethod.Delete,
-                $"{ApiBase}/me/tracks",
-                new { ids = chunk },
-                ct);
+            var itemUris = chunk.Select(id => $"spotify:track:{id}").ToArray();
+            using var _ = await QueryGraphQlAsync(
+                SpotifyWebGraphQl.RemoveFromLibraryBody(itemUris), ct);
         }
     }
 
@@ -364,8 +488,8 @@ public sealed class SpotifyWebWriteClient
         if (string.IsNullOrWhiteSpace(title)) return null;
         var primaryArtist = PrimaryArtist(artist);
         var query = string.IsNullOrWhiteSpace(primaryArtist)
-            ? $"track:{title}"
-            : $"track:{title} artist:{primaryArtist}";
+            ? title.Trim()
+            : $"{title.Trim()} {primaryArtist}";
         return await SearchSingleAsync(query, title, artist, durationMs, strictMeta: true, ct);
     }
 
@@ -373,26 +497,55 @@ public sealed class SpotifyWebWriteClient
         string query, string? expectedTitle, string? expectedArtist, long? durationMs,
         bool strictMeta, CancellationToken ct)
     {
-        var url = $"{ApiBase}/search?q={Uri.EscapeDataString(query)}&type=track&limit=5";
-        using var doc = await SendJsonAsync(HttpMethod.Get, url, null, ct);
-        if (!doc.RootElement.TryGetProperty("tracks", out var tracksNode)
-            || tracksNode.ValueKind != JsonValueKind.Object
+        using var searchDoc = await QueryGraphQlAsync(
+            SpotifyWebGraphQl.AssistedCurationSearchBody(query, limit: 6), ct);
+
+        if (!SpotifyWebGraphQl.TryGetPath(searchDoc.RootElement, out var tracksNode, "searchV2", "tracksV2")
             || !tracksNode.TryGetProperty("items", out var items)
             || items.ValueKind != JsonValueKind.Array)
         {
             return null;
         }
 
+        var candidateUris = new List<string>();
         foreach (var item in items.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.Object) continue;
-            var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+            if (SpotifyWebGraphQl.TryGetPath(item, out var trackData, "item", "data"))
+            {
+                var uri = SpotifyWebGraphQl.StringField(trackData, "uri");
+                if (!string.IsNullOrWhiteSpace(uri) && !candidateUris.Contains(uri, StringComparer.Ordinal))
+                    candidateUris.Add(uri);
+            }
+        }
+        if (candidateUris.Count == 0)
+            return null;
+
+        if (!strictMeta && candidateUris.Count == 1)
+            return ParseSpotifyTrackId(candidateUris[0]);
+
+        using var decoratedDoc = await QueryGraphQlAsync(
+            SpotifyWebGraphQl.DecorateContextTracksBody(candidateUris), ct);
+        if (!decoratedDoc.RootElement.TryGetProperty("tracks", out var decorated)
+            || decorated.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (var trackNode in decorated.EnumerateArray())
+        {
+            if (trackNode.ValueKind != JsonValueKind.Object) continue;
+            var uri = SpotifyWebGraphQl.StringField(trackNode, "uri");
+            var id = ParseSpotifyTrackId(uri);
             if (string.IsNullOrWhiteSpace(id)) continue;
 
-            var candidateDuration = item.TryGetProperty("duration_ms", out var durProp)
-                && durProp.ValueKind == JsonValueKind.Number
-                ? (long?)durProp.GetInt64()
-                : null;
+            long? candidateDuration = null;
+            if (SpotifyWebGraphQl.TryGetPath(trackNode, out var durNode, "duration")
+                && durNode.TryGetProperty("totalMilliseconds", out var msProp)
+                && msProp.ValueKind == JsonValueKind.Number)
+            {
+                candidateDuration = msProp.GetInt64();
+            }
+
             if (durationMs is > 0 && candidateDuration is > 0
                 && Math.Abs(durationMs.Value - candidateDuration.Value) > 10_000)
             {
@@ -401,9 +554,9 @@ public sealed class SpotifyWebWriteClient
 
             if (strictMeta)
             {
-                var name = item.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : null;
+                var name = SpotifyWebGraphQl.StringField(trackNode, "name");
                 if (!TitlesCompatible(expectedTitle, name)) continue;
-                var candidateArtists = ExtractArtistNames(item);
+                var candidateArtists = ExtractArtistNames(trackNode);
                 if (!ArtistsCompatible(expectedArtist, candidateArtists)) continue;
             }
 
@@ -413,10 +566,40 @@ public sealed class SpotifyWebWriteClient
         return null;
     }
 
+    private async Task<JsonDocument> QueryGraphQlAsync(string jsonBody, CancellationToken ct)
+    {
+        using var doc = await SendJsonStringAsync(HttpMethod.Post, SpotifyWebGraphQl.QueryUrl, jsonBody, ct);
+        var root = doc.RootElement;
+        if (root.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty("errors", out var errors)
+            && errors.ValueKind == JsonValueKind.Array
+            && errors.GetArrayLength() > 0)
+        {
+            var message = errors[0].ValueKind == JsonValueKind.Object
+                ? SpotifyWebGraphQl.StringField(errors[0], "message")
+                : null;
+            throw new InvalidOperationException(
+                $"Spotify web API error: {message ?? "unknown GraphQL error"}.");
+        }
+
+        if (!SpotifyWebGraphQl.TryGetData(root, out var data))
+            throw new InvalidOperationException(
+                "Spotify returned an unexpected empty response.");
+
+        return JsonDocument.Parse(data.GetRawText());
+    }
+
     private async Task<JsonDocument> SendJsonAsync(
         HttpMethod method, string url, object? body, CancellationToken ct)
     {
-        using var response = await SendRawAsync(method, url, body, ct);
+        var json = body is null ? null : JsonSerializer.Serialize(body);
+        return await SendJsonStringAsync(method, url, json, ct);
+    }
+
+    private async Task<JsonDocument> SendJsonStringAsync(
+        HttpMethod method, string url, string? jsonBody, CancellationToken ct)
+    {
+        using var response = await SendRawAsync(method, url, jsonBody, ct);
         var stream = await response.Content.ReadAsStreamAsync(ct);
         return await JsonDocument.ParseAsync(stream, cancellationToken: ct);
     }
@@ -424,11 +607,12 @@ public sealed class SpotifyWebWriteClient
     private async Task SendNoContentAsync(
         HttpMethod method, string url, object? body, CancellationToken ct)
     {
-        using var _ = await SendRawAsync(method, url, body, ct);
+        var json = body is null ? null : JsonSerializer.Serialize(body);
+        using var _ = await SendRawAsync(method, url, json, ct);
     }
 
     private async Task<HttpResponseMessage> SendRawAsync(
-        HttpMethod method, string url, object? body, CancellationToken ct)
+        HttpMethod method, string url, string? jsonBody, CancellationToken ct)
     {
         var cookie = await LoadCookieAsync(ct);
         if (string.IsNullOrWhiteSpace(cookie))
@@ -450,11 +634,9 @@ public sealed class SpotifyWebWriteClient
             using var request = new HttpRequestMessage(method, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             request.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
-            if (body is not null)
-            {
-                request.Content = new StringContent(
-                    JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-            }
+            request.Headers.TryAddWithoutValidation("Accept", "application/json");
+            if (jsonBody is not null)
+                request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
             var response = await _http.SendAsync(request, ct);
             if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
@@ -488,17 +670,21 @@ public sealed class SpotifyWebWriteClient
         throw new InvalidOperationException("Spotify rejected the request after retrying.");
     }
 
-    private static List<string> ExtractArtistNames(JsonElement trackItem)
+    private static List<string> ExtractArtistNames(JsonElement trackNode)
     {
         var names = new List<string>();
-        if (!trackItem.TryGetProperty("artists", out var artists) || artists.ValueKind != JsonValueKind.Array)
-            return names;
-        foreach (var artist in artists.EnumerateArray())
+        if (!SpotifyWebGraphQl.TryGetPath(trackNode, out var items, "artists", "items")
+            || items.ValueKind != JsonValueKind.Array)
         {
-            if (artist.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String
-                && !string.IsNullOrWhiteSpace(n.GetString()))
+            return names;
+        }
+        foreach (var artist in items.EnumerateArray())
+        {
+            if (SpotifyWebGraphQl.TryGetPath(artist, out var profile, "profile"))
             {
-                names.Add(n.GetString()!);
+                var n = SpotifyWebGraphQl.StringField(profile, "name");
+                if (!string.IsNullOrWhiteSpace(n))
+                    names.Add(n);
             }
         }
         return names;

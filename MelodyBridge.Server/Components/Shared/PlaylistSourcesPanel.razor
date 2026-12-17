@@ -131,11 +131,14 @@
                             @onclick="() => SyncOneAsync(src.Id)">
                         Sync now
                     </button>
-                    <button type="button" class="btn-modern ghost small"
-                            disabled="@(busy || Busy)"
-                            @onclick="() => PromptRemoveAsync(src)">
-                        Remove
-                    </button>
+                    @if (sources.Count > 1)
+                    {
+                        <button type="button" class="btn-modern ghost small"
+                                disabled="@(busy || Busy)"
+                                @onclick="() => PromptRemoveAsync(src)">
+                            Remove
+                        </button>
+                    }
                 </div>
             </div>
         }

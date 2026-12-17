@@ -129,9 +129,12 @@ public class MultiSourceAndSpotifyWriteBackUiTests
         }, TimeSpan.FromSeconds(5));
 
         // Clicking Mirror in the segmented control saves Mirror as the playlist-level SyncMode.
-        var mirrorBtn = cut.FindAll(".playlist-sources-panel .mode-btn")
-            .First(b => b.TextContent.Trim() == "Mirror");
-        await cut.InvokeAsync(() => mirrorBtn.Click());
+        await cut.InvokeAsync(() =>
+        {
+            var mirrorBtn = cut.FindAll(".playlist-sources-panel .mode-btn")
+                .First(b => b.TextContent.Trim() == "Mirror");
+            mirrorBtn.Click();
+        });
         cut.WaitForAssertion(() =>
             Assert.That(cut.Markup, Does.Contain("Mirror mode:")), TimeSpan.FromSeconds(5));
 
@@ -142,10 +145,13 @@ public class MultiSourceAndSpotifyWriteBackUiTests
         }
 
         // Open Remove modal for YouTube Running (2nd source card): Keep all must be checked by default.
-        var removeBtns = cut.FindAll(".source-card button")
-            .Where(b => b.TextContent.Trim() == "Remove")
-            .ToList();
-        await cut.InvokeAsync(() => removeBtns[1].Click());
+        await cut.InvokeAsync(() =>
+        {
+            var removeBtns = cut.FindAll(".source-card button")
+                .Where(b => b.TextContent.Trim() == "Remove")
+                .ToList();
+            removeBtns[1].Click();
+        });
 
         cut.WaitForAssertion(() =>
         {
@@ -199,23 +205,33 @@ public class MultiSourceAndSpotifyWriteBackUiTests
 
     private sealed class FakeBulkBlockHttp : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.ToString();
+            var body = request.Content is not null
+                ? await request.Content.ReadAsStringAsync(cancellationToken)
+                : null;
             if (url == "https://secrets.test/list.json")
-                return Task.FromResult(Json("[{\"version\":61,\"secret\":[1,2,3,4]}]"));
+                return Json("[{\"version\":61,\"secret\":[1,2,3,4]}]");
             if (url.StartsWith("https://open.spotify.com/api/token", StringComparison.Ordinal))
-                return Task.FromResult(Json("{\"isAnonymous\":false,\"accessToken\":\"fake-bearer\",\"accessTokenExpirationTimestampMs\":4102444800000}"));
+                return Json("{\"isAnonymous\":false,\"accessToken\":\"fake-bearer\",\"accessTokenExpirationTimestampMs\":4102444800000}");
             if (request.Method == HttpMethod.Head)
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
-            if (url.Contains("/playlists/spRemoteBulk1/tracks", StringComparison.Ordinal))
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            if (url == SpotifyWebGraphQl.QueryUrl && body is not null)
             {
-                // 4 tracks on Spotify vs 1 resolved locally -> triggers 75% bulk-delete safety guard.
-                return Task.FromResult(Json(
-                    "{\"total\":4,\"items\":[{\"track\":{\"id\":\"spKeep00000001\"}},{\"track\":{\"id\":\"d1\"}},{\"track\":{\"id\":\"d2\"}},{\"track\":{\"id\":\"d3\"}}],\"next\":null}"));
+                if (body.Contains("\"fetchPlaylist\"", StringComparison.Ordinal))
+                {
+                    // 4 tracks on Spotify vs 1 resolved locally -> triggers 75% bulk-delete safety guard.
+                    return Json(
+                        "{\"data\":{\"playlistV2\":{\"__typename\":\"Playlist\",\"content\":{\"totalCount\":4,\"items\":[{\"uid\":\"u1\",\"itemV2\":{\"data\":{\"__typename\":\"Track\",\"uri\":\"spotify:track:spKeep00000001\"}}},{\"uid\":\"u2\",\"itemV2\":{\"data\":{\"__typename\":\"Track\",\"uri\":\"spotify:track:spDrop00000001\"}}},{\"uid\":\"u3\",\"itemV2\":{\"data\":{\"__typename\":\"Track\",\"uri\":\"spotify:track:spDrop00000002\"}}},{\"uid\":\"u4\",\"itemV2\":{\"data\":{\"__typename\":\"Track\",\"uri\":\"spotify:track:spDrop00000003\"}}}]}}}}");
+                }
+                if (body.Contains("\"assistedCurationSearch\"", StringComparison.Ordinal))
+                {
+                    return Json("{\"data\":{\"searchV2\":{\"tracksV2\":{\"items\":[]}}}}");
+                }
             }
-            return Task.FromResult(Json("{\"tracks\":{\"items\":[]}}"));
+            return Json("{\"data\":{}}");
         }
 
         private static HttpResponseMessage Json(string body)

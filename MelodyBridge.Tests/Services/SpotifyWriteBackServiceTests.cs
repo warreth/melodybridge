@@ -1,11 +1,13 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using MelodyBridge.Application.Services;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Accounts;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelodyBridge.Tests.Services;
@@ -307,9 +309,160 @@ public class SpotifyWriteBackServiceTests
         });
     }
 
+    [Test]
+    public void CookieParser_ExtractsOnlySpDc_FromNetscapeHeaderAndBareInput()
+    {
+        const string netscape = """
+        # Netscape HTTP Cookie File
+        .spotify.com	TRUE	/	TRUE	1829034833	sp_t	ignored-t
+        .spotify.com	TRUE	/	TRUE	1829034832	sp_dc	AQ_netscape_secret_token
+        .spotify.com	TRUE	/	TRUE	1829034832	sp_key	ignored-key
+        """;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SpotifyCookieParser.ExtractSpDc(netscape), Is.EqualTo("AQ_netscape_secret_token"));
+            Assert.That(SpotifyCookieParser.ExtractSpDc("sp_t=foo; sp_dc=AQ_header_val; sp_key=bar"),
+                Is.EqualTo("AQ_header_val"));
+            Assert.That(SpotifyCookieParser.ExtractSpDc("sp_dc=\"AQ_quoted\""), Is.EqualTo("AQ_quoted"));
+            Assert.That(SpotifyCookieParser.ExtractSpDc("AQ_bare_val"), Is.EqualTo("AQ_bare_val"));
+        });
+    }
+
+    [Test]
+    public async Task GetOwnedPlaylists_ExcludesPlaylistsOwnedByOtherUsers()
+    {
+        _http.SeedLibraryEntry("pl-owned-1", "My Playlist", ownerUsername: "user-1", ownerName: "Me");
+        _http.SeedLibraryEntry("pl-other-w", "W Playlist", ownerUsername: "other-user-w", ownerName: "W");
+
+        var owned = await _service.GetOwnedPlaylistsAsync();
+
+        Assert.That(owned.Select(p => p.Id), Is.EqualTo(new[] { "pl-owned-1" }));
+    }
+
+    [Test]
+    public async Task PushDueTargets_RespectsScheduleAndCooldown_UnlessForced()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-due",
+                Name = "Due Push",
+                SourceUrl = "https://example.com/due",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "m-due1", Title = "Due Track", Artist = "A",
+                        ExternalPlatform = "Spotify", ExternalId = "spDueTrack0001", Position = 0,
+                    },
+                },
+            });
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-fresh",
+                Name = "Fresh Push",
+                SourceUrl = "https://example.com/fresh",
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "m-fr1", Title = "Fresh Track", Artist = "A",
+                        ExternalPlatform = "Spotify", ExternalId = "spFreshTrack01", Position = 0,
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        _http.SeedPlaylist("pl-remote-due", "Due");
+        _http.SeedPlaylist("pl-remote-fresh", "Fresh");
+
+        await _service.SaveTargetAsync(
+            "pl-due", enabled: true, SpotifyWriteBackModes.ExistingPlaylist,
+            "pl-remote-due", "Due", "Additive", autoPushEnabled: true, pushIntervalMinutes: 60);
+        await _service.SaveTargetAsync(
+            "pl-fresh", enabled: true, SpotifyWriteBackModes.ExistingPlaylist,
+            "pl-remote-fresh", "Fresh", "Additive", autoPushEnabled: true, pushIntervalMinutes: 60);
+
+        // Mark pl-fresh as recently attempted/pushed.
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var fresh = await db.SpotifyWriteBackTargets.FirstAsync(t => t.PlaylistEntityId == "pl-fresh");
+            fresh.LastPushedAt = DateTime.UtcNow.AddMinutes(-5);
+            fresh.LastAttemptAt = DateTime.UtcNow.AddMinutes(-5);
+            await db.SaveChangesAsync();
+        }
+
+        var dueCycle = await _service.PushDueTargetsAsync(forceAll: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(dueCycle.Pushed, Is.EqualTo(1));
+            Assert.That(_http.Playlists["pl-remote-due"], Is.EqualTo(new[] { "spDueTrack0001" }));
+            Assert.That(_http.Playlists["pl-remote-fresh"], Is.Empty);
+        });
+
+        var forcedCycle = await _service.PushDueTargetsAsync(forceAll: true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(forcedCycle.Pushed, Is.EqualTo(2));
+            Assert.That(_http.Playlists["pl-remote-fresh"], Is.EqualTo(new[] { "spFreshTrack01" }));
+        });
+    }
+
+    [Test]
+    public async Task AutoSyncCycle_PushesDueSpotifyWriteBackTargets()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = "pl-cron-wb",
+                Name = "Cron Target",
+                SourceUrl = "https://example.com/cron",
+                AutoSyncEnabled = false,
+                Tracks = new List<TrackEntity>
+                {
+                    new()
+                    {
+                        MelodyId = "m-cr1", Title = "Cron Track", Artist = "A",
+                        ExternalPlatform = "Spotify", ExternalId = "spCronTrack001", Position = 0,
+                    },
+                },
+            });
+            await db.SaveChangesAsync();
+        }
+
+        _http.SeedPlaylist("pl-remote-cron", "Cron Target");
+        await _service.SaveTargetAsync(
+            "pl-cron-wb", enabled: true, SpotifyWriteBackModes.ExistingPlaylist,
+            "pl-remote-cron", "Cron Target", "Additive", autoPushEnabled: true, pushIntervalMinutes: 60);
+
+        var manager = new DownloadManager(new EmptyRegistry(), NullLogger<DownloadManager>.Instance);
+        var services = new ServiceCollection();
+        services.AddSingleton<IDbContextFactory<MelodyBridgeDbContext>>(_factory);
+        services.AddSingleton(new PlaylistStore(
+            _factory, Array.Empty<ISourceProvider>(), manager, NullLogger<PlaylistStore>.Instance));
+        services.AddSingleton(_service);
+        await using var sp = services.BuildServiceProvider();
+
+        var autoSync = new AutoSyncBackgroundService(sp, NullLogger<AutoSyncBackgroundService>.Instance);
+        var cycle = await autoSync.RunCycleAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cycle.SpotifyTargetsPushed, Is.EqualTo(1));
+            Assert.That(_http.Playlists["pl-remote-cron"], Is.EqualTo(new[] { "spCronTrack001" }));
+        });
+    }
+
     private sealed class FakeSpotifyWriteHttp : HttpMessageHandler
     {
-        public Dictionary<string, List<string>> Playlists { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, List<(string Uid, string TrackId)>> PlaylistEntries { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, List<string>> Playlists
+            => PlaylistEntries.ToDictionary(k => k.Key, v => v.Value.Select(e => e.TrackId).ToList(), StringComparer.Ordinal);
+        public List<(string Id, string Name, string OwnerUsername, string OwnerName)> LibraryEntries { get; } = new();
         public List<string> CreatedPlaylists { get; } = new();
         public HashSet<string> LikedIds { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (string Id, string Name, string Artist, long DurationMs)> SearchResults { get; } =
@@ -317,9 +470,17 @@ public class SpotifyWriteBackServiceTests
         public string? TruncatePlaylistRead { get; set; }
         public int SearchCalls { get; private set; }
         public int RemovedCalls { get; private set; }
+        private int _uidSeq;
 
         public void SeedPlaylist(string id, string name, params string[] trackIds)
-            => Playlists[id] = trackIds.ToList();
+        {
+            PlaylistEntries[id] = trackIds.Select(t => ($"uid-{++_uidSeq}", t)).ToList();
+        }
+
+        public void SeedLibraryEntry(string id, string name, string ownerUsername, string ownerName)
+        {
+            LibraryEntries.Add((id, name, ownerUsername, ownerName));
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
@@ -338,109 +499,236 @@ public class SpotifyWriteBackServiceTests
             if (request.Method == HttpMethod.Head)
                 return new HttpResponseMessage(HttpStatusCode.OK);
 
-            if (url == "https://api.spotify.com/v1/me")
-                return JsonResp("{\"id\":\"user-1\"}");
-
-            if (url.StartsWith("https://api.spotify.com/v1/users/user-1/playlists", StringComparison.Ordinal)
+            if (url == "https://spclient.wg.spotify.com/playlist/v2/playlist"
                 && request.Method == HttpMethod.Post)
             {
-                using var req = JsonDocument.Parse(body!);
-                var name = req.RootElement.GetProperty("name").GetString() ?? "Created";
-                var createdId = $"created-pl-{CreatedPlaylists.Count + 1}";
+                using var doc = JsonDocument.Parse(body!);
+                var name = doc.RootElement.GetProperty("ops")[0]
+                    .GetProperty("updateListAttributes")
+                    .GetProperty("newAttributes")
+                    .GetProperty("values")
+                    .GetProperty("name").GetString() ?? "Created";
+                var createdId = $"created_pl_{CreatedPlaylists.Count + 1}";
                 CreatedPlaylists.Add(createdId);
-                Playlists[createdId] = new List<string>();
-                return JsonResp(JsonSerializer.Serialize(new { id = createdId, name }));
+                PlaylistEntries[createdId] = new List<(string, string)>();
+                SeedLibraryEntry(createdId, name, "user-1", "User One");
+                return JsonResp(JsonSerializer.Serialize(new { uri = $"spotify:playlist:{createdId}" }));
             }
 
-            if (url.StartsWith("https://api.spotify.com/v1/search?", StringComparison.Ordinal))
+            if (url.StartsWith("https://spclient.wg.spotify.com/playlist/v2/user/", StringComparison.Ordinal)
+                && url.EndsWith("/rootlist/changes", StringComparison.Ordinal)
+                && request.Method == HttpMethod.Post)
             {
-                SearchCalls++;
-                var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["q"] ?? string.Empty;
-                if (SearchResults.TryGetValue(query, out var hit))
+                return JsonResp("{\"revision\":\"rev1\"}");
+            }
+
+            if (url == SpotifyWebGraphQl.QueryUrl && request.Method == HttpMethod.Post)
+            {
+                using var doc = JsonDocument.Parse(body!);
+                var op = doc.RootElement.GetProperty("operationName").GetString();
+                var vars = doc.RootElement.GetProperty("variables");
+
+                switch (op)
                 {
-                    return JsonResp(JsonSerializer.Serialize(new
-                    {
-                        tracks = new
+                    case "profileAttributes":
+                        return JsonResp("""
                         {
-                            items = new[]
+                          "data": {
+                            "me": {
+                              "profile": {
+                                "name": "User One",
+                                "username": "user-1",
+                                "uri": "spotify:user:user-1"
+                              }
+                            }
+                          }
+                        }
+                        """);
+
+                    case "libraryV3":
+                        return JsonResp(JsonSerializer.Serialize(new
+                        {
+                            data = new
                             {
-                                new
+                                me = new
                                 {
-                                    id = hit.Id,
-                                    name = hit.Name,
-                                    duration_ms = hit.DurationMs,
-                                    artists = new[] { new { name = hit.Artist } },
+                                    libraryV3 = new
+                                    {
+                                        totalCount = LibraryEntries.Count,
+                                        items = LibraryEntries.Select(e => new
+                                        {
+                                            item = new
+                                            {
+                                                _uri = $"spotify:playlist:{e.Id}",
+                                                data = new
+                                                {
+                                                    __typename = "Playlist",
+                                                    name = e.Name,
+                                                    ownerV2 = new
+                                                    {
+                                                        data = new
+                                                        {
+                                                            name = e.OwnerName,
+                                                            username = e.OwnerUsername,
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                        }),
+                                    },
                                 },
                             },
-                        },
-                    }));
-                }
-                return JsonResp("{\"tracks\":{\"items\":[]}}");
-            }
+                        }));
 
-            if (url.StartsWith("https://api.spotify.com/v1/playlists/", StringComparison.Ordinal))
-            {
-                var after = url["https://api.spotify.com/v1/playlists/".Length..];
-                var plId = after.Split('/', '?')[0];
-                if (request.Method == HttpMethod.Get)
-                {
-                    var ids = Playlists.TryGetValue(plId, out var list) ? list : new List<string>();
-                    var reportedTotal = TruncatePlaylistRead == plId ? ids.Count + 5 : ids.Count;
-                    return JsonResp(JsonSerializer.Serialize(new
+                    case "fetchPlaylist":
                     {
-                        total = reportedTotal,
-                        items = ids.Select(id => new { track = new { id } }),
-                        next = (string?)null,
-                    }));
-                }
-                if (request.Method == HttpMethod.Post)
-                {
-                    using var doc = JsonDocument.Parse(body!);
-                    var target = Playlists.GetValueOrDefault(plId) ?? (Playlists[plId] = new List<string>());
-                    foreach (var uri in doc.RootElement.GetProperty("uris").EnumerateArray())
-                    {
-                        var trackId = uri.GetString()!.Split(':').Last();
-                        if (!target.Contains(trackId)) target.Add(trackId);
+                        var plUri = vars.GetProperty("uri").GetString() ?? string.Empty;
+                        var plId = plUri.Split(':').Last();
+                        var offset = vars.TryGetProperty("offset", out var offP) ? offP.GetInt32() : 0;
+                        var limit = vars.TryGetProperty("limit", out var limP) ? limP.GetInt32() : 50;
+                        var list = PlaylistEntries.TryGetValue(plId, out var entries)
+                            ? entries
+                            : new List<(string Uid, string TrackId)>();
+                        var reportedTotal = TruncatePlaylistRead == plId ? list.Count + 5 : list.Count;
+                        var slice = list.Skip(offset).Take(limit);
+                        return JsonResp(JsonSerializer.Serialize(new
+                        {
+                            data = new
+                            {
+                                playlistV2 = new
+                                {
+                                    __typename = "Playlist",
+                                    content = new
+                                    {
+                                        totalCount = reportedTotal,
+                                        items = slice.Select(e => new
+                                        {
+                                            uid = e.Uid,
+                                            itemV2 = new
+                                            {
+                                                __typename = "TrackResponseWrapper",
+                                                data = new
+                                                {
+                                                    __typename = "Track",
+                                                    uri = $"spotify:track:{e.TrackId}",
+                                                },
+                                            },
+                                        }),
+                                    },
+                                },
+                            },
+                        }));
                     }
-                    return new HttpResponseMessage(HttpStatusCode.Created);
-                }
-                if (request.Method == HttpMethod.Delete)
-                {
-                    RemovedCalls++;
-                    using var doc = JsonDocument.Parse(body!);
-                    if (Playlists.TryGetValue(plId, out var target))
-                    {
-                        foreach (var tr in doc.RootElement.GetProperty("tracks").EnumerateArray())
-                            target.Remove(tr.GetProperty("uri").GetString()!.Split(':').Last());
-                    }
-                    return new HttpResponseMessage(HttpStatusCode.OK);
-                }
-            }
 
-            if (url.StartsWith("https://api.spotify.com/v1/me/tracks", StringComparison.Ordinal))
-            {
-                if (request.Method == HttpMethod.Get)
-                {
-                    return JsonResp(JsonSerializer.Serialize(new
+                    case "fetchLibraryTracks":
+                        return JsonResp(JsonSerializer.Serialize(new
+                        {
+                            data = new
+                            {
+                                me = new
+                                {
+                                    library = new
+                                    {
+                                        tracks = new
+                                        {
+                                            totalCount = LikedIds.Count,
+                                            items = LikedIds.Select(id => new
+                                            {
+                                                track = new
+                                                {
+                                                    _uri = $"spotify:track:{id}",
+                                                    data = new { __typename = "Track" },
+                                                },
+                                            }),
+                                        },
+                                    },
+                                },
+                            },
+                        }));
+
+                    case "addToPlaylist":
                     {
-                        total = LikedIds.Count,
-                        items = LikedIds.Select(id => new { track = new { id } }),
-                        next = (string?)null,
-                    }));
-                }
-                using var doc = JsonDocument.Parse(body!);
-                if (request.Method == HttpMethod.Put)
-                {
-                    foreach (var id in doc.RootElement.GetProperty("ids").EnumerateArray())
-                        LikedIds.Add(id.GetString()!);
-                    return new HttpResponseMessage(HttpStatusCode.OK);
-                }
-                if (request.Method == HttpMethod.Delete)
-                {
-                    RemovedCalls++;
-                    foreach (var id in doc.RootElement.GetProperty("ids").EnumerateArray())
-                        LikedIds.Remove(id.GetString()!);
-                    return new HttpResponseMessage(HttpStatusCode.OK);
+                        var plId = (vars.GetProperty("playlistUri").GetString() ?? string.Empty).Split(':').Last();
+                        var list = PlaylistEntries.GetValueOrDefault(plId)
+                            ?? (PlaylistEntries[plId] = new List<(string, string)>());
+                        foreach (var uri in vars.GetProperty("playlistItemUris").EnumerateArray())
+                        {
+                            var trackId = uri.GetString()!.Split(':').Last();
+                            if (list.All(x => x.TrackId != trackId))
+                                list.Add(($"uid-{++_uidSeq}", trackId));
+                        }
+                        return JsonResp("{\"data\":{\"addItemsToPlaylist\":{\"__typename\":\"PlaylistAddItemsSuccess\"}}}");
+                    }
+
+                    case "removeFromPlaylist":
+                    {
+                        RemovedCalls++;
+                        var plId = (vars.GetProperty("playlistUri").GetString() ?? string.Empty).Split(':').Last();
+                        var uidsToRemove = vars.GetProperty("uids").EnumerateArray()
+                            .Select(u => u.GetString()!)
+                            .ToHashSet(StringComparer.Ordinal);
+                        if (PlaylistEntries.TryGetValue(plId, out var list))
+                            list.RemoveAll(x => uidsToRemove.Contains(x.Uid));
+                        return JsonResp("{\"data\":{\"removeItemsFromPlaylist\":{\"__typename\":\"PlaylistRemoveItemsSuccess\"}}}");
+                    }
+
+                    case "addToLibrary":
+                        foreach (var uri in vars.GetProperty("libraryItemUris").EnumerateArray())
+                            LikedIds.Add(uri.GetString()!.Split(':').Last());
+                        return JsonResp("{\"data\":{\"addToLibrary\":{\"__typename\":\"AddToLibrarySuccess\"}}}");
+
+                    case "removeFromLibrary":
+                        RemovedCalls++;
+                        foreach (var uri in vars.GetProperty("libraryItemUris").EnumerateArray())
+                            LikedIds.Remove(uri.GetString()!.Split(':').Last());
+                        return JsonResp("{\"data\":{\"removeFromLibrary\":{\"__typename\":\"RemoveFromLibrarySuccess\"}}}");
+
+                    case "assistedCurationSearch":
+                    {
+                        SearchCalls++;
+                        var term = vars.GetProperty("term").GetString() ?? string.Empty;
+                        if (SearchResults.TryGetValue(term, out var hit))
+                        {
+                            return JsonResp(JsonSerializer.Serialize(new
+                            {
+                                data = new
+                                {
+                                    searchV2 = new
+                                    {
+                                        tracksV2 = new
+                                        {
+                                            items = new[]
+                                            {
+                                                new { item = new { data = new { uri = $"spotify:track:{hit.Id}" } } },
+                                            },
+                                        },
+                                    },
+                                },
+                            }));
+                        }
+                        return JsonResp("{\"data\":{\"searchV2\":{\"tracksV2\":{\"items\":[]}}}}");
+                    }
+
+                    case "decorateContextTracks":
+                    {
+                        var decorated = new List<object>();
+                        foreach (var uriEl in vars.GetProperty("uris").EnumerateArray())
+                        {
+                            var id = uriEl.GetString()!.Split(':').Last();
+                            var hit = SearchResults.Values.FirstOrDefault(v => v.Id == id);
+                            if (hit.Id == id)
+                            {
+                                decorated.Add(new
+                                {
+                                    uri = $"spotify:track:{hit.Id}",
+                                    name = hit.Name,
+                                    duration = new { totalMilliseconds = hit.DurationMs },
+                                    artists = new { items = new[] { new { profile = new { name = hit.Artist } } } },
+                                });
+                            }
+                        }
+                        return JsonResp(JsonSerializer.Serialize(new { data = new { tracks = decorated } }));
+                    }
                 }
             }
 

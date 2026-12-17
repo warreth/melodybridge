@@ -82,29 +82,33 @@
                 }
                 else
                 {
-                    <div class="form-grid">
+                    <div class="form-grid single">
+                        <div class="owned-picker-block">
+                            <span class="owned-picker-label">Choose from your owned Spotify playlists</span>
+                            <div class="owned-picker-row">
+                                <button type="button" class="btn-modern secondary small"
+                                        disabled="@(busy || loadingOwned)"
+                                        @onclick="LoadOwnedPlaylistsAsync">
+                                    @(loadingOwned ? "Loading playlists..." : ownedPlaylists.Count > 0 ? "Refresh my playlists" : "Load my Spotify playlists")
+                                </button>
+                                @if (ownedPlaylists.Count > 0)
+                                {
+                                    <select value="@SelectedOwnedId" @onchange="OnOwnedPlaylistSelected" aria-label="Owned Spotify playlists">
+                                        <option value="">Choose an owned playlist...</option>
+                                        @foreach (var pl in ownedPlaylists)
+                                        {
+                                            <option value="@pl.Id">@(pl.TrackCount > 0 ? $"{pl.Name} ({pl.TrackCount} tracks)" : pl.Name)</option>
+                                        }
+                                    </select>
+                                    <span class="owned-count-hint">@ownedPlaylists.Count owned loaded</span>
+                                }
+                            </div>
+                        </div>
                         <label>
-                            Owned Spotify playlist URL or ID
+                            Or paste owned Spotify playlist URL or ID
                             <input type="text" @bind="targetPlaylistInput" @bind:event="oninput"
                                    placeholder="https://open.spotify.com/playlist/..." />
                         </label>
-                        <div class="owned-picker-row">
-                            <button type="button" class="btn-modern secondary small"
-                                    disabled="@(busy || loadingOwned)"
-                                    @onclick="LoadOwnedPlaylistsAsync">
-                                @(loadingOwned ? "Loading playlists..." : "Load my Spotify playlists")
-                            </button>
-                            @if (ownedPlaylists.Count > 0)
-                            {
-                                <select value="@SelectedOwnedId" @onchange="OnOwnedPlaylistSelected">
-                                    <option value="">Choose an owned playlist...</option>
-                                    @foreach (var pl in ownedPlaylists)
-                                    {
-                                        <option value="@pl.Id">@pl.Name (@pl.TrackCount tracks)</option>
-                                    }
-                                </select>
-                            }
-                        </div>
                     </div>
                 }
             </div>
@@ -130,6 +134,29 @@
             </div>
         </div>
 
+        @if (enabled)
+        {
+            <div class="push-schedule-bar">
+                <label class="toggle-switch wide">
+                    <input type="checkbox" checked="@autoPushEnabled" @onchange="OnAutoPushToggled" />
+                    <span class="toggle-slider"></span>
+                    <span>Auto-push on schedule</span>
+                </label>
+                @if (autoPushEnabled)
+                {
+                    <label class="schedule-interval-select">
+                        <span>Every</span>
+                        <select value="@pushIntervalMinutes" @onchange="OnPushIntervalChanged" aria-label="Spotify push frequency">
+                            <option value="15">15 minutes</option>
+                            <option value="60">1 hour</option>
+                            <option value="360">6 hours</option>
+                            <option value="1440">24 hours</option>
+                        </select>
+                    </label>
+                }
+            </div>
+        }
+
         <div class="writeback-actions">
             @if (!IsSystemLiked)
             {
@@ -138,11 +165,17 @@
                 </button>
             }
             <button type="button" class="btn-modern secondary" disabled="@busy" @onclick="PreviewAsync">
-                Preview changes
+                @(actionKind == "preview" ? "Checking..." : "Preview changes")
             </button>
             <button type="button" class="btn-modern primary" disabled="@(busy || !enabled)" @onclick="() => PushAsync(false)">
-                @(IsSystemLiked ? "Push Liked Songs now" : "Push to Spotify now")
+                @(actionKind == "push"
+                    ? "Pushing..."
+                    : IsSystemLiked ? "Push Liked Songs now" : "Push to Spotify now")
             </button>
+            @if (!string.IsNullOrWhiteSpace(saveStatusText))
+            {
+                <span class="writeback-save-status" role="status">@saveStatusText</span>
+            }
         </div>
 
         @if (!string.IsNullOrWhiteSpace(error) && (lastResult is null || !lastResult.RequiresBulkDeleteConfirm))
@@ -196,11 +229,15 @@
                 </details>
             }
         }
-        else if (savedTarget?.LastPushedAt is { } pushedAt)
+        else if (savedTarget is { LastPushedAt: { } pushedAt })
         {
             <p class="text-muted last-push-line">
                 Last push @pushedAt.ToLocalTime().ToString("g"): @savedTarget.LastSummary
             </p>
+        }
+        else if (!string.IsNullOrWhiteSpace(savedTarget?.LastError) && string.IsNullOrWhiteSpace(error))
+        {
+            <div class="hint-box danger" role="alert">@savedTarget.LastError</div>
         }
     }
 </section>
@@ -219,11 +256,15 @@
     private string targetPlaylistName = string.Empty;
     private string? boundPlaylistId;
     private string pushMode = "Additive";
+    private bool autoPushEnabled = true;
+    private int pushIntervalMinutes = 60;
     private SpotifyWriteBackTargetEntity? savedTarget;
 
     private List<SpotifyOwnedPlaylist> ownedPlaylists = new();
     private bool loadingOwned;
     private bool busy;
+    private string? actionKind;
+    private string? saveStatusText;
     private string? error;
     private SpotifyWriteBackResult? lastResult;
 
@@ -254,6 +295,8 @@
             targetPlaylistInput = savedTarget.SpotifyPlaylistId ?? string.Empty;
             targetPlaylistName = savedTarget.SpotifyPlaylistName ?? PlaylistName;
             pushMode = savedTarget.PushMode;
+            autoPushEnabled = savedTarget.AutoPushEnabled;
+            pushIntervalMinutes = savedTarget.PushIntervalMinutes;
         }
         else
         {
@@ -265,6 +308,8 @@
             targetPlaylistInput = string.Empty;
             targetPlaylistName = PlaylistName;
             pushMode = "Additive";
+            autoPushEnabled = true;
+            pushIntervalMinutes = 60;
         }
     }
 
@@ -283,6 +328,19 @@
     private async Task ChangePushModeAsync(string mode)
     {
         pushMode = mode;
+        await PersistAsync();
+    }
+
+    private async Task OnAutoPushToggled(ChangeEventArgs e)
+    {
+        autoPushEnabled = e.Value is true;
+        await PersistAsync();
+    }
+
+    private async Task OnPushIntervalChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var mins))
+            pushIntervalMinutes = Math.Clamp(mins, 15, 10080);
         await PersistAsync();
     }
 
@@ -312,8 +370,11 @@
                 targetMode,
                 idToSave,
                 targetPlaylistName,
-                pushMode);
+                pushMode,
+                autoPushEnabled: autoPushEnabled,
+                pushIntervalMinutes: pushIntervalMinutes);
             boundPlaylistId = savedTarget.SpotifyPlaylistId;
+            saveStatusText = "Saved";
         }
         catch (Exception ex)
         {
@@ -344,6 +405,8 @@
         await PersistAsync();
         if (error is not null) return;
         busy = true;
+        actionKind = "preview";
+        saveStatusText = null;
         try
         {
             lastResult = await WriteBack.PreviewAsync(PlaylistId);
@@ -352,6 +415,7 @@
         }
         finally
         {
+            actionKind = null;
             busy = false;
         }
     }
@@ -361,6 +425,8 @@
         await PersistAsync();
         if (error is not null) return;
         busy = true;
+        actionKind = "push";
+        saveStatusText = null;
         try
         {
             lastResult = await WriteBack.PushAsync(PlaylistId, allowLargeRemovalsOnce);
@@ -371,6 +437,7 @@
         }
         finally
         {
+            actionKind = null;
             busy = false;
         }
     }

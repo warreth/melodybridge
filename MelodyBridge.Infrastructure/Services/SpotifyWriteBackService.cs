@@ -24,6 +24,13 @@ public sealed record SpotifyWriteBackResult(
     string Summary,
     string? Error);
 
+/// <summary>Outcome of a scheduled or manual sweep across enabled Spotify write-back targets.</summary>
+public sealed record SpotifyWriteBackCycleResult(
+    int Pushed,
+    int Blocked,
+    int Failed,
+    int SkippedNoCookie);
+
 /// <summary>
 /// Strictly opt-in 2-way write-back that pushes a MelodyBridge playlist or Liked Songs
 /// back to Spotify using the saved <c>sp_dc</c> session cookie.
@@ -86,6 +93,8 @@ public sealed class SpotifyWriteBackService
         string? spotifyPlaylistName,
         string pushMode,
         bool allowLargeRemovals = false,
+        bool autoPushEnabled = true,
+        int pushIntervalMinutes = 60,
         CancellationToken ct = default)
     {
         return await SqliteDatabase.RetryBusyAsync(async () =>
@@ -115,6 +124,8 @@ public sealed class SpotifyWriteBackService
                 : NormalizeTargetMode(targetMode);
             row.PushMode = NormalizePushMode(pushMode);
             row.AllowLargeRemovals = allowLargeRemovals;
+            row.AutoPushEnabled = autoPushEnabled;
+            row.PushIntervalMinutes = Math.Clamp(pushIntervalMinutes, 15, 10080);
             row.UpdatedAt = DateTime.UtcNow;
 
             if (row.TargetMode == SpotifyWriteBackModes.ExistingPlaylist)
@@ -153,6 +164,73 @@ public sealed class SpotifyWriteBackService
     public Task<SpotifyWriteBackResult> PushAsync(
         string playlistId, bool allowLargeRemovalsOnce = false, CancellationToken ct = default)
         => RunCoreAsync(playlistId, dryRun: false, allowLargeRemovalsOnce, ct);
+
+    /// <summary>
+    /// Pushes all enabled Spotify write-back targets whose schedule interval has elapsed
+    /// (or every enabled target when <paramref name="forceAll"/> is true). Never overrides
+    /// bulk-deletion safety guards automatically.
+    /// </summary>
+    public async Task<SpotifyWriteBackCycleResult> PushDueTargetsAsync(
+        CancellationToken ct = default, bool forceAll = false)
+    {
+        List<SpotifyWriteBackTargetEntity> enabledTargets;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            enabledTargets = await db.SpotifyWriteBackTargets.AsNoTracking()
+                .Where(t => t.Enabled)
+                .OrderBy(t => t.LastPushedAt ?? DateTime.MinValue)
+                .ToListAsync(ct);
+        }
+
+        if (enabledTargets.Count == 0)
+            return new SpotifyWriteBackCycleResult(0, 0, 0, 0);
+
+        if (!await HasCookieAsync(ct))
+            return new SpotifyWriteBackCycleResult(0, 0, 0, enabledTargets.Count);
+
+        var now = DateTime.UtcNow;
+        var pushed = 0;
+        var blocked = 0;
+        var failed = 0;
+
+        foreach (var target in enabledTargets)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!forceAll)
+            {
+                if (!target.AutoPushEnabled)
+                    continue;
+                var interval = TimeSpan.FromMinutes(Math.Clamp(target.PushIntervalMinutes, 15, 10080));
+                var anchor = target.LastPushedAt is { } lp && target.LastAttemptAt is { } la
+                    ? (lp > la ? lp : la)
+                    : (target.LastPushedAt ?? target.LastAttemptAt);
+                if (anchor is not null && now - anchor.Value < interval)
+                    continue;
+            }
+
+            var res = await PushAsync(target.PlaylistEntityId, allowLargeRemovalsOnce: false, ct);
+            if (res.Succeeded)
+                pushed++;
+            else if (res.BlockedBySafetyGuard)
+                blocked++;
+            else
+                failed++;
+        }
+
+        return new SpotifyWriteBackCycleResult(pushed, blocked, failed, 0);
+    }
+
+    /// <summary>Best-effort automatic push immediately after a playlist pull finishes.</summary>
+    public async Task<SpotifyWriteBackResult?> PushIfEnabledAsync(
+        string playlistId, CancellationToken ct = default)
+    {
+        var target = await GetTargetAsync(playlistId, ct);
+        if (target is null || !target.Enabled || !target.AutoPushEnabled)
+            return null;
+        if (!await HasCookieAsync(ct))
+            return null;
+        return await PushAsync(playlistId, allowLargeRemovalsOnce: false, ct);
+    }
 
     private async Task<SpotifyWriteBackResult> RunCoreAsync(
         string playlistId,
@@ -387,7 +465,7 @@ public sealed class SpotifyWriteBackService
                     if (isLikedTarget)
                         await _client.RemoveLikedTracksAsync(toRemove, ct);
                     else
-                        await _client.RemovePlaylistTracksAsync(targetPlaylistId!, toRemove, ct);
+                        await _client.RemovePlaylistTracksAsync(targetPlaylistId!, toRemove, remote.TrackUidsByTrackId, ct);
                 }
             }
 
@@ -504,6 +582,7 @@ public sealed class SpotifyWriteBackService
                 if (!string.IsNullOrWhiteSpace(spotifyPlaylistName))
                     row.SpotifyPlaylistName = spotifyPlaylistName;
                 row.LastPushedAt = DateTime.UtcNow;
+                row.LastAttemptAt = DateTime.UtcNow;
                 row.LastStatus = "succeeded";
                 row.LastSummary = summary;
                 row.LastError = null;
@@ -565,6 +644,7 @@ public sealed class SpotifyWriteBackService
                     .FirstOrDefaultAsync(t => t.PlaylistEntityId == playlistId, ct);
                 if (row is not null)
                 {
+                    row.LastAttemptAt = DateTime.UtcNow;
                     row.LastStatus = status;
                     row.LastError = error.Length <= 2000 ? error : error[..2000];
                     row.UpdatedAt = DateTime.UtcNow;

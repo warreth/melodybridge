@@ -10,7 +10,8 @@ public sealed record AutoSyncCycleResult(
     int PlaylistsSynced,
     int LikedSourcesSynced,
     int SkippedActiveDownloads,
-    bool SkippedBecauseRunning);
+    bool SkippedBecauseRunning,
+    int SpotifyTargetsPushed = 0);
 
 /// <summary>
 /// Background service that periodically syncs playlists whose auto-sync
@@ -61,6 +62,7 @@ public class AutoSyncBackgroundService : BackgroundService
         var playlistsSynced = 0;
         var likedSynced = 0;
         var skippedActive = 0;
+        var spotifyPushed = 0;
         try
         {
             using var scope = _serviceProvider.CreateScope();
@@ -70,6 +72,7 @@ public class AutoSyncBackgroundService : BackgroundService
             var liked = scope.ServiceProvider.GetService<LikedPlaylistService>();
             var likedSongs = scope.ServiceProvider.GetService<LikedSongsService>();
             var playlistSources = scope.ServiceProvider.GetService<PlaylistSourcesService>();
+            var spotifyWriteBack = scope.ServiceProvider.GetService<SpotifyWriteBackService>();
             var due = await store.GetDueForAutoSyncAsync(ct, forceAll);
 
             foreach (var playlist in due)
@@ -173,7 +176,32 @@ public class AutoSyncBackgroundService : BackgroundService
                 }
             }
 
-            return new AutoSyncCycleResult(playlistsSynced, likedSynced, skippedActive, false);
+            if (spotifyWriteBack is not null)
+            {
+                try
+                {
+                    var pushResult = await spotifyWriteBack.PushDueTargetsAsync(ct, forceAll);
+                    spotifyPushed = pushResult.Pushed;
+                    if ((pushResult.Failed > 0 || pushResult.Blocked > 0) && failures is not null)
+                    {
+                        await failures.ReportAsync(
+                            $"Spotify sync-back: {pushResult.Pushed} pushed, {pushResult.Blocked} blocked by safety guard, {pushResult.Failed} failed.");
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Scheduled Spotify write-back sweep failed");
+                    if (failures is not null)
+                        await failures.ReportAsync($"Spotify sync-back failed: {ex.Message}");
+                }
+            }
+
+            return new AutoSyncCycleResult(
+                playlistsSynced, likedSynced, skippedActive, false, spotifyPushed);
         }
         finally
         {
@@ -185,6 +213,7 @@ public class AutoSyncBackgroundService : BackgroundService
     {
         _logger.LogInformation("AutoSync background service started");
         _heartbeats?.Beat(LoopHeartbeatStore.Keys.AutoSync);
+        _heartbeats?.Beat(LoopHeartbeatStore.Keys.SpotifyWriteBack);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -195,6 +224,7 @@ public class AutoSyncBackgroundService : BackgroundService
                 var started = DateTimeOffset.UtcNow;
                 var result = await RunCycleAsync(stoppingToken);
                 _heartbeats?.Beat(LoopHeartbeatStore.Keys.AutoSync);
+                _heartbeats?.Beat(LoopHeartbeatStore.Keys.SpotifyWriteBack);
                 if (!result.SkippedBecauseRunning)
                 {
                     await RecordScheduleRunAsync(started, CycleSummary(result), TaskRunOutcomes.Succeeded);
@@ -233,6 +263,8 @@ public class AutoSyncBackgroundService : BackgroundService
     {
         var summary = $"Synced {result.PlaylistsSynced} playlist{(result.PlaylistsSynced == 1 ? "" : "s")}"
             + $" and {result.LikedSourcesSynced} liked source{(result.LikedSourcesSynced == 1 ? "" : "s")}.";
+        if (result.SpotifyTargetsPushed > 0)
+            summary += $" Pushed {result.SpotifyTargetsPushed} Spotify target{(result.SpotifyTargetsPushed == 1 ? "" : "s")}.";
         if (result.SkippedActiveDownloads > 0)
             summary += $" {result.SkippedActiveDownloads} waiting for a download run to finish.";
         return summary;

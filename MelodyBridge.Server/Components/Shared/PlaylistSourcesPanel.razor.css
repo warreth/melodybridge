@@ -1,4 +1,5 @@
 .playlist-sources-panel {
+    margin-top: 1.15rem;
     margin-bottom: 1rem;
 }
 
@@ -227,6 +228,21 @@
 .remove-choice-card.selected {
     border-color: var(--accent, #22c55e);
     background: color-mix(in srgb, var(--accent, #22c55e) 8%, transparent);
+}
+
+.remove-choice-card input[type="radio"] {
+    width: 16px;
+    height: 16px;
+    min-height: 16px;
+    padding: 0;
+    margin: 0.2rem 0 0;
+    flex: 0 0 auto;
+    accent-color: var(--accent, #22c55e);
+}
+
+.remove-choice-card > div {
+    min-width: 0;
+    flex: 1;
 }
 
 .remove-choice-card strong {
