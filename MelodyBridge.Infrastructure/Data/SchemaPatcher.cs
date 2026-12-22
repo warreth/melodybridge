@@ -143,6 +143,7 @@ public static class SchemaPatcher
         ("Tracks", "AutoUpgradeAttempted", "INTEGER NOT NULL DEFAULT 0"),
         ("Tracks", "AddedAt", "TEXT NULL"),
         ("ApiJobs", "RecordingKey", "TEXT NULL"),
+        ("ApiJobs", "Plugin", "TEXT NULL"),
         ("Playlists", "UsePlaylistSubfolder", "INTEGER NOT NULL DEFAULT 1"),
         ("Playlists", "PublishToMediaServer", "INTEGER NOT NULL DEFAULT 1"),
         ("Playlists", "AllowCrossDiskPublishCopy", "INTEGER NOT NULL DEFAULT 0"),
@@ -151,6 +152,7 @@ public static class SchemaPatcher
         ("SpotifyWriteBackTargets", "AutoPushEnabled", "INTEGER NOT NULL DEFAULT 1"),
         ("SpotifyWriteBackTargets", "PushIntervalMinutes", "INTEGER NOT NULL DEFAULT 60"),
         ("SpotifyWriteBackTargets", "LastAttemptAt", "TEXT NULL"),
+        ("Playlists", "JellyfinSourceArchiveProfileId", "TEXT NULL"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -220,6 +222,7 @@ public static class SchemaPatcher
                 MelodyId TEXT NULL,
                 Format TEXT NULL,
                 Bitrate INTEGER NULL,
+                Plugin TEXT NULL,
                 Error TEXT NULL,
                 TargetPlaylistId TEXT NULL,
                 Artist TEXT NULL,

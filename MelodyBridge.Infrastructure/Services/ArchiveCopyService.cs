@@ -42,6 +42,22 @@ public sealed class ArchiveCopyService
         _changes = changes;
     }
 
+    /// <summary>Effective archive source id for a managed Jellyfin profile and
+    /// playlist: a playlist override wins over the connection default;
+    /// <see cref="SyncSourceVariants.Primary"/> forces the playlist's own files.</summary>
+    public static string? EffectiveSourceProfileId(ArchiveProfileEntity profile, PlaylistEntity? playlist)
+    {
+        var raw = playlist?.JellyfinSourceArchiveProfileId?.Trim();
+        if (string.IsNullOrWhiteSpace(raw))
+            raw = profile.SourceProfileId?.Trim();
+        if (string.IsNullOrWhiteSpace(raw)
+            || string.Equals(raw, SyncSourceVariants.Primary, StringComparison.Ordinal))
+        {
+            return null;
+        }
+        return raw;
+    }
+
     public sealed record BackfillProgress(
         int Total, int Done, int Failed, string? Current, bool Running, string? Message,
         TimeSpan? Eta = null);
@@ -231,7 +247,7 @@ public sealed class ArchiveCopyService
         }
 
         var sourceProfileIds = profiles
-            .Select(profile => profile.SourceProfileId?.Trim())
+            .Select(profile => EffectiveSourceProfileId(profile, playlist))
             .Where(id => !string.IsNullOrWhiteSpace(id)
                 && !string.Equals(id, SyncSourceVariants.DefaultArchive,
                     StringComparison.Ordinal))
@@ -332,41 +348,76 @@ public sealed class ArchiveCopyService
                 continue;
             }
 
-            var sourcePath = ResolveSourcePath(track, profile, sourcePaths);
+            var effectiveSourceId = EffectiveSourceProfileId(profile, playlist);
+            var sourcePath = ResolveSourcePath(track, profile, effectiveSourceId, sourcePaths);
             if (profile.AlwaysInclude && profile.ManagedBy is not null
                 && (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath)))
             {
-                if (!string.IsNullOrWhiteSpace(profile.SourceProfileId)
+                if (!string.IsNullOrWhiteSpace(effectiveSourceId)
                     && !string.IsNullOrWhiteSpace(track.MelodyId))
                 {
                     sourcePath = await FindSiblingSourcePathAsync(
-                        db, track, profile.SourceProfileId, ct) ?? sourcePath;
+                        db, track, effectiveSourceId, ct) ?? sourcePath;
                 }
                 if ((string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
-                    && !string.IsNullOrWhiteSpace(profile.SourceProfileId)
-                    && (skippedSelfProfileIds.Contains(profile.SourceProfileId)
-                        || (string.Equals(profile.SourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal)
-                            && !string.IsNullOrWhiteSpace(downloadFolder))))
+                    && !string.IsNullOrWhiteSpace(effectiveSourceId))
                 {
-                    sourcePath = track.CurrentPath;
+                    // Avoid leaking a lossless (.flac) file into a lossy archive-backed
+                    // managed Jellyfin library when the playlist's own folder overlaps
+                    // the source archive root; only fall back to track.CurrentPath if
+                    // it already matches the source profile format (or no format mismatch).
+                    var sourceFormat = await ResolveExpectedFormatAsync(db, effectiveSourceId, ct);
+                    var trackFormat = FormatOf(track);
+                    var formatCompatible = string.IsNullOrWhiteSpace(sourceFormat)
+                        || string.Equals(sourceFormat, "auto", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(sourceFormat, trackFormat, StringComparison.OrdinalIgnoreCase)
+                        || (!DedupQuality.IsLosslessFormat(trackFormat) && !DedupQuality.IsLosslessFormat(sourceFormat));
+                    var canFallbackToPrimary = skippedSelfProfileIds.Contains(effectiveSourceId)
+                        || (string.Equals(effectiveSourceId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal)
+                            && !string.IsNullOrWhiteSpace(downloadFolder));
+                    if (canFallbackToPrimary && formatCompatible)
+                    {
+                        sourcePath = track.CurrentPath;
+                    }
+                    else if (!formatCompatible && !string.IsNullOrWhiteSpace(track.CurrentPath) && File.Exists(track.CurrentPath))
+                    {
+                        var targetFormat = sourceFormat!;
+                        var targetFolder = folder;
+                        var transcoded = ArchiveCopier.Copy(
+                            track.CurrentPath, targetFolder, targetFormat,
+                            melodyId: track.MelodyId,
+                            title: track.Title, artist: track.Artist, album: track.Album,
+                            trackNumber: (uint?)(track.Position + 1),
+                            expectedDuration: track.DurationMs is > 0
+                                ? TimeSpan.FromMilliseconds(track.DurationMs.Value)
+                                : null,
+                            albumArtist: track.AlbumArtist,
+                            lyrics: track.Lyrics,
+                            isrc: track.Isrc,
+                            recordingMbid: track.RecordingMbid);
+                        if (transcoded.Ok && !string.IsNullOrWhiteSpace(transcoded.ArchivePath))
+                        {
+                            sourcePath = transcoded.ArchivePath;
+                        }
+                    }
                 }
             }
             if (string.IsNullOrWhiteSpace(sourcePath)
-                && !string.IsNullOrWhiteSpace(profile.SourceProfileId)
-                && !string.Equals(profile.SourceProfileId, SyncSourceVariants.DefaultArchive,
+                && !string.IsNullOrWhiteSpace(effectiveSourceId)
+                && !string.Equals(effectiveSourceId, SyncSourceVariants.DefaultArchive,
                     StringComparison.Ordinal))
             {
                 // The source profile may have been written earlier in this
                 // same pass, after the initial lookup.
                 sourcePath = await db.TrackArchiveCopies.AsNoTracking()
                     .Where(copy => copy.TrackId == track.Id
-                        && copy.ProfileId == profile.SourceProfileId)
+                        && copy.ProfileId == effectiveSourceId)
                     .Select(copy => copy.Path)
                     .FirstOrDefaultAsync(ct);
             }
             if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
             {
-                if (string.IsNullOrWhiteSpace(profile.SourceProfileId)) continue;
+                if (string.IsNullOrWhiteSpace(effectiveSourceId)) continue;
                 var failed = await EnsureRowAsync(db, existingRows, track, profile, ct);
                 Fail(failed, track, profile,
                     "the selected source archive copy is missing");
@@ -393,7 +444,7 @@ public sealed class ArchiveCopyService
             // second row that the unique index would reject.
             var row = await EnsureRowAsync(db, existingRows, track, profile, ct);
             var previousPath = row.Path;
-            var sourceId = NormalizeSourceId(profile.SourceProfileId);
+            var sourceId = NormalizeSourceId(effectiveSourceId);
             var sourceChanged = !string.Equals(
                 row.SourceProfileId, sourceId, StringComparison.Ordinal);
             var isSourceSwitch = sourceChanged
@@ -461,14 +512,14 @@ public sealed class ArchiveCopyService
                             if (integrity.Ok)
                             {
                                 Adopt(row, track, profile, target, null,
-                                    HardLinks.SameFile(sourcePath, target));
+                                    HardLinks.SameFile(sourcePath, target), effectiveSourceId);
                                 adopted = true;
                             }
                             else if (integrity.ToolMissing || integrity.ToolFailed)
                             {
                                 Adopt(row, track, profile, target,
                                     $"could not verify the archive copy: {integrity.Reason}",
-                                    HardLinks.SameFile(sourcePath, target));
+                                    HardLinks.SameFile(sourcePath, target), effectiveSourceId);
                                 adopted = true;
                             }
                             // A real defect falls through to a rebuild.
@@ -483,7 +534,7 @@ public sealed class ArchiveCopyService
                         && ArchiveCopier.NormalizeFormat(profile.Format) == "auto"
                         && TryHardLinkArchive(sourcePath, target, out var createdNewLink))
                     {
-                        Adopt(row, track, profile, target, null, true);
+                        Adopt(row, track, profile, target, null, true, effectiveSourceId);
                         adopted = true;
                         fileSystemChanged |= createdNewLink;
                     }
@@ -538,7 +589,7 @@ public sealed class ArchiveCopyService
                             fileSystemChanged = true;
                             row.Path = result.ArchivePath;
                             row.IsHardLink = false;
-                            row.SourceProfileId = NormalizeSourceId(profile.SourceProfileId);
+                            row.SourceProfileId = NormalizeSourceId(effectiveSourceId);
                             row.SizeBytes = new FileInfo(result.ArchivePath).Length;
                             row.UpdatedAt = DateTime.UtcNow;
                             if (result.Unverified)
@@ -694,7 +745,7 @@ public sealed class ArchiveCopyService
         }
 
         var sourceIds = profiles
-            .Select(profile => profile.SourceProfileId?.Trim())
+            .Select(profile => EffectiveSourceProfileId(profile, playlist))
             .Where(id => !string.IsNullOrWhiteSpace(id)
                 && !string.Equals(id, SyncSourceVariants.DefaultArchive,
                     StringComparison.Ordinal))
@@ -807,37 +858,57 @@ public sealed class ArchiveCopyService
 
             foreach (var profile in managedProfiles)
             {
-                var sourceProfileId = profile.SourceProfileId?.Trim();
-                var namedSourceReadyIds = new HashSet<int>();
-                if (!string.IsNullOrWhiteSpace(sourceProfileId)
-                    && !string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+                var defaultSourceProfileId = profile.SourceProfileId?.Trim();
+                var namedSourceProfileIds = tracks
+                    .Select(t =>
+                    {
+                        playlists.TryGetValue(t.PlaylistEntityId ?? string.Empty, out var pl);
+                        return EffectiveSourceProfileId(profile, pl);
+                    })
+                    .Where(id => !string.IsNullOrWhiteSpace(id)
+                        && !string.Equals(id, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                var namedSourceReadyByTrackAndProfile = new HashSet<(int TrackId, string ProfileId)>();
+                if (namedSourceProfileIds.Count > 0)
                 {
                     var sourceRows = await db.TrackArchiveCopies.AsNoTracking()
                         .Where(copy => trackIds.Contains(copy.TrackId)
-                            && copy.ProfileId == sourceProfileId
+                            && namedSourceProfileIds.Contains(copy.ProfileId)
                             && copy.Path != null
                             && (copy.Warning == null || copy.Warning == ""))
-                        .Select(copy => new { copy.TrackId, copy.Path })
+                        .Select(copy => new { copy.TrackId, copy.ProfileId, copy.Path })
                         .ToListAsync(ct);
                     foreach (var sourceRow in sourceRows)
                     {
                         if (!string.IsNullOrWhiteSpace(sourceRow.Path) && File.Exists(sourceRow.Path))
-                            namedSourceReadyIds.Add(sourceRow.TrackId);
+                            namedSourceReadyByTrackAndProfile.Add((sourceRow.TrackId, sourceRow.ProfileId));
                     }
                 }
+                var expectedDefaultFormat = await ResolveExpectedFormatAsync(db, defaultSourceProfileId, ct);
 
-                bool HasConfiguredSource(TrackEntity candidate)
+                bool HasConfiguredSource(TrackEntity candidate, PlaylistEntity? candidatePlaylist)
                 {
-                    if (string.IsNullOrWhiteSpace(sourceProfileId))
+                    var effId = EffectiveSourceProfileId(profile, candidatePlaylist);
+                    if (string.IsNullOrWhiteSpace(effId))
                         return true;
-                    if (string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+                    if (string.Equals(effId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
                         return !string.IsNullOrWhiteSpace(candidate.ArchivePath) && File.Exists(candidate.ArchivePath);
-                    return namedSourceReadyIds.Contains(candidate.Id);
+                    return namedSourceReadyByTrackAndProfile.Contains((candidate.Id, effId));
+                }
+
+                bool MatchesTargetFormat(TrackEntity candidate, PlaylistEntity? candidatePlaylist)
+                {
+                    var effId = EffectiveSourceProfileId(profile, candidatePlaylist);
+                    if (string.IsNullOrWhiteSpace(effId) || string.IsNullOrWhiteSpace(expectedDefaultFormat))
+                        return false;
+                    if (string.Equals(expectedDefaultFormat, "auto", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    return string.Equals(FormatOf(candidate), expectedDefaultFormat, StringComparison.OrdinalIgnoreCase);
                 }
 
                 var eligible = tracks
                     .Where(track => (track.DownloadStatus == "downloaded" || track.DownloadStatus == "upgradeable")
-                        && track.ReviewKind == null
                         && !string.IsNullOrWhiteSpace(track.CurrentPath)
                         && File.Exists(track.CurrentPath))
                     .Select(track =>
@@ -847,25 +918,87 @@ public sealed class ArchiveCopyService
                     })
                     .Where(item => IsEligibleForManagedProfile(
                         item.Playlist, profile, musicPath, playlistFolders))
-                    .OrderByDescending(item => HasConfiguredSource(item.Track))
+                    .OrderByDescending(item => HasConfiguredSource(item.Track, item.Playlist))
+                    .ThenByDescending(item => MatchesTargetFormat(item.Track, item.Playlist))
                     .ThenByDescending(item => DedupQuality.QualityRank(
                         FormatOf(item.Track), item.Track.Bitrate))
                     .ThenByDescending(item => item.Track.IsHardLink == false)
                     .ThenByDescending(item => item.Track.LastSeenAt ?? DateTime.MinValue)
                     .ToList();
 
-                var winner = eligible.FirstOrDefault().Track;
-                if (winner is null) continue;
-
                 var existingCopies = await db.TrackArchiveCopies
                     .Where(copy => trackIds.Contains(copy.TrackId)
                         && copy.ProfileId == profile.Id)
                     .ToListAsync(ct);
 
+                var winnerItem = eligible.FirstOrDefault();
+                var winner = winnerItem.Track;
+                if (winner is null)
+                {
+                    // No eligible published playlist still holds this recording:
+                    // drop stale managed rows and remove redundant hardlinks
+                    // (never removing or detaching the sole remaining copy on disk).
+                    if (existingCopies.Count > 0)
+                    {
+                        var tracksById = tracks.ToDictionary(t => t.Id);
+                        var rowsChanged = false;
+                        foreach (var stale in existingCopies.ToList())
+                        {
+                            var oldPath = stale.Path;
+                            if (string.IsNullOrWhiteSpace(oldPath) || !File.Exists(oldPath))
+                            {
+                                db.TrackArchiveCopies.Remove(stale);
+                                rowsChanged = true;
+                                continue;
+                            }
+                            if (HardLinks.LinkCount(oldPath) is not > 1)
+                            {
+                                // Keep the row pointing at the last copy on disk so we never orphan it.
+                                continue;
+                            }
+                            db.TrackArchiveCopies.Remove(stale);
+                            rowsChanged = true;
+                            string? fullOld;
+                            string? fullRoot;
+                            try
+                            {
+                                fullOld = Path.GetFullPath(oldPath);
+                                fullRoot = Path.GetFullPath(profile.RootPath);
+                            }
+                            catch { continue; }
+                            if (!IsUnder(fullOld, fullRoot)) continue;
+                            if (tracksById.TryGetValue(stale.TrackId, out var ownerTrack)
+                                && (PlaylistRules.PathEquals(oldPath, ownerTrack.CurrentPath)
+                                    || PlaylistRules.PathEquals(oldPath, ownerTrack.ArchivePath)))
+                            {
+                                continue;
+                            }
+                            if (await OwnedElsewhereAsync(db, stale.TrackId, oldPath, ct)) continue;
+                            using var oldLock = await PathLockTable.Shared.AcquireAsync(oldPath, ct);
+                            try
+                            {
+                                File.Delete(oldPath);
+                                changed = true;
+                                PruneManagedEmptyParents(oldPath, profile.RootPath);
+                                _logger.LogInformation(
+                                    "Managed library removed orphaned link {OldPath} (no published playlist includes this recording)",
+                                    oldPath);
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogWarning(ex,
+                                    "Could not remove orphaned managed library link {Path}", oldPath);
+                            }
+                        }
+                        if (rowsChanged) await SaveWithRetryAsync(db, ct);
+                    }
+                    continue;
+                }
+
                 var winnerCopy = existingCopies.FirstOrDefault(copy => copy.TrackId == winner.Id);
-                var expectedSourceId = NormalizeSourceId(profile.SourceProfileId);
+                var expectedSourceId = NormalizeSourceId(EffectiveSourceProfileId(profile, winnerItem.Playlist));
                 var winnerSourcePath = await ResolveManagedSourceForWinnerAsync(
-                    db, winner, profile, ct);
+                    db, winner, winnerItem.Playlist, profile, ct);
                 string? expectedWinnerPath = null;
                 if (!string.IsNullOrWhiteSpace(winnerSourcePath) && File.Exists(winnerSourcePath))
                 {
@@ -987,9 +1120,10 @@ public sealed class ArchiveCopyService
     }
 
     private async Task<string?> ResolveManagedSourceForWinnerAsync(
-        MelodyBridgeDbContext db, TrackEntity winner, ArchiveProfileEntity profile, CancellationToken ct)
+        MelodyBridgeDbContext db, TrackEntity winner, PlaylistEntity? winnerPlaylist,
+        ArchiveProfileEntity profile, CancellationToken ct)
     {
-        var sourceProfileId = profile.SourceProfileId?.Trim();
+        var sourceProfileId = EffectiveSourceProfileId(profile, winnerPlaylist);
         if (string.IsNullOrWhiteSpace(sourceProfileId))
             return winner.CurrentPath;
         if (string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
@@ -1008,6 +1142,23 @@ public sealed class ArchiveCopyService
         if (!string.IsNullOrWhiteSpace(namedPath) && File.Exists(namedPath))
             return namedPath;
         return await FindSiblingSourcePathAsync(db, winner, sourceProfileId, ct) ?? winner.CurrentPath;
+    }
+
+    private async Task<string?> ResolveExpectedFormatAsync(
+        MelodyBridgeDbContext db, string? sourceProfileId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(sourceProfileId))
+            return null;
+        if (string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+        {
+            var fmt = await _settings.GetAsync("archive_format", "auto", ct);
+            return string.IsNullOrWhiteSpace(fmt) ? null : ArchiveCopier.NormalizeFormat(fmt);
+        }
+        var profileFmt = await db.ArchiveProfiles.AsNoTracking()
+            .Where(p => p.Id == sourceProfileId)
+            .Select(p => p.Format)
+            .FirstOrDefaultAsync(ct);
+        return string.IsNullOrWhiteSpace(profileFmt) ? null : ArchiveCopier.NormalizeFormat(profileFmt);
     }
 
     private async Task<bool> SweepRedundantManagedHardlinksAsync(
@@ -1139,11 +1290,11 @@ public sealed class ArchiveCopyService
     {
         if (playlist is { IsSystemDownloads: true })
         {
-            var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } cid
-                ? "jellyfin:" + cid
-                : null;
-            return wantedOwner is not null
-                && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal);
+            if (!playlist.PublishToMediaServer)
+                return false;
+            if (playlist.DownloadsManagedConnectionId is { Length: > 0 } cid)
+                return string.Equals(profile.ManagedBy, "jellyfin:" + cid, StringComparison.Ordinal);
+            return profile.ManagedBy is not null;
         }
 
         if (playlist is not null && !playlist.PublishToMediaServer)
@@ -1757,10 +1908,10 @@ public sealed class ArchiveCopyService
     /// archive, or one named archive copy. Null when that source is missing.
     /// </summary>
     private static string? ResolveSourcePath(
-        TrackEntity track, ArchiveProfileEntity profile,
+        TrackEntity track, ArchiveProfileEntity profile, string? effectiveSourceId,
         IReadOnlyDictionary<string, string?> sourcePaths)
     {
-        var source = profile.SourceProfileId?.Trim();
+        var source = effectiveSourceId;
         if (string.IsNullOrWhiteSpace(source)) return track.CurrentPath;
         if (string.Equals(source, SyncSourceVariants.DefaultArchive,
                 StringComparison.Ordinal))
@@ -1866,11 +2017,11 @@ public sealed class ArchiveCopyService
 
     private static void Adopt(
         TrackArchiveCopyEntity row, TrackEntity track, ArchiveProfileEntity profile,
-        string target, string? warning, bool isHardLink)
+        string target, string? warning, bool isHardLink, string? effectiveSourceId)
     {
         row.Path = target;
         row.IsHardLink = isHardLink;
-        row.SourceProfileId = NormalizeSourceId(profile.SourceProfileId);
+        row.SourceProfileId = NormalizeSourceId(effectiveSourceId);
         row.SizeBytes = new FileInfo(target).Length;
         row.Warning = warning;
         row.UpdatedAt = DateTime.UtcNow;
@@ -1894,12 +2045,15 @@ public sealed class ArchiveCopyService
             ClearWarning(track, name);
     }
 
-    private static void Fail(
+    private void Fail(
         TrackArchiveCopyEntity row, TrackEntity track, ArchiveProfileEntity profile, string reason)
     {
         row.Warning = reason;
         row.UpdatedAt = DateTime.UtcNow;
         ReplaceWarning(track, WarningPrefix, profile.Name, reason);
+        _logger.LogWarning(
+            "Archive copy failed for '{Artist} - {Title}' in '{Profile}': {Reason}",
+            track.Artist ?? "Unknown", track.Title ?? track.MelodyId ?? "Unknown", profile.Name, reason);
     }
 
     private static void WarnUnverified(TrackEntity track, string profileName, string reason)

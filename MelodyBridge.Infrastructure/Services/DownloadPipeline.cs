@@ -225,6 +225,7 @@ internal sealed class DownloadPipeline
             if (claimedUpgradeable == 1)
             {
                 preserveLocalOnFailure = true;
+                _logger.LogInformation("Auto-upgrade started for track {TrackId}", id);
             }
             else
             {
@@ -363,6 +364,9 @@ internal sealed class DownloadPipeline
                     track.Warning = string.IsNullOrWhiteSpace(previousWarning)
                         ? "Local file kept after one upgrade attempt: no higher-quality source found."
                         : previousWarning;
+                    _logger.LogWarning(
+                        "Auto-upgrade kept existing file for '{Artist} - {Title}': no higher-quality source found",
+                        track.Artist, track.Title);
                     return "upgradeable";
                 }
                 track.DownloadStatus = "failed";
@@ -375,6 +379,12 @@ internal sealed class DownloadPipeline
 
             var outcome = await CompleteDownloadAsync(
                 track, db, path, expectedDuration, verification, journal, ct);
+            if (outcome == "downloaded" && hasExistingLocalFile)
+            {
+                _logger.LogInformation(
+                    "Auto-upgrade succeeded for '{Artist} - {Title}' -> {Format} {Bitrate} kbps ({Path})",
+                    track.Artist, track.Title, track.MediaType, track.Bitrate, track.CurrentPath);
+            }
             if (outcome != "downloaded" && hasExistingLocalFile && File.Exists(track.CurrentPath!))
             {
                 track.DownloadStatus = "upgradeable";
@@ -383,6 +393,9 @@ internal sealed class DownloadPipeline
                 track.Warning = string.IsNullOrWhiteSpace(previousWarning)
                     ? "Local file kept after one upgrade attempt: replacement download could not be verified."
                     : previousWarning;
+                _logger.LogWarning(
+                    "Auto-upgrade kept existing file for '{Artist} - {Title}': replacement download could not be verified",
+                    track.Artist, track.Title);
                 return "upgradeable";
             }
             return outcome;
@@ -561,8 +574,8 @@ internal sealed class DownloadPipeline
         }
         catch (Exception ex)
         {
-            _logger.LogInformation(ex,
-                "Downloads managed library link for track {TrackId} failed; the row stays downloaded",
+            _logger.LogWarning(ex,
+                "Managed Jellyfin library link for track {TrackId} failed; the row stays downloaded",
                 trackId);
         }
     }

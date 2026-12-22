@@ -495,6 +495,11 @@ public class PlaylistEntity
     /// <summary>Per-playlist permission to copy bytes across filesystems when
     /// publishing to a managed Jellyfin library on another disk.</summary>
     public bool AllowCrossDiskPublishCopy { get; set; }
+    /// <summary>Optional per-playlist archive source override for managed Jellyfin
+    /// libraries. Null inherits the connection default, "__primary__" uses the
+    /// playlist's primary files, "default" uses the default archive, and any other
+    /// value names an archive profile id.</summary>
+    public string? JellyfinSourceArchiveProfileId { get; set; }
     /// <summary>
     /// Optional secondary archive directory: every downloaded track also
     /// gets a copy here (see ArchiveFormat). Null or empty disables the
@@ -788,6 +793,7 @@ public class ApiJobEntity
     public string? MelodyId { get; set; }
     public string? Format { get; set; }
     public int? Bitrate { get; set; }
+    public string? Plugin { get; set; }
     public string? Error { get; set; }
     public string? TargetPlaylistId { get; set; }
     public string? Artist { get; set; }

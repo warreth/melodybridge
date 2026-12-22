@@ -55,6 +55,9 @@ public sealed class LikedFavoritesService
         {
             pushed += await PushAsync(connection.MediaServerProfileId, tracks, ct);
         }
+        _logger.LogInformation(
+            "Liked favorites push complete: {Pushed} heart(s) set across {Connections} connection(s)",
+            pushed, connections.Count);
         return pushed;
     }
 
@@ -131,7 +134,7 @@ public sealed class LikedFavoritesService
             }
             catch (Exception ex)
             {
-                _logger.LogInformation(ex,
+                _logger.LogWarning(ex,
                     "Pushing the heart for '{Title}' to {Server} failed", row.Title, profile.Name);
             }
         }

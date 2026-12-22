@@ -38,6 +38,28 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
     private static readonly ConcurrentDictionary<string, byte> DeferredScans =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private static readonly ConcurrentDictionary<string, (string UserId, DateTime CachedAtUtc)> UserIdCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly ConcurrentDictionary<string, (Dictionary<string, PlaylistMeta> ByName, DateTime CachedAtUtc)> PlaylistCatalogCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly ConcurrentDictionary<string, (string Signature, DateTime LastFullReadUtc)> PlaylistSignatureCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly ConcurrentDictionary<string, DateTime> ErrorLogLastUtc =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record PlaylistMeta(string Id, string Name, string? Etag, int? ChildCount, string? DateLastMediaAdded)
+    {
+        public string Signature => $"{Etag ?? ""}|{ChildCount?.ToString() ?? ""}|{DateLastMediaAdded ?? ""}";
+    }
+
+    private static readonly TimeSpan UserIdCacheTtl = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan PlaylistCatalogTtl = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan FullPlaylistRefreshInterval = TimeSpan.FromMinutes(60);
+    private static readonly TimeSpan ErrorLogCooldown = TimeSpan.FromSeconds(60);
+
     private static readonly object CooldownLock = new();
     private static CancellationTokenSource _cooldownCts = new();
 
@@ -67,6 +89,10 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         oldCts.Dispose();
         LastScanTriggered.Clear();
         DeferredScans.Clear();
+        UserIdCache.Clear();
+        PlaylistCatalogCache.Clear();
+        PlaylistSignatureCache.Clear();
+        ErrorLogLastUtc.Clear();
     }
 
     public async Task<IReadOnlyList<MediaServerLibraryTrack>> GetFavoriteTracksAsync(
@@ -79,7 +105,7 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         var user = await ResolveUserIdAsync(connection, ct);
         if (user is null) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
         return await ReadItemsResultAsync(connection,
-            $"Users/{Uri.EscapeDataString(user)}/Items?Filters=IsFavorite&Recursive=true&IncludeItemTypes=Audio&Fields=Path,ProviderIds,Artist,Artists,Album,RunTimeTicks",
+            $"Users/{Uri.EscapeDataString(user)}/Items?Filters=IsFavorite&Recursive=true&IncludeItemTypes=Audio&EnableImages=false&EnableUserData=false&Fields=Path,ProviderIds,Artist,Artists,Album,RunTimeTicks",
             ct);
     }
 
@@ -89,41 +115,81 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
 
     public async Task<MediaServerLibraryRead> ReadPlaylistAsync(
         MediaServerConnection connection, string playlistName, CancellationToken ct = default)
+        => await ReadPlaylistAsync(connection, playlistName, skipIfUnchanged: false, ct);
+
+    public async Task<MediaServerLibraryRead> ReadPlaylistAsync(
+        MediaServerConnection connection, string playlistName, bool skipIfUnchanged, CancellationToken ct = default)
     {
         var user = await ResolveUserIdAsync(connection, ct);
         if (user is null) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
 
-        // Jellyfin 12 removed GET /Playlists. A playlist is a normal item
-        // type, so the item query is the supported list route there and on
-        // older servers.
-        var playlists = await GetJsonAsync(connection,
-            $"Items?Recursive=true&IncludeItemTypes=Playlist"
-            + $"&UserId={Uri.EscapeDataString(user)}&EnableImages=false"
-            + "&StartIndex=0&Limit=1000", ct);
-        if (playlists is not { } root) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
-        if (!root.TryGetProperty("Items", out var items) || items.ValueKind != JsonValueKind.Array)
+        var catalog = await LoadPlaylistCatalogAsync(connection, user, ct);
+        if (catalog is null)
             return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
 
-        string? playlistId = null;
-        foreach (var item in items.EnumerateArray())
-        {
-            var name = Text(item, "Name");
-            if (string.Equals(name?.Trim(), playlistName.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                playlistId = Text(item, "Id");
-                break;
-            }
-        }
-        if (playlistId is null)
+        if (!catalog.TryGetValue(playlistName.Trim(), out var meta))
         {
             // A job may never have run, so the playlist does not exist yet.
             // That is not proof that every local row was removed.
             return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
         }
 
-        return await ReadItemsResultAsync(connection,
-            $"Playlists/{Uri.EscapeDataString(playlistId)}/Items?userId={Uri.EscapeDataString(user)}&Fields=Path,ProviderIds,Artist,Artists,Album,RunTimeTicks",
+        var sigKey = $"{NormalizePath(connection.BaseUrl)}\u0000{meta.Id}";
+        if (skipIfUnchanged
+            && !string.IsNullOrEmpty(meta.Etag)
+            && PlaylistSignatureCache.TryGetValue(sigKey, out var cachedSig)
+            && string.Equals(cachedSig.Signature, meta.Signature, StringComparison.Ordinal)
+            && DateTime.UtcNow - cachedSig.LastFullReadUtc < FullPlaylistRefreshInterval)
+        {
+            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), Complete: false);
+        }
+
+        var read = await ReadItemsResultAsync(connection,
+            $"Playlists/{Uri.EscapeDataString(meta.Id)}/Items?userId={Uri.EscapeDataString(user)}&EnableImages=false&EnableUserData=false&Fields=Path,ProviderIds,Artist,Artists,Album,RunTimeTicks",
             ct);
+        if (read.Complete)
+        {
+            PlaylistSignatureCache[sigKey] = (meta.Signature, DateTime.UtcNow);
+        }
+        return read;
+    }
+
+    private async Task<Dictionary<string, PlaylistMeta>?> LoadPlaylistCatalogAsync(
+        MediaServerConnection connection, string user, CancellationToken ct)
+    {
+        var key = $"{NormalizePath(connection.BaseUrl)}\u0000{connection.ApiKey}\u0000{user}";
+        if (PlaylistCatalogCache.TryGetValue(key, out var cached)
+            && DateTime.UtcNow - cached.CachedAtUtc < PlaylistCatalogTtl)
+        {
+            return cached.ByName;
+        }
+
+        // Jellyfin 12 removed GET /Playlists. A playlist is a normal item
+        // type, so the item query is the supported list route there and on
+        // older servers.
+        var playlists = await GetJsonAsync(connection,
+            $"Items?Recursive=true&IncludeItemTypes=Playlist"
+            + $"&UserId={Uri.EscapeDataString(user)}&EnableImages=false&EnableUserData=false"
+            + "&Fields=Etag,DateLastMediaAdded,ChildCount"
+            + "&StartIndex=0&Limit=1000", ct);
+        if (playlists is not { } root) return null;
+        if (!root.TryGetProperty("Items", out var items) || items.ValueKind != JsonValueKind.Array)
+            return null;
+
+        var map = new Dictionary<string, PlaylistMeta>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items.EnumerateArray())
+        {
+            var name = Text(item, "Name")?.Trim();
+            var id = Text(item, "Id");
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(id)) continue;
+            var etag = Text(item, "Etag");
+            var childCount = Number(item, "ChildCount") is { } c ? (int)c : (int?)null;
+            var lastAdded = Text(item, "DateLastMediaAdded");
+            map.TryAdd(name, new PlaylistMeta(id, name, etag, childCount, lastAdded));
+        }
+
+        PlaylistCatalogCache[key] = (map, DateTime.UtcNow);
+        return map;
     }
 
     public async Task<bool> WaitForPathAsync(
@@ -352,6 +418,12 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         MediaServerConnection connection, CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(connection.UserId)) return connection.UserId;
+        var cacheKey = $"{NormalizePath(connection.BaseUrl)}\u0000{connection.ApiKey}";
+        if (UserIdCache.TryGetValue(cacheKey, out var cached)
+            && DateTime.UtcNow - cached.CachedAtUtc < UserIdCacheTtl)
+        {
+            return cached.UserId;
+        }
         var users = await GetJsonAsync(connection, "Users", ct);
         if (users is not { } root || root.ValueKind != JsonValueKind.Array) return null;
         foreach (var user in root.EnumerateArray())
@@ -365,7 +437,11 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
             {
                 continue;
             }
-            if (Text(user, "Id") is { Length: > 0 } id) return id;
+            if (Text(user, "Id") is { Length: > 0 } id)
+            {
+                UserIdCache[cacheKey] = (id, DateTime.UtcNow);
+                return id;
+            }
         }
         return null;
     }
@@ -435,8 +511,20 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
             using var response = await _http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogInformation(
-                    "Jellyfin read {Path} failed with HTTP {Status}", relative, (int)response.StatusCode);
+                var status = (int)response.StatusCode;
+                var logKey = $"{NormalizePath(connection.BaseUrl)}|{status}";
+                var shouldLog = true;
+                var now = DateTime.UtcNow;
+                if (ErrorLogLastUtc.TryGetValue(logKey, out var last) && now - last < ErrorLogCooldown)
+                    shouldLog = false;
+                else
+                    ErrorLogLastUtc[logKey] = now;
+                if (shouldLog)
+                {
+                    _logger.LogWarning(
+                        "Jellyfin read {Path} failed with HTTP {Status} (repeated errors suppressed for 60s)",
+                        relative, status);
+                }
                 return null;
             }
             using var document = await JsonDocument.ParseAsync(

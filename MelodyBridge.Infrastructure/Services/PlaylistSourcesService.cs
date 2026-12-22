@@ -450,9 +450,12 @@ public sealed class PlaylistSourcesService
                     added += res.Added;
                     merged += res.Merged;
                     removed += res.Removed;
-                    filesReused = res.FilesReused;
+                    filesReused += res.FilesReused;
                     if (!string.IsNullOrWhiteSpace(res.Warning))
                         warnings.Add($"{res.DisplayName}: {res.Warning}");
+                    _logger.LogInformation(
+                        "Multi-source sync '{Source}' on playlist {Playlist}: +{Added} added, {Merged} merged, -{Removed} removed, {Reused} reused",
+                        res.DisplayName, playlistId, res.Added, res.Merged, res.Removed, res.FilesReused);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -878,6 +881,19 @@ public sealed class PlaylistSourcesService
             .Where(r => !string.IsNullOrWhiteSpace(r.MelodyId))
             .GroupBy(r => r.MelodyId!, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var byIsrc = rows
+            .Where(r => !string.IsNullOrWhiteSpace(r.Isrc))
+            .GroupBy(r => MelodyIds.NormalizeIsrc(r.Isrc), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Key.Length > 0)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var byMbid = rows
+            .Where(r => !string.IsNullOrWhiteSpace(r.RecordingMbid))
+            .GroupBy(r => r.RecordingMbid!.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var byTitleArtist = rows
+            .Where(r => !string.IsNullOrWhiteSpace(r.Title) && !string.IsNullOrWhiteSpace(r.Artist))
+            .GroupBy(r => $"{r.Artist!.Trim().ToLowerInvariant()}|{r.Title!.Trim().ToLowerInvariant()}", StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         var existingLinks = (await db.PlaylistTrackSources.AsNoTracking()
             .Where(l => l.PlaylistSourceId == sourceId)
             .Select(l => l.TrackId)
@@ -895,6 +911,12 @@ public sealed class PlaylistSourcesService
                 var mapped = PlaylistRules.MapTrack(track, platform, playlistId, 0);
                 if (!string.IsNullOrWhiteSpace(mapped.MelodyId))
                     byMelody.TryGetValue(mapped.MelodyId, out row);
+                if (row is null && !string.IsNullOrWhiteSpace(mapped.Isrc))
+                    byIsrc.TryGetValue(MelodyIds.NormalizeIsrc(mapped.Isrc), out row);
+                if (row is null && !string.IsNullOrWhiteSpace(mapped.RecordingMbid))
+                    byMbid.TryGetValue(mapped.RecordingMbid.Trim(), out row);
+                if (row is null && !string.IsNullOrWhiteSpace(mapped.Title) && !string.IsNullOrWhiteSpace(mapped.Artist))
+                    byTitleArtist.TryGetValue($"{mapped.Artist.Trim().ToLowerInvariant()}|{mapped.Title.Trim().ToLowerInvariant()}", out row);
             }
             if (row is null || existingLinks.Contains(row.Id)) continue;
 

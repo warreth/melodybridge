@@ -20,6 +20,7 @@ public sealed class AutoPublishService
     private readonly ISyncJobRunner _jobRunner;
     private readonly ArchiveProfileStore _archiveProfiles;
     private readonly IMediaServerLibraryReaderFactory _readers;
+    private readonly JellyfinSync? _jellyfinSync;
     private readonly ILogger<AutoPublishService> _logger;
 
     public AutoPublishService(
@@ -29,7 +30,8 @@ public sealed class AutoPublishService
         ISyncJobRunner jobRunner,
         ArchiveProfileStore archiveProfiles,
         IMediaServerLibraryReaderFactory readers,
-        ILogger<AutoPublishService> logger)
+        ILogger<AutoPublishService> logger,
+        JellyfinSync? jellyfinSync = null)
     {
         _dbFactory = dbFactory;
         _serverProfiles = serverProfiles;
@@ -38,6 +40,7 @@ public sealed class AutoPublishService
         _archiveProfiles = archiveProfiles;
         _readers = readers;
         _logger = logger;
+        _jellyfinSync = jellyfinSync;
     }
 
     /// <summary>
@@ -81,10 +84,13 @@ public sealed class AutoPublishService
                     await reader.TriggerScanAsync(new MediaServerConnection(
                         server.BaseUrl, server.ApiKey,
                         DownloadsLibraryService.UserIdFor(server), server.Id, server.Name), ct);
+                    _jellyfinSync?.InvalidateLibraryCache();
+                    _logger.LogInformation("Auto-publish triggered library scan on {Server} for '{Playlist}'",
+                        server.Name, playlist.Name);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogDebug(ex, "Auto-publish scan trigger failed for {Server}", server.Name);
+                    _logger.LogWarning(ex, "Auto-publish scan trigger failed for {Server}", server.Name);
                 }
             }
 
@@ -114,7 +120,10 @@ public sealed class AutoPublishService
             {
                 ct.ThrowIfCancellationRequested();
                 var domainJob = SyncJobMapping.MapToDomain(jobEntity, ruleProfiles);
-                await _jobRunner.RunJobAsync(domainJob, ct);
+                var run = await _jobRunner.RunJobAsync(domainJob, ct);
+                _logger.LogInformation(
+                    "Auto-publish ran '{Job}' for '{Playlist}': {Status} ({Resolved}/{Total} resolved)",
+                    domainJob.Name, playlist.Name, run.Status, run.ResolvedTracks, run.TotalTracks);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -123,7 +132,7 @@ public sealed class AutoPublishService
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Auto-publish skipped for playlist {PlaylistId}", playlistId);
+            _logger.LogWarning(ex, "Auto-publish failed for playlist {PlaylistId}", playlistId);
         }
     }
 }

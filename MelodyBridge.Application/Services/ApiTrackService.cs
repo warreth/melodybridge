@@ -337,9 +337,9 @@ public sealed class ApiTrackService
                     requested, TrackOrigins.Api, ct);
                 if (HasUsablePath(linked))
                 {
-                    if (playlist.IsSystem)
+                    if (playlist.IsSystem || playlist.PublishToMediaServer)
                         await _library.PublishTrackAsync(linked.Id, ct);
-                    await CompleteAsync(job.Id, linked, alreadyExists: true, ct);
+                    await CompleteAsync(job.Id, linked, alreadyExists: true, plugin: match.SourcePluginId, ct);
                     return;
                 }
             }
@@ -389,11 +389,12 @@ public sealed class ApiTrackService
                     await FailAsync(jobId, "the download completed without a readable file", ct);
                     return;
                 }
-                // The pipeline already linked a Downloads result into the
-                // managed library and requested its scan.
-                await CompleteAsync(jobId, rowNow, alreadyExists: false, ct);
+                // The pipeline already linked the result into any managed
+                // Jellyfin library and requested its scan.
+                var plugin = rowNow?.SourcePluginId ?? _downloadManager.LastPluginId(row.MelodyId ?? "");
+                await CompleteAsync(jobId, rowNow, alreadyExists: false, plugin: plugin, ct);
                 Report(job.Id, job.Artist, job.Title, "done", rowNow?.CurrentPath,
-                    _downloadManager.LastPluginId(row.MelodyId ?? ""), null);
+                    plugin, null);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -488,7 +489,7 @@ public sealed class ApiTrackService
     }
 
     private async Task CompleteAsync(
-        string jobId, TrackEntity? row, bool alreadyExists, CancellationToken ct)
+        string jobId, TrackEntity? row, bool alreadyExists, string? plugin, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var job = await db.ApiJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct);
@@ -499,6 +500,7 @@ public sealed class ApiTrackService
         job.MelodyId = row?.MelodyId;
         job.Format = row?.MediaType;
         job.Bitrate = row?.Bitrate;
+        job.Plugin = string.IsNullOrWhiteSpace(plugin) ? row?.SourcePluginId : plugin;
         job.Error = null;
         job.UpdatedAt = DateTime.UtcNow;
         job.CompletedAt = DateTime.UtcNow;

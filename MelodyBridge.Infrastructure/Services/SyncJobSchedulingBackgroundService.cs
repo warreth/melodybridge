@@ -79,10 +79,13 @@ public class SyncJobSchedulingBackgroundService : BackgroundService
 
                     try
                     {
-                        _logger.LogInformation("Scheduled sync job '{Job}' starting", job.Name);
-                        await runner.RunJobAsync(
+                        _logger.LogDebug("Scheduled sync job '{Job}' starting", job.Name);
+                        var result = await runner.RunJobAsync(
                             SyncJobMapping.MapToDomain(job, ruleProfiles), stoppingToken);
-                        _logger.LogInformation("Scheduled sync job '{Job}' finished", job.Name);
+                        if (result.Status == SyncStatus.Failed)
+                            _logger.LogWarning("Scheduled sync job '{Job}' failed: {Message}", job.Name, result.Message);
+                        else
+                            _logger.LogDebug("Scheduled sync job '{Job}' finished: {Message}", job.Name, result.Message);
                     }
                     catch (Exception ex)
                     {

@@ -192,7 +192,7 @@ public sealed class TwoWaySyncService
                             liked, connection, read.Tracks, pathMap, states,
                             source, ct);
                     }
-                    foreach (var track in read.Tracks)
+                    foreach (var track in DeduplicateServerTracks(read.Tracks))
                     {
                         await PromoteAsync(
                             liked, connection, track, isLiked: true, library,
@@ -201,7 +201,7 @@ public sealed class TwoWaySyncService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogInformation(ex,
+                    _logger.LogWarning(ex,
                         "Reading favorites from {Name} for '{Playlist}' failed; the next poll retries",
                         connection.Name, liked.Name);
                 }
@@ -214,19 +214,21 @@ public sealed class TwoWaySyncService
             {
                 try
                 {
-                    var read = await reader.ReadPlaylistAsync(mediaConnection, serverName, ct);
+                    var read = reader is JellyfinLibraryReader jfReader
+                        ? await jfReader.ReadPlaylistAsync(mediaConnection, serverName, skipIfUnchanged: true, ct)
+                        : await reader.ReadPlaylistAsync(mediaConnection, serverName, ct);
                     if (read.Complete)
                         await RemoveMissingAsync(
                             playlist, connection, read.Tracks, pathMap, states,
                             source: null, ct);
-                    foreach (var track in read.Tracks)
+                    foreach (var track in DeduplicateServerTracks(read.Tracks))
                         await PromoteAsync(
                             playlist, connection, track, isLiked: false, library,
                             pathMap, states, source: null, changedConnections, ct);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogInformation(ex,
+                    _logger.LogWarning(ex,
                         "Reading playlist '{Playlist}' from {Name} failed; the next poll retries",
                         serverName, connection.Name);
                 }
@@ -293,6 +295,56 @@ public sealed class TwoWaySyncService
         var mappedExternalPath = pathMap.ToApp(external.Path);
         var existing = state.Find(
             external, externalMelodyId, mappedExternalPath);
+
+        // Fast path in memory before opening a SQLite DbContext: unchanged
+        // source rows that already satisfy quality or already tried one
+        // automatic upgrade need zero DB round-trips per poll.
+        if (existing is not null && source is null)
+        {
+            var nextOriginFast = existing.Origin ?? TrackOrigins.Source;
+            var nextPinnedFast = isLiked
+                ? (!playlist.IsSystemLiked || existing.PinnedLocal)
+                : existing.PinnedLocal;
+            var nextExternalIdFast = existing.ExternalId ?? external.ItemId;
+            var nextIsLikedFast = existing.IsLiked | isLiked;
+            var nextDownloadErrorFast = (existing.AutoUpgradeAttempted && existing.DownloadStatus == "failed")
+                ? existing.DownloadError
+                : null;
+            var keepSourceMetaFast = string.Equals(nextOriginFast, TrackOrigins.Source, StringComparison.Ordinal);
+            var nextTitleFast = keepSourceMetaFast && !string.IsNullOrWhiteSpace(existing.Title)
+                ? existing.Title : external.Title;
+            var nextArtistFast = keepSourceMetaFast && !string.IsNullOrWhiteSpace(existing.Artist)
+                ? existing.Artist : external.Artist;
+            var nextAlbumFast = external.Album ?? existing.Album;
+            var nextDurationFast = (long?)external.Duration?.TotalMilliseconds ?? existing.DurationMs;
+            var nextIsrcFast = external.Isrc ?? existing.Isrc;
+            var nextMbidFast = external.RecordingMbid ?? existing.RecordingMbid;
+            var unchanged = string.Equals(existing.Origin, nextOriginFast, StringComparison.Ordinal)
+                && existing.PinnedLocal == nextPinnedFast
+                && string.Equals(existing.ExternalId, nextExternalIdFast, StringComparison.Ordinal)
+                && existing.IsLiked == nextIsLikedFast
+                && existing.AddedAt is not null
+                && string.Equals(existing.DownloadError, nextDownloadErrorFast, StringComparison.Ordinal)
+                && string.Equals(existing.Title, nextTitleFast, StringComparison.Ordinal)
+                && string.Equals(existing.Artist, nextArtistFast, StringComparison.Ordinal)
+                && string.Equals(existing.Album, nextAlbumFast, StringComparison.Ordinal)
+                && existing.DurationMs == nextDurationFast
+                && string.Equals(existing.Isrc, nextIsrcFast, StringComparison.Ordinal)
+                && string.Equals(existing.RecordingMbid, nextMbidFast, StringComparison.Ordinal);
+            if (unchanged)
+            {
+                if (RowSatisfies(existing, requested))
+                    return;
+                if (existing.AutoUpgradeAttempted || state.HasAttempted(external, externalMelodyId, mappedExternalPath))
+                {
+                    _logger.LogDebug(
+                        "2-way sync left '{Title}' in '{Playlist}': its one automatic upgrade was already attempted",
+                        existing.Title, playlist.Name);
+                    return;
+                }
+            }
+        }
+
         var found = FindLocalFile(library, external, pathMap, requested);
         var melodyId = existing?.MelodyId
             ?? found.Row?.MelodyId
@@ -421,7 +473,7 @@ public sealed class TwoWaySyncService
         if (row.AutoUpgradeAttempted
             || state.HasAttempted(external, externalMelodyId, mappedExternalPath))
         {
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "2-way sync left '{Title}' in '{Playlist}': its one automatic upgrade was already attempted",
                 row.Title, playlist.Name);
             return;
@@ -492,7 +544,7 @@ public sealed class TwoWaySyncService
         }
         catch (Exception ex)
         {
-            _logger.LogInformation(ex,
+            _logger.LogWarning(ex,
                 "2-way sync upgrade for '{Title}' into '{Playlist}' threw a transient error; will retry",
                 row.Title, playlist.Name);
             await ResetTransientAutoUpgradeAttemptAsync(row.Id, state);
@@ -1025,7 +1077,10 @@ public sealed class TwoWaySyncService
             }
             newPath = path;
             expectedSourcePath = path;
-            var sourceProfileId = managed.SourceProfileId?.Trim();
+            var promotedPlaylist = promoted.PlaylistEntityId is { Length: > 0 } plId
+                ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == plId, ct)
+                : null;
+            var sourceProfileId = ArchiveCopyService.EffectiveSourceProfileId(managed, promotedPlaylist);
             if (string.Equals(sourceProfileId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
             {
                 if (!string.IsNullOrWhiteSpace(promoted.ArchivePath) && File.Exists(promoted.ArchivePath))
@@ -1143,7 +1198,7 @@ public sealed class TwoWaySyncService
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogInformation(ex,
+                        _logger.LogWarning(ex,
                             "Old managed Jellyfin link {Path} could not be removed", path);
                         continue;
                     }
@@ -1228,7 +1283,7 @@ public sealed class TwoWaySyncService
                     catch (Exception ex)
                     {
                         success = false;
-                        _logger.LogInformation(ex,
+                        _logger.LogWarning(ex,
                             "Quick republish of playlist {PlaylistId} failed", playlist.Id);
                     }
                 }
@@ -1481,6 +1536,27 @@ public sealed class TwoWaySyncService
             _changes?.Bump();
             return true;
         }, ct: ct);
+
+    /// <summary>Deduplicates server playlist items within a single poll pass
+    /// so repeated items in Jellyfin/Subsonic do not trigger duplicate promotes or logs.</summary>
+    private static List<MediaServerLibraryTrack> DeduplicateServerTracks(
+        IReadOnlyList<MediaServerLibraryTrack> tracks)
+    {
+        if (tracks.Count <= 1) return tracks is List<MediaServerLibraryTrack> l ? l : tracks.ToList();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<MediaServerLibraryTrack>(tracks.Count);
+        foreach (var track in tracks)
+        {
+            if (!string.IsNullOrWhiteSpace(track.ItemId) && !seenIds.Add(track.ItemId))
+                continue;
+            var key = $"{RecordingKey(track)}|{track.Path ?? ""}";
+            if (!seenKeys.Add(key))
+                continue;
+            result.Add(track);
+        }
+        return result;
+    }
 
     private static string RecordingKey(MediaServerLibraryTrack track)
         => MelodyIds.ForExternal(

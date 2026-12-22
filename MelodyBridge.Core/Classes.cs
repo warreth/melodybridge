@@ -175,6 +175,8 @@ public static class SyncSourceVariants
 {
     /// <summary>The legacy single archive copy in Tracks.ArchivePath.</summary>
     public const string DefaultArchive = "default";
+    /// <summary>Explicitly read from the playlist's own primary download files.</summary>
+    public const string Primary = "__primary__";
 }
 
 public class DownloaderConfig

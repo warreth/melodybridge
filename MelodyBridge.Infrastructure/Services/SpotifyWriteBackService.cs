@@ -373,6 +373,9 @@ public sealed class SpotifyWriteBackService
             // Zero-match safety guard: never wipe or push when zero tracks could be resolved.
             if (tracks.Count > 0 && desiredOrder.Count == 0)
             {
+                _logger.LogWarning(
+                    "Spotify write-back aborted for '{Playlist}': 0 of {Total} tracks matched Spotify",
+                    playlist.Name, tracks.Count);
                 return await RecordFailureAsync(
                     playlistId, dryRun, target, tracks.Count, 0, 0,
                     unresolved, blocked: true, bulkConfirm: false,
@@ -404,6 +407,9 @@ public sealed class SpotifyWriteBackService
                     targetPlaylistId = created.Id;
                     targetPlaylistName = created.Name;
                     await BindCreatedPlaylistAsync(playlistId, targetPlaylistId, targetPlaylistName, ct);
+                    _logger.LogInformation(
+                        "Spotify write-back created private playlist '{Name}' ({SpotifyId}) for '{Playlist}'",
+                        targetPlaylistName, targetPlaylistId, playlist.Name);
                     remote = new SpotifyRemoteTrackSet(new HashSet<string>(StringComparer.Ordinal), 0, true);
                 }
             }
@@ -428,6 +434,9 @@ public sealed class SpotifyWriteBackService
             // Incomplete remote read guard: never compute Mirror deletions from a truncated fetch.
             if (mirror && !remote.Complete)
             {
+                _logger.LogWarning(
+                    "Spotify write-back Mirror push aborted for '{Playlist}': incomplete remote read",
+                    playlist.Name);
                 return await RecordFailureAsync(
                     playlistId, dryRun, target, tracks.Count, desiredOrder.Count, remote.TrackIds.Count,
                     unresolved, blocked: true, bulkConfirm: false,
@@ -445,6 +454,7 @@ public sealed class SpotifyWriteBackService
                 {
                     var pct = (int)Math.Round(fraction * 100);
                     var msg = $"Safety guard blocked removing {toRemove.Count} of {remote.TrackIds.Count} remote Spotify tracks ({pct}%). Threshold is {BulkDeleteMaxAbsolute} tracks or 25%.";
+                    _logger.LogWarning("Spotify write-back blocked for '{Playlist}': {Message}", playlist.Name, msg);
                     return await RecordFailureAsync(
                         playlistId, dryRun, target, tracks.Count, desiredOrder.Count, remote.TrackIds.Count,
                         unresolved, blocked: true, bulkConfirm: true, msg, ct);
@@ -467,6 +477,10 @@ public sealed class SpotifyWriteBackService
                     else
                         await _client.RemovePlaylistTracksAsync(targetPlaylistId!, toRemove, remote.TrackUidsByTrackId, ct);
                 }
+                _logger.LogInformation(
+                    "Spotify write-back pushed '{Playlist}' -> '{Target}' ({Mode}): +{Added} added, -{Removed} removed ({Matched}/{Total} matched)",
+                    playlist.Name, targetPlaylistName, mirror ? "Mirror" : "Additive",
+                    toAdd.Count, toRemove.Count, desiredOrder.Count, tracks.Count);
             }
 
             var summary = BuildSummary(dryRun, toAdd.Count, toRemove.Count, unresolved.Count);

@@ -361,7 +361,7 @@ public sealed class TrackLinker
                     && await NameIsFreeAsync(db, track, linkPath, ct);
                 if (!TryHardLink(linkPath, candidate.ExistingPath, replaceExisting, out var linkFailure))
                 {
-                    _logger.LogInformation(
+                    _logger.LogWarning(
                         "Hard link for '{Title}' failed ({Source} -> {Target}): {Reason}; leaving the track for a real download",
                         track.Title, candidate.ExistingPath, linkPath, linkFailure ?? "unknown error");
                     return TrackLinkOutcome.LinkFailed;
@@ -388,7 +388,7 @@ public sealed class TrackLinker
 
         await LinkArchiveAsync(track, candidate, db, ct, archiveTarget, deferArchiveExtraCopies);
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             alreadyOwnName
                 ? "Linked '{Title}' to its existing file name in {Folder} (zero new bytes)"
                 : "Dedup: hardlinked '{Title}' from {Source} into {Target} (zero new bytes)",

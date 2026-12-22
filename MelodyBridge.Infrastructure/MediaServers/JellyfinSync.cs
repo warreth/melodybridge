@@ -21,13 +21,14 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
     public string Name => "Jellyfin";
     public string Kind => MediaServerKinds.Jellyfin;
 
-    /// <summary>Drops the one-minute library walk after a scan so the next
+    /// <summary>Drops the one-minute library walk and favorite cache after a scan so the next
     /// republish sees the new file immediately.</summary>
     public void InvalidateLibraryCache()
     {
         lock (_libraryCacheGate)
         {
             _libraryCache = null;
+            _favoritesCache = null;
         }
     }
 
@@ -164,7 +165,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
 
                 if (itemId is null)
                 {
-                    _logger.LogInformation("Could not resolve item for path {path}", lookupPath);
+                    _logger.LogDebug("Could not resolve item for path {path}", lookupPath);
                     unresolved.Add(lookupPath);
                     continue;
                 }
@@ -173,10 +174,19 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
             }
         }
 
-        _logger.LogInformation(
-            "Jellyfin sync for '{Name}': {Resolved} of {Total} tracks resolved "
-            + "({ByPath} by path, {ByMetadata} by metadata, {Searched} needed a search)",
-            playlist.Name, itemIds.Count, playlist.Tracks?.Count ?? 0, byPath, byMetadata, searched);
+        if (unresolved.Count > 0)
+        {
+            _logger.LogWarning(
+                "Jellyfin sync for '{Name}': {Resolved} of {Total} tracks resolved, {Unresolved} unresolved ({ByPath} by path, {ByMetadata} by metadata, {Searched} searched)",
+                playlist.Name, itemIds.Count, playlist.Tracks?.Count ?? 0, unresolved.Count, byPath, byMetadata, searched);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "Jellyfin sync for '{Name}': {Resolved} of {Total} tracks resolved "
+                + "({ByPath} by path, {ByMetadata} by metadata, {Searched} needed a search)",
+                playlist.Name, itemIds.Count, playlist.Tracks?.Count ?? 0, byPath, byMetadata, searched);
+        }
 
         var playlistId = await UpsertPlaylistAsync(
             baseUrl, apiKey, playlist.Name, itemIds, unresolved, ct);
@@ -255,6 +265,7 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
 
     private readonly object _libraryCacheGate = new();
     private (string Key, DateTime FetchedAtUtc, LibraryIndex Index)? _libraryCache;
+    private (string Key, DateTime FetchedAtUtc, HashSet<string> Ids)? _favoritesCache;
 
     private async Task<LibraryIndex> LoadLibraryIndexAsync(
         string baseUrl, string apiKey, CancellationToken ct)
@@ -793,12 +804,12 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
             {
                 using var modern = await SendAsync(baseUrl, apiKey,
                     $"/Users/{userId}/FavoriteItems/{itemId}", HttpMethod.Post, ct: ct);
-                if (modern.IsSuccessStatusCode) { marked++; continue; }
+                if (modern.IsSuccessStatusCode) { marked++; favorites?.Add(itemId); continue; }
 
                 // Older Jellyfin: /Users/{userId}/Items/{itemId}/Favorite
                 using var legacy = await SendAsync(baseUrl, apiKey,
                     $"/Users/{userId}/Items/{itemId}/Favorite", HttpMethod.Post, ct: ct);
-                if (legacy.IsSuccessStatusCode) marked++;
+                if (legacy.IsSuccessStatusCode) { marked++; favorites?.Add(itemId); }
             }
             catch (Exception ex)
             {
@@ -818,6 +829,16 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
     private async Task<HashSet<string>?> LoadFavoriteIdsAsync(
         string baseUrl, string apiKey, string userId, CancellationToken ct)
     {
+        var key = $"{baseUrl}\u0000{apiKey}\u0000{userId}";
+        lock (_libraryCacheGate)
+        {
+            if (_favoritesCache is { } cached
+                && cached.Key == key
+                && DateTime.UtcNow - cached.FetchedAtUtc < LibraryIndexTtl)
+            {
+                return cached.Ids;
+            }
+        }
         var id = Uri.EscapeDataString(userId);
         // The per-user route is the historical spelling and what the
         // settings wizard's test connection reads; the modern Item query
@@ -827,10 +848,18 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
             route: $"/Users/{id}/Items");
         items ??= await LoadItemsAsync(baseUrl, apiKey,
             $"Recursive=true&IncludeItemTypes=Audio&Filters=IsFavorite&userId={id}", ct);
-        return items?
+        var result = items?
             .Where(i => i.Id is { Length: > 0 })
             .Select(i => i.Id!)
             .ToHashSet(StringComparer.Ordinal);
+        if (result is not null)
+        {
+            lock (_libraryCacheGate)
+            {
+                _favoritesCache = (key, DateTime.UtcNow, result);
+            }
+        }
+        return result;
     }
 
     /// <summary>

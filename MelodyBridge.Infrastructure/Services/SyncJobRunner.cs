@@ -294,6 +294,11 @@ public class SyncJobRunner : ISyncJobRunner
                 catch { /* tolerate unreadable warnings JSON */ }
                 await db2.SaveChangesAsync(ct);
                 _changes?.Bump();
+                if (errors.Count == 0)
+                    _logger.LogInformation("Sync job '{Job}' finished: {Summary}", job.Name, runMessage);
+                else
+                    _logger.LogWarning("Sync job '{Job}' finished with {Errors} error(s): {Summary}",
+                        job.Name, errors.Count, runMessage);
 
                 return new SyncJobRunLog(DateTime.UtcNow,
                     errors.Count == 0 ? SyncStatus.Completed : SyncStatus.Failed,

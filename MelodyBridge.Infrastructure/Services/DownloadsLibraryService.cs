@@ -153,11 +153,19 @@ public sealed class DownloadsLibraryService
         var playlist = track.PlaylistEntityId is { Length: > 0 } playlistId
             ? await db.Playlists.AsNoTracking().FirstOrDefaultAsync(p => p.Id == playlistId, ct)
             : null;
-        if (playlist is not { } system || (!system.IsSystemDownloads && !system.IsSystemLiked))
+        if (playlist is null)
             return (false, null);
 
-        if (system.IsSystemDownloads) connectionId = system.DownloadsManagedConnectionId;
-        else connectionId ??= await ResolveLikedConnectionAsync(db, ct);
+        var isRegularPublished = !playlist.IsSystem && playlist.PublishToMediaServer;
+        if (!playlist.IsSystemDownloads && !playlist.IsSystemLiked && !isRegularPublished)
+            return (false, null);
+
+        if (playlist.IsSystemDownloads)
+            connectionId = playlist.DownloadsManagedConnectionId ?? await ResolveFirstJellyfinConnectionAsync(ct);
+        else if (playlist.IsSystemLiked)
+            connectionId ??= await ResolveLikedConnectionAsync(db, ct);
+        else
+            connectionId ??= await ResolveFirstJellyfinConnectionAsync(ct);
 
         var fileSystemChanged = false;
         if (!string.IsNullOrWhiteSpace(connectionId))
@@ -182,19 +190,33 @@ public sealed class DownloadsLibraryService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogInformation(ex,
+                    _logger.LogWarning(ex,
                         "Managed Jellyfin link for {Playlist} track {TrackId} could not be written",
-                        system.Name, trackId);
+                        playlist.Name, trackId);
                 }
             }
         }
 
         // A Liked row gets its heart even when no Jellyfin library is
         // linked, because Subsonic/Navidrome can still receive it.
-        if (pushFavorites && system.IsSystemLiked && _favorites is not null)
+        if (pushFavorites && playlist.IsSystemLiked && _favorites is not null)
             await _favorites.PushTrackAsync(trackId, ct);
 
         return (fileSystemChanged, connectionId);
+    }
+
+    private async Task<string?> ResolveFirstJellyfinConnectionAsync(CancellationToken ct)
+    {
+        var all = await _profiles.GetAllAsync(ct);
+        foreach (var profile in all)
+        {
+            if (string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase))
+            {
+                var managed = await _archiveProfiles.GetManagedAsync(profile.Id, ct);
+                if (managed is not null) return profile.Id;
+            }
+        }
+        return null;
     }
 
     private async Task<string?> ResolveLikedConnectionAsync(
@@ -265,7 +287,7 @@ public sealed class DownloadsLibraryService
             {
                 lock (_scanGate)
                     _pendingScans.Remove(connectionId);
-                _logger.LogInformation(ex,
+                _logger.LogWarning(ex,
                     "Library scan for connection {ConnectionId} failed", connectionId);
             }
         });
@@ -283,7 +305,7 @@ public sealed class DownloadsLibraryService
             profile.BaseUrl, profile.ApiKey, UserIdFor(profile)), ct);
         if (!ok)
         {
-            _logger.LogInformation(
+            _logger.LogWarning(
                 "Library scan for {Name} was not accepted; the next scheduled scan picks the file up",
                 profile.Name);
         }

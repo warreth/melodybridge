@@ -43,8 +43,8 @@ public class LibraryReconciler
         _claims = claims;
     }
 
-    /// <summary>Run once at startup. Returns (relinked, markedPending).</summary>
-    public async Task<(int relinked, int lost)> ReconcileAllAsync(CancellationToken ct = default)
+    /// <summary>Run once at startup or after a live rescan. Returns (relinked, markedPending).</summary>
+    public async Task<(int relinked, int lost)> ReconcileAllAsync(CancellationToken ct = default, bool isStartup = true)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         // Only the columns this pass reads. A track row also carries its
@@ -60,6 +60,7 @@ public class LibraryReconciler
                 UsePlaylistSubfolder = p.UsePlaylistSubfolder,
                 IsSystemDownloads = p.IsSystemDownloads,
                 PublishToMediaServer = p.PublishToMediaServer,
+                JellyfinSourceArchiveProfileId = p.JellyfinSourceArchiveProfileId,
                 ArchiveDirectory = p.ArchiveDirectory,
                 ArchiveEnabled = p.ArchiveEnabled,
                 ArchiveProfileIds = p.ArchiveProfileIds,
@@ -247,8 +248,8 @@ public class LibraryReconciler
                                 || track.Warning.Contains("the file lived in the archive folder", StringComparison.OrdinalIgnoreCase)))
                         {
                             Touch(track);
-                            PlaylistRules.ClearStaleMissingFileWarning(track);
-                            relinked++;
+                            if (PlaylistRules.ClearStaleMissingFileWarning(track))
+                                relinked++;
                         }
                         continue;
                     }
@@ -375,9 +376,12 @@ public class LibraryReconciler
             _changes?.Bump();
         }
 
-        _logger.LogInformation(
-            "Startup reconciliation: {Relinked} tracks relinked, {Lost} missing files queued for re-download, {Moved} files moved into their playlist folder",
-            relinked, lost, moved);
+        if (isStartup || relinked > 0 || lost > 0 || moved > 0)
+        {
+            _logger.LogInformation(
+                "{Pass} reconciliation: {Relinked} tracks relinked, {Lost} missing files queued for re-download, {Moved} files moved into their playlist folder",
+                isStartup ? "Startup" : "Live rescan", relinked, lost, moved);
+        }
         return (relinked, lost);
     }
 
