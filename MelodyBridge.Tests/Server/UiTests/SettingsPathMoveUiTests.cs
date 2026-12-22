@@ -1,19 +1,20 @@
 using Bunit;
+using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Data;
 using MelodyBridge.Server.Components.Pages;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 
 namespace MelodyBridge.Tests.Server.UiTests;
 
 /// <summary>
-/// Saving a changed Music path on the Settings page moves the library, not
-/// just the setting: the files land under the new root, the playlist and
-/// scan location follow, against a real SQLite database and real files.
-/// The archive root is not a Settings field any more; the Library page owns
-/// it and its own save is covered there.
+/// Saving a changed Music path in Default paths on the Library page moves the
+/// library, not just the setting: the files land under the new root, the
+/// playlist and scan location follow, against a real SQLite database and real
+/// files.
 /// </summary>
 [TestFixture]
 [Category("UI")]
@@ -35,6 +36,10 @@ public class SettingsPathMoveUiTests
 
         _ctx.Services.AddSingleton<IConfiguration>(
             new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        var scanner = new Mock<ILibraryScanner>();
+        scanner.Setup(s => s.ScanAsync(It.IsAny<IEnumerable<ScanLocation>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.FromResult(ScanReport.Empty));
+        _ctx.Services.AddSingleton<ILibraryScanner>(scanner.Object);
         _ctx.Services.AddDownloadPages(factory);
         var tokenStore = new MelodyBridge.Infrastructure.Accounts.AccountTokenStore(
             factory, NullLogger<MelodyBridge.Infrastructure.Accounts.AccountTokenStore>.Instance);
@@ -88,15 +93,14 @@ public class SettingsPathMoveUiTests
             db.SaveChanges();
         }
 
-        var cut = _ctx.Render<Settings>();
-        cut.FindAll("button.tab-link").First(b => b.TextContent == "Default paths").Click();
+        var cut = _ctx.Render<Library>();
         cut.WaitForAssertion(() => Assert.That(cut.Markup, Does.Contain("Music path")), TimeSpan.FromSeconds(3));
 
         cut.FindAll("label")
             .Single(l => l.TextContent.Contains("Music path"))
             .QuerySelector("input")!
             .Change(newRoot);
-        cut.FindAll("button").First(b => b.TextContent.Trim() == "Save settings").Click();
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Save paths").Click();
 
         var expected = Path.Combine(newRoot, "My Mix", "song.mp3");
         cut.WaitForAssertion(() =>

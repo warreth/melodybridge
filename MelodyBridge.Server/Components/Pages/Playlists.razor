@@ -19,7 +19,6 @@
 @inject MediaServerProfileStore ServerProfiles
 @inject SyncRuleProfileStore RuleProfiles
 @inject ArchiveProfileStore ArchiveProfiles
-@inject PlaylistSourcesService PlaylistSources
 @inject IServiceProvider Services
 @inject MelodyBridge.Server.Services.NotificationService Notifications
 @implements IDisposable
@@ -1574,8 +1573,9 @@ else
         StateHasChanged();
         try
         {
-            if (await PlaylistSources.HasSourcesAsync(playlist.Id))
-                await PlaylistSources.SyncAllSourcesAsync(playlist.Id);
+            var playlistSources = Services.GetService<PlaylistSourcesService>();
+            if (playlistSources is not null && await playlistSources.HasSourcesAsync(playlist.Id))
+                await playlistSources.SyncAllSourcesAsync(playlist.Id);
             else
                 await Store.RefreshAsync(playlist.Id);
             await Load(showSkeleton: false);
@@ -1666,8 +1666,9 @@ else
                 }
                 try
                 {
-                    if (await PlaylistSources.HasSourcesAsync(playlist.Id))
-                        await PlaylistSources.SyncAllSourcesAsync(playlist.Id);
+                    var playlistSources = Services.GetService<PlaylistSourcesService>();
+                    if (playlistSources is not null && await playlistSources.HasSourcesAsync(playlist.Id))
+                        await playlistSources.SyncAllSourcesAsync(playlist.Id);
                     else
                         await Store.RefreshAsync(playlist.Id);
                     refreshed++;
