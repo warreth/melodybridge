@@ -84,8 +84,8 @@ PLUGIN_PROJECT="$BRAIN_ROOT/plugins/jellyfin/src/MelodyBrain.JellyfinPlugin/Melo
 PLUGIN_VERSION=""
 # The tag only names the built zip. It follows the current MelodyBrain
 # release line and can be pointed at a stable tag before cutting it, for
-# example E2E_PLUGIN_TAG=v1.0.0 ./scripts/run-live-e2e.sh --with-navidrome.
-PLUGIN_TAG="${E2E_PLUGIN_TAG:-v1.0.0-beta9}"
+# example E2E_PLUGIN_TAG=v1.1.0 ./scripts/run-live-e2e.sh --with-navidrome.
+PLUGIN_TAG="${E2E_PLUGIN_TAG:-v1.1.0-beta1}"
 PLUGIN_DIR=""
 PLUGIN_ZIP=""
 JELLYFIN_DOWNLOAD_DIR="https://repo.jellyfin.org/files/server/linux/latest-stable/amd64/"

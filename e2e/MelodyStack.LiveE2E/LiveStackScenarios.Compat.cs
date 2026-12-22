@@ -60,6 +60,8 @@ public sealed partial class LiveStackScenarios
             "GET /AudioMuseAI/info",
             "GET /AudioMuseAI/similar_tracks",
             "GET /AudioMuseAI/find_path",
+            "GET /AudioMuseAI/similar_artists",
+            "GET /AudioMuseAI/search_tracks",
         }), "AudioMuseAI info does not advertise every compat endpoint.");
 
         var compatHealth = await user.GetAsync("/AudioMuseAI/health");
@@ -180,5 +182,62 @@ public sealed partial class LiveStackScenarios
                 $"InstantMix returned {itemId}, which is not a real Jellyfin item.");
         }
         E2E.Log($"InstantMix: {mixItems.Count} real tracks for {seed.Label}");
+
+        var search = await user.GetAsync("/AudioMuseAI/search_tracks?q=One%20More%20Time&n=10");
+        Assert.That(search.Ok, Is.True, search.ToString());
+        var searchItems = (search.Json as JsonArray ?? new JsonArray()).OfType<JsonNode>().ToList();
+        Assert.That(searchItems, Is.Not.Empty,
+            "AudioMuseAI search_tracks returned no results for One More Time.");
+        var foundSeed = false;
+        foreach (var item in searchItems)
+        {
+            var itemId = ReadAny(item, "item_id");
+            Assert.That(Guid.TryParse(itemId, out _), Is.True,
+                $"search_tracks returned an invalid item_id: {itemId}");
+            var real = await _jellyfin.AudioItemAsync(itemId);
+            Assert.That(real, Is.Not.Null,
+                $"search_tracks returned {itemId}, which is not a real Jellyfin item.");
+            var author = ReadAny(item, "author");
+            var title = ReadAny(item, "title");
+            if (string.Equals(itemId, seedN, StringComparison.OrdinalIgnoreCase)
+                || (string.Equals(author, "Daft Punk", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(title, "One More Time", StringComparison.OrdinalIgnoreCase)))
+            {
+                foundSeed = true;
+            }
+        }
+        Assert.That(foundSeed, Is.True,
+            "AudioMuseAI search_tracks did not return Daft Punk - One More Time.");
+        E2E.Log($"AudioMuseAI search_tracks: {searchItems.Count} real tracks for 'One More Time'");
+
+        var similarArtists = await user.GetAsync(
+            $"/AudioMuseAI/similar_artists?item_id={Uri.EscapeDataString(seedItem.Id)}&n=5");
+        Assert.That(similarArtists.Ok, Is.True, similarArtists.ToString());
+        var artistItems = (similarArtists.Json as JsonArray ?? new JsonArray())
+            .OfType<JsonNode>().ToList();
+        Assert.That(artistItems, Is.Not.Empty,
+            "AudioMuseAI similar_artists returned no artists.");
+        var artistNames = new List<string>();
+        foreach (var entry in artistItems)
+        {
+            var artist = ReadAny(entry, "artist");
+            Assert.That(artist, Is.Not.Empty, "similar_artists returned an empty artist name.");
+            Assert.That(artist, Is.Not.EqualTo(seed.Artist).IgnoreCase,
+                "similar_artists returned the seed artist itself.");
+            Assert.That(double.TryParse(ReadAny(entry, "distance"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var distance)
+                && distance is >= 0 and <= 1, Is.True,
+                $"similar_artists distance is outside the 0 to 1 range for {artist}.");
+            var sampleItemId = ReadAny(entry, "sample_item_id");
+            if (!string.IsNullOrWhiteSpace(sampleItemId))
+            {
+                var real = await _jellyfin.AudioItemAsync(sampleItemId);
+                Assert.That(real, Is.Not.Null,
+                    $"similar_artists returned sample_item_id {sampleItemId}, which is not a real Jellyfin item.");
+            }
+            artistNames.Add(artist);
+        }
+        E2E.Log($"AudioMuseAI similar_artists: {string.Join(", ", artistNames)}");
     }
 }
