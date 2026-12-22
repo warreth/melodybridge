@@ -1,4 +1,5 @@
 using MelodyBridge.Infrastructure.Services;
+
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelodyBridge.Tests.Integration;
@@ -37,6 +38,15 @@ public class YouTubeSourceProviderLiveTests
                 "the full playlist must be fetched, not truncated at the first page");
             Assert.That(playlist.Tracks, Has.Count.EqualTo(playlist.TrackCount));
         });
+    }
+
+    [Test]
+    public async Task GetPlaylistAsync_TrackArtistsDontEndInTopic()
+    {
+        var playlist = await _provider.GetPlaylistAsync(PlaylistUrl);
+
+        var withTopic = playlist.Tracks!.Count(t => (t.Artist?.EndsWith("- Topic") ?? false) || (t.AlbumArtist?.EndsWith("- Topic") ?? false));
+        Assert.That(withTopic, Is.Zero, " - Topic is a YT generated artist suffix that should not be mapped");
     }
 
     [Test]

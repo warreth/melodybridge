@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+
 using MelodyBridge.Core;
 
 namespace MelodyBridge.Infrastructure.Downloaders;
@@ -228,7 +229,7 @@ internal static class YtDlpProcess
     }
 
     /// <summary>Drops the channel decorations YouTube puts around an artist.</summary>
-    private static string CleanChannelName(string artist)
+    public static string CleanChannelName(string artist)
     {
         var trimmed = artist.Trim();
         foreach (var suffix in new[] { " - Topic", "VEVO", " Official", "Official" })
