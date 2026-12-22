@@ -637,7 +637,8 @@ internal sealed class PlaylistQueries
     public async Task UpdateStoragePolicyAsync(
         string playlistId, bool? usePlaylistSubfolder,
         bool? publishToMediaServer, bool? allowCrossDiskPublishCopy,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? jellyfinSourceArchiveProfileId = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entity = await db.Playlists.FindAsync(new object[] { playlistId }, ct)
@@ -670,9 +671,16 @@ internal sealed class PlaylistQueries
         else if (entity.IsSystemDownloads)
         {
             entity.UsePlaylistSubfolder = false;
-            entity.PublishToMediaServer = false;
+            if (publishToMediaServer is { } pub)
+                entity.PublishToMediaServer = pub;
             if (allowCrossDiskPublishCopy is { } copy)
                 entity.AllowCrossDiskPublishCopy = copy;
+        }
+
+        if (jellyfinSourceArchiveProfileId is not null)
+        {
+            var trimmed = jellyfinSourceArchiveProfileId.Trim();
+            entity.JellyfinSourceArchiveProfileId = trimmed.Length == 0 ? null : trimmed;
         }
 
         await db.SaveChangesAsync(ct);

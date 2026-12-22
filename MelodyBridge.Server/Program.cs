@@ -67,6 +67,7 @@ builder.Services.AddMediaServerSyncs();
 // External API: the persistent job queue and track request service.
 builder.Services.AddSingleton<MelodyBridge.Application.Services.ApiJobQueue>();
 builder.Services.AddScoped<MelodyBridge.Application.Services.ApiTrackService>();
+builder.Services.AddSingleton<MelodyBridge.Infrastructure.Services.LibraryHygieneAuditService>();
 builder.Services.AddHostedService<MelodyBridge.Application.Services.ApiJobWorker>();
 
 // Update check: dedicated client because GitHub requires a User-Agent
@@ -273,9 +274,12 @@ using (var db = app.Services.GetRequiredService<IDbContextFactory<MelodyBridgeDb
     MelodyBridge.Infrastructure.Services.SpotifySourceProvider.WebCookie =
         db.DownloaderSettings.FirstOrDefault(s => s.Key == "spotify_cookie")?.Value;
 
-    // EF command logs are off unless the user asked for them (Advanced page).
-    MelodyBridge.Server.Services.DatabaseLogSwitch.Set(
-        db.DownloaderSettings.FirstOrDefault(s => s.Key == MelodyBridge.Server.Services.DatabaseLogSwitch.SettingKey)?.Value is "true");
+    // EF command logs are off unless the user asked for them (Advanced page)
+    // or explicitly set MB_LOG_DB=1 in the environment.
+    var dbLogSetting = db.DownloaderSettings
+        .FirstOrDefault(s => s.Key == MelodyBridge.Server.Services.DatabaseLogSwitch.SettingKey)?.Value;
+    if (dbLogSetting is not null)
+        MelodyBridge.Server.Services.DatabaseLogSwitch.Set(dbLogSetting is "true");
 }
 
 // Configure pipeline
@@ -382,7 +386,10 @@ static bool IsKnownApiPath(PathString path)
         || value.Equals("/api/v1/liked-playlist/settings", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/maintenance/two-way-sync", StringComparison.OrdinalIgnoreCase)
         || value.Equals("/api/v1/maintenance/downloads-cleanup", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("/api/v1/maintenance/jellyfin-sync", StringComparison.OrdinalIgnoreCase)
         || value.StartsWith("/api/v1/tracks/status/", StringComparison.OrdinalIgnoreCase)
+        || (value.StartsWith("/api/v1/playlists/", StringComparison.OrdinalIgnoreCase)
+            && value.EndsWith("/jellyfin", StringComparison.OrdinalIgnoreCase))
         || (value.StartsWith("/api/playlists/", StringComparison.OrdinalIgnoreCase)
             && value.EndsWith("/cover", StringComparison.OrdinalIgnoreCase));
 }

@@ -503,6 +503,11 @@ else
                               OnTracksChanged="OnMultiSourceChanged" />
     }
 
+    @if (playlist?.IsSystemLiked == true)
+    {
+        <LikedSongsPanel ShowAdvanced="Mode.IsAdvanced" OnTracksChanged="OnMultiSourceChanged" />
+    }
+
     <section class="panel-card">
         <div class="panel-header">
             <div>
@@ -559,10 +564,6 @@ else
         }
     </section>
 
-    @if (playlist?.IsSystemLiked == true)
-    {
-        <LikedSongsPanel ShowAdvanced="Mode.IsAdvanced" />
-    }
     <LikedSongsMigrationCard PlaylistId="@playlist!.Id"
                              ShowAdvanced="Mode.IsAdvanced" />
 
@@ -609,7 +610,7 @@ else
                     {
                         <div class="hint-box">
                             This playlist has no default archive selected. Named profiles
-                            write their own copies; rebuild missing ones from Settings.
+                            write their own copies; rebuild missing ones from Library.
                         </div>
                     }
                 </div>

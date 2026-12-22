@@ -402,7 +402,6 @@
 
     private async Task PreviewAsync()
     {
-        await PersistAsync();
         if (error is not null) return;
         busy = true;
         actionKind = "preview";

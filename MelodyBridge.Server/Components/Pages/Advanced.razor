@@ -113,31 +113,12 @@
             The per-source order still decides inside a tier; a FLAC request
             keeps its quality filters either way.
         </div>
-        <div class="toggle-with-help">
-            <label class="toggle-switch wide">
-                <input type="checkbox" @bind="twoWaySyncEnabled" @bind:after="MarkDirty" />
-                <span class="toggle-slider"></span>
-                <span>Read favorites and playlist additions back from media servers</span>
-            </label>
-            <HelpTip Path="guide.html#two-way-sync" Text="Polls Jellyfin and Subsonic/Navidrome on the interval set below. New server items become local rows; one automatic quality upgrade is allowed." />
+        <div class="settings-section">
+            <div class="hint-box">
+                Two-way sync (reading favorites and playlist additions back from media servers) moved to
+                <a href="/settings#media-servers">Settings &gt; Media servers</a> so it is easier to find.
+            </div>
         </div>
-        <div class="hint-box">
-            Turns the whole 2-way poller on or off. A single playlist can still
-            opt out on its own page. New rows are pinned, so a Mirror refresh
-            never removes them.
-        </div>
-        <div class="field-with-help">
-            <label>
-                Media server poll interval (minutes)
-                <input @bind="twoWaySyncIntervalMinutes" @bind:after="MarkDirty"
-                       type="number" min="1" max="120" step="1" />
-            </label>
-            <HelpTip Path="guide.html#two-way-sync" Text="How often favorites and published playlists are checked. Five minutes keeps the two sides close without hammering the server." />
-        </div>
-        @if (pollIntervalError is { Length: > 0 })
-        {
-            <div class="result-box error">@pollIntervalError</div>
-        }
     </div>
     <div class="advanced-side">
         <div class="settings-card">
@@ -407,7 +388,6 @@
     private string? retagResult;
     private string fileNamePattern = FileNamePattern.Default;
     private string savedFileNamePattern = FileNamePattern.Default;
-    private string? pollIntervalError;
     private bool renaming;
     private bool renameCounting;
     private bool renameConfirm;
@@ -520,10 +500,8 @@
 
     private async Task SaveAll()
     {
-        pollIntervalError = null;
         if (twoWaySyncIntervalMinutes is < 1 or > 120)
         {
-            pollIntervalError = "Poll interval must be between 1 and 120 minutes.";
             return;
         }
         saving = true;

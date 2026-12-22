@@ -1,0 +1,240 @@
+@using MelodyBridge.Core
+@using MelodyBridge.Infrastructure.Data
+@using MelodyBridge.Infrastructure.Services
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
+@inject PlaylistStore Store
+@inject ArchiveCopyService ArchiveCopies
+@inject NotificationService Notifications
+
+<section class="panel-card lib-section" data-section="jellyfin-playlists" id="jellyfin-playlists">
+    <div class="lib-section-head">
+        <div>
+            <h2>Playlists in Jellyfin library <span class="lib-count">@rows.Count(r => r.PublishToMediaServer) / @rows.Count</span></h2>
+            <p>
+                Choose which playlists (including Downloads and Liked Songs) appear in your
+                managed Jellyfin folder, and which archive source each playlist mirrors.
+            </p>
+        </div>
+        <button class="btn-modern secondary small" disabled="@busy" @onclick="SyncAllAsync">
+            <Icon Name="refresh" Size="14" /> Sync Jellyfin now
+        </button>
+    </div>
+
+    @if (loading)
+    {
+        <p class="text-muted">Loading playlists...</p>
+    }
+    else if (rows.Count == 0)
+    {
+        <div class="hint-box">No playlists found yet.</div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="track-table">
+                <thead>
+                    <tr>
+                        <th>Playlist</th>
+                        <th>Tracks</th>
+                        <th>Included in Jellyfin</th>
+                        <th>Archive / format source</th>
+                        <th>State</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        <tr>
+                            <td>
+                                <a class="lib-playlist-link" href="@($"/playlists/{row.Id}")">@row.Name</a>
+                                @if (row.IsSystemDownloads)
+                                {
+                                    <StatusPill Variant="info">system</StatusPill>
+                                }
+                                else if (row.IsSystemLiked)
+                                {
+                                    <StatusPill Variant="info">liked</StatusPill>
+                                }
+                            </td>
+                            <td class="numeric">@row.TrackCount</td>
+                            <td>
+                                <label class="toggle-switch">
+                                    <input type="checkbox"
+                                           checked="@row.PublishToMediaServer"
+                                           disabled="@savingIds.Contains(row.Id)"
+                                           @onchange="e => ToggleIncludeAsync(row, e.Value is true)" />
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </td>
+                            <td>
+                                <select class="compact-select"
+                                        value="@(row.JellyfinSourceArchiveProfileId ?? "")"
+                                        disabled="@(!row.PublishToMediaServer || savingIds.Contains(row.Id))"
+                                        @onchange="e => ChangeSourceAsync(row, e.Value?.ToString())">
+                                    <option value="">Inherit connection default</option>
+                                    <option value="@SyncSourceVariants.Primary">Primary playlist files</option>
+                                    <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
+                                    @foreach (var profile in archiveProfiles)
+                                    {
+                                        <option value="@profile.Id">@profile.Name (@profile.Format)</option>
+                                    }
+                                </select>
+                            </td>
+                            <td>
+                                @if (row.PublishToMediaServer)
+                                {
+                                    <StatusPill Variant="ok">included</StatusPill>
+                                }
+                                else
+                                {
+                                    <StatusPill Variant="neutral">excluded</StatusPill>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private sealed class PlaylistRow
+    {
+        public string Id { get; init; } = "";
+        public string Name { get; init; } = "";
+        public int TrackCount { get; init; }
+        public bool IsSystemDownloads { get; init; }
+        public bool IsSystemLiked { get; init; }
+        public bool PublishToMediaServer { get; set; }
+        public string? JellyfinSourceArchiveProfileId { get; set; }
+    }
+
+    private List<PlaylistRow> rows = new();
+    private List<ArchiveProfileEntity> archiveProfiles = new();
+    private readonly HashSet<string> savingIds = new(StringComparer.Ordinal);
+    private bool loading = true;
+    private bool busy;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    public async Task ReloadAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        archiveProfiles = await db.ArchiveProfiles.AsNoTracking()
+            .Where(p => p.Enabled && p.ManagedBy == null)
+            .OrderBy(p => p.Name)
+            .ToListAsync();
+        var playlists = await db.Playlists.AsNoTracking()
+            .OrderByDescending(p => p.IsSystemDownloads)
+            .ThenByDescending(p => p.IsSystemLiked)
+            .ThenBy(p => p.Name)
+            .ToListAsync();
+        rows = playlists.Select(p => new PlaylistRow
+        {
+            Id = p.Id,
+            Name = p.Name,
+            TrackCount = p.TrackCount,
+            IsSystemDownloads = p.IsSystemDownloads,
+            IsSystemLiked = p.IsSystemLiked,
+            PublishToMediaServer = p.PublishToMediaServer,
+            JellyfinSourceArchiveProfileId = p.JellyfinSourceArchiveProfileId,
+        }).ToList();
+        loading = false;
+    }
+
+    private async Task ToggleIncludeAsync(PlaylistRow row, bool include)
+    {
+        savingIds.Add(row.Id);
+        try
+        {
+            await Store.UpdateStoragePolicyAsync(
+                row.Id,
+                usePlaylistSubfolder: null,
+                publishToMediaServer: include,
+                allowCrossDiskPublishCopy: null);
+            row.PublishToMediaServer = include;
+            await ReconcilePlaylistAsync(row.Id);
+            Notifications.Success($"{row.Name} {(include ? "added to" : "removed from")} Jellyfin library.");
+            if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not update '{row.Name}': {ex.Message}");
+        }
+        finally
+        {
+            savingIds.Remove(row.Id);
+        }
+    }
+
+    private async Task ChangeSourceAsync(PlaylistRow row, string? value)
+    {
+        savingIds.Add(row.Id);
+        try
+        {
+            var normalized = string.IsNullOrWhiteSpace(value) ? "" : value.Trim();
+            await Store.UpdateStoragePolicyAsync(
+                row.Id,
+                usePlaylistSubfolder: null,
+                publishToMediaServer: null,
+                allowCrossDiskPublishCopy: null,
+                jellyfinSourceArchiveProfileId: normalized);
+            row.JellyfinSourceArchiveProfileId = normalized.Length == 0 ? null : normalized;
+            await ReconcilePlaylistAsync(row.Id);
+            Notifications.Success($"Updated Jellyfin source for '{row.Name}'.");
+            if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not update source for '{row.Name}': {ex.Message}");
+        }
+        finally
+        {
+            savingIds.Remove(row.Id);
+        }
+    }
+
+    private async Task ReconcilePlaylistAsync(string playlistId)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var melodyIds = await db.Tracks.AsNoTracking()
+            .Where(t => t.PlaylistEntityId == playlistId && t.MelodyId != null)
+            .Select(t => t.MelodyId!)
+            .Distinct()
+            .ToListAsync();
+        if (melodyIds.Count > 0)
+            await ArchiveCopies.ReconcileCanonicalManagedLinksAsync(melodyIds);
+    }
+
+    private async Task SyncAllAsync()
+    {
+        busy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var tracks = await db.Tracks
+                .Where(t => (t.DownloadStatus == "downloaded" || t.DownloadStatus == "upgradeable")
+                    && t.CurrentPath != null)
+                .ToListAsync();
+            if (tracks.Count > 0)
+                await ArchiveCopies.ArchiveExtraCopiesForTracksAsync(tracks, db);
+            Notifications.Success("Jellyfin managed library links refreshed.");
+            if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Jellyfin library sync failed: {ex.Message}");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

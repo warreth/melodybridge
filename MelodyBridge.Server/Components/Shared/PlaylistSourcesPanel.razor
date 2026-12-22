@@ -5,6 +5,7 @@
 @using MelodyBridge.Infrastructure.Services
 @inject PlaylistSourcesService SourcesService
 @inject IEnumerable<IAccountSourceProvider> Accounts
+@implements IDisposable
 
 <section class="panel-card playlist-sources-panel" aria-label="Playlist pull sources">
     <div class="sources-head">
@@ -328,9 +329,8 @@
     {
         if (string.IsNullOrWhiteSpace(PlaylistId)) return;
         sources = await SourcesService.GetSourcesAsync(PlaylistId);
-        totalSharedCount = sources.Sum(s => s.SharedTracks) > 0
-            ? sources.Max(s => s.SharedTracks)
-            : 0;
+        var badges = await SourcesService.GetTrackSourceBadgesAsync(PlaylistId);
+        totalSharedCount = badges.Values.Count(list => list.Count > 1);
         var connected = 0;
         foreach (var account in Accounts)
         {
@@ -558,10 +558,16 @@
         }
     }
 
+    private bool _disposed;
+
+    public void Dispose() => _disposed = true;
+
     private void UpdateProgress(LikedImportProgress report)
     {
+        if (_disposed) return;
         _ = InvokeAsync(() =>
         {
+            if (_disposed) return;
             progressDone = report.Done;
             progressTotal = report.Total;
             progressCurrent = report.Current;
@@ -580,6 +586,11 @@
         "spotify" => "Spotify",
         "youtube" => "YouTube Music",
         "applemusic" => "Apple Music",
+        "tidal" => "Tidal",
+        "qobuz" => "Qobuz",
+        "deezer" => "Deezer",
+        "soundcloud" => "SoundCloud",
+        "listenbrainz" => "ListenBrainz",
         _ => "Playlist",
     };
 }

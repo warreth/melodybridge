@@ -1,0 +1,102 @@
+@using MelodyBridge.Infrastructure.Files
+@using MelodyBridge.Infrastructure.Services
+@inject SettingsStore Settings
+@inject LibraryPathMover PathMover
+@inject NotificationService Notifications
+
+<section class="panel-card lib-section" id="paths" data-section="paths">
+    <div class="lib-section-head">
+        <div>
+            <h2>Default paths</h2>
+            <p>
+                Container paths where downloads and exported playlist files live.
+                Changing the music path moves existing library files when you save.
+            </p>
+        </div>
+        <button class="btn-modern primary small" disabled="@saving" @onclick="SaveAsync">
+            @(saving ? "Saving..." : "Save paths")
+        </button>
+    </div>
+
+    <div class="settings-section">
+        <div class="form-grid single">
+            <label>
+                Music path
+                <span class="path-field">
+                    <input @bind="musicPath" />
+                    @if (playlistFolders)
+                    {
+                        <span class="path-suffix">{playlist}</span>
+                    }
+                    <FolderBrowseButton Value="@musicPath" ValueChanged="v => musicPath = v" Label="the music folder" />
+                </span>
+            </label>
+            <label class="toggle-switch wide">
+                <input type="checkbox" @bind="playlistFolders" />
+                <span class="toggle-slider"></span>
+                <span>Sort downloads into a folder per playlist</span>
+            </label>
+            <label>
+                Playlist output folder (M3U exports)
+                <span class="path-field">
+                    <input @bind="playlistPath" />
+                    <FolderBrowseButton Value="@playlistPath" ValueChanged="v => playlistPath = v" Label="the playlist folder" />
+                </span>
+            </label>
+        </div>
+        <MountWarning />
+    </div>
+</section>
+
+@code {
+    [Parameter] public EventCallback OnSaved { get; set; }
+
+    private string musicPath = "/music";
+    private string previousMusicPath = "/music";
+    private string playlistPath = "/app/playlists";
+    private bool playlistFolders = true;
+    private bool saving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        musicPath = await Settings.GetAsync("music_path", "/music");
+        previousMusicPath = musicPath;
+        playlistPath = await Settings.GetAsync("playlist_path", "/app/playlists");
+        playlistFolders = await Settings.GetBoolAsync("playlist_folders", true);
+    }
+
+    private async Task SaveAsync()
+    {
+        var nextMusic = musicPath.Trim();
+        var nextPlaylist = playlistPath.Trim();
+        if (string.IsNullOrWhiteSpace(nextMusic) || string.IsNullOrWhiteSpace(nextPlaylist))
+        {
+            Notifications.Warn("Both Music path and Playlist output folder are required.");
+            return;
+        }
+        saving = true;
+        try
+        {
+            await Settings.SetAsync("music_path", nextMusic);
+            await Settings.SetAsync("playlist_path", nextPlaylist);
+            await Settings.SetAsync("playlist_folders", playlistFolders ? "true" : "false");
+
+            if (!string.Equals(previousMusicPath, nextMusic, StringComparison.Ordinal))
+            {
+                await PathMover.MoveAsync(previousMusicPath, nextMusic, null, null);
+                previousMusicPath = nextMusic;
+            }
+
+            Notifications.Success("Default paths saved.");
+            if (OnSaved.HasDelegate) await OnSaved.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not save paths: {ex.Message}");
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}

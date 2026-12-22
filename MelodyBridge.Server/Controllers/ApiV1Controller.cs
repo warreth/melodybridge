@@ -28,6 +28,10 @@ public sealed class ApiV1Controller : ControllerBase
     private readonly TwoWaySyncService? _twoWaySync;
     private readonly DownloadsCleanupService? _cleanup;
     private readonly IDownloadManager? _downloadManager;
+    private readonly ArchiveCopyService? _archiveCopies;
+    private readonly ArchiveProfileStore? _archiveProfiles;
+    private readonly DownloadsLibraryService? _downloadsLibrary;
+    private readonly AutoPublishService? _autoPublish;
     private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
     private readonly ILogger<ApiV1Controller> _logger;
 
@@ -42,7 +46,11 @@ public sealed class ApiV1Controller : ControllerBase
         LikedPlaylistService? liked = null,
         TwoWaySyncService? twoWaySync = null,
         DownloadsCleanupService? cleanup = null,
-        IDownloadManager? downloadManager = null)
+        IDownloadManager? downloadManager = null,
+        ArchiveCopyService? archiveCopies = null,
+        ArchiveProfileStore? archiveProfiles = null,
+        DownloadsLibraryService? downloadsLibrary = null,
+        AutoPublishService? autoPublish = null)
     {
         _tracks = tracks;
         _store = store;
@@ -53,6 +61,10 @@ public sealed class ApiV1Controller : ControllerBase
         _twoWaySync = twoWaySync;
         _cleanup = cleanup;
         _downloadManager = downloadManager;
+        _archiveCopies = archiveCopies;
+        _archiveProfiles = archiveProfiles;
+        _downloadsLibrary = downloadsLibrary;
+        _autoPublish = autoPublish;
         _dbFactory = dbFactory;
         _logger = logger;
     }
@@ -73,6 +85,7 @@ public sealed class ApiV1Controller : ControllerBase
             {
                 "tracks", "downloads_settings",
                 "two_way_sync", "liked_songs", "liked_sources",
+                "jellyfin_sync",
             },
         });
     }
@@ -96,6 +109,8 @@ public sealed class ApiV1Controller : ControllerBase
                 track_count = p.TrackCount,
                 quality = ApiTrackFormats.QualityName(p.PreferredFormat),
                 quality_stored = p.PreferredFormat,
+                publish_to_media_server = p.PublishToMediaServer,
+                jellyfin_source_archive_profile_id = p.JellyfinSourceArchiveProfileId,
             }));
     }
 
@@ -218,7 +233,7 @@ public sealed class ApiV1Controller : ControllerBase
                 melody_id = job.MelodyId,
                 format = job.Format,
                 bitrate = job.Bitrate,
-                plugin = progress?.Plugin,
+                plugin = string.IsNullOrWhiteSpace(job.Plugin) ? progress?.Plugin : job.Plugin,
                 error = job.Error ?? progress?.Warning,
                 created_at = job.CreatedAt,
                 updated_at = job.UpdatedAt,
@@ -375,6 +390,164 @@ public sealed class ApiV1Controller : ControllerBase
         });
     }
 
+    /// <summary>
+    /// Refreshes managed Jellyfin archive links, triggers a Jellyfin library
+    /// scan, and optionally publishes matching playlists. Designed so
+    /// MelodyBrain can refresh the full chain after downloads complete.
+    /// </summary>
+    [HttpPost("maintenance/jellyfin-sync")]
+    public async Task<IActionResult> RunJellyfinSync(
+        [FromBody] JellyfinSyncRequest? request, CancellationToken ct)
+    {
+        request ??= new JellyfinSyncRequest();
+        var warnings = new List<string>();
+        var linked = 0;
+        var scanTriggered = false;
+        var playlistsPublished = 0;
+
+        var profiles = (await _profiles.GetAllAsync(ct))
+            .Where(p => string.Equals(p.Kind, MelodyBridge.Infrastructure.MediaServers.MediaServerKinds.Jellyfin, StringComparison.OrdinalIgnoreCase))
+            .Where(p => string.IsNullOrWhiteSpace(request.ConnectionId)
+                || string.Equals(p.Id, request.ConnectionId, StringComparison.Ordinal))
+            .ToList();
+
+        if (_archiveCopies is not null && _archiveProfiles is not null)
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            var targetPlaylistId = request.PlaylistId?.Trim();
+            if (string.Equals(targetPlaylistId, "downloads", StringComparison.OrdinalIgnoreCase))
+                targetPlaylistId = SystemPlaylists.DownloadsId;
+            else if (string.Equals(targetPlaylistId, "liked", StringComparison.OrdinalIgnoreCase))
+                targetPlaylistId = SystemPlaylists.LikedId;
+
+            if (request.BackfillMissing != false)
+            {
+                var query = db.Tracks
+                    .Where(t => (t.DownloadStatus == "downloaded" || t.DownloadStatus == "upgradeable")
+                        && t.CurrentPath != null);
+                if (!string.IsNullOrWhiteSpace(targetPlaylistId))
+                    query = query.Where(t => t.PlaylistEntityId == targetPlaylistId);
+                var tracks = await query.ToListAsync(ct);
+                if (tracks.Count > 0)
+                {
+                    await _archiveCopies.ArchiveExtraCopiesForTracksAsync(tracks, db, ct);
+                    linked = tracks.Count;
+                }
+            }
+
+            if (request.TriggerScan != false && _downloadsLibrary is not null)
+            {
+                foreach (var profile in profiles)
+                {
+                    try
+                    {
+                        await _downloadsLibrary.TriggerScanAsync(profile.Id, ct);
+                        scanTriggered = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        warnings.Add($"{profile.Name}: {ex.Message}");
+                        _logger.LogWarning(ex, "Jellyfin sync API scan failed for {Server}", profile.Name);
+                    }
+                }
+            }
+
+            if (request.PublishPlaylists == true && _autoPublish is not null)
+            {
+                var playlistIds = !string.IsNullOrWhiteSpace(targetPlaylistId)
+                    ? new List<string> { targetPlaylistId }
+                    : await db.Playlists.AsNoTracking()
+                        .Where(p => p.PublishToMediaServer && !p.IsSystemDownloads && !p.IsSystemLiked)
+                        .Select(p => p.Id)
+                        .ToListAsync(ct);
+                foreach (var plId in playlistIds)
+                {
+                    await _autoPublish.PublishIfEnabledAsync(plId, ct);
+                    playlistsPublished++;
+                }
+            }
+        }
+
+        _logger.LogInformation(
+            "Jellyfin sync API finished: {Linked} tracks checked, scan={ScanTriggered}, {Published} playlists published, {Warnings} warnings",
+            linked, scanTriggered, playlistsPublished, warnings.Count);
+
+        return Ok(new
+        {
+            status = "completed",
+            linked,
+            scan_triggered = scanTriggered,
+            playlists_published = playlistsPublished,
+            warnings,
+        });
+    }
+
+    [HttpGet("playlists/{id}/jellyfin")]
+    public async Task<IActionResult> GetPlaylistJellyfin(string id, CancellationToken ct)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var playlist = await db.Playlists.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == id, ct);
+        if (playlist is null)
+            return NotFound(new { error = "playlist not found" });
+        return Ok(new
+        {
+            playlist_id = playlist.Id,
+            name = playlist.Name,
+            publish_to_media_server = playlist.PublishToMediaServer,
+            jellyfin_source_archive_profile_id = playlist.JellyfinSourceArchiveProfileId,
+            archive_profile_ids = PlaylistArchiveSelection.Parse(playlist.ArchiveProfileIds),
+        });
+    }
+
+    [HttpPut("playlists/{id}/jellyfin")]
+    public async Task<IActionResult> UpdatePlaylistJellyfin(
+        string id, [FromBody] PlaylistJellyfinRequest request, CancellationToken ct)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var playlist = await db.Playlists.FirstOrDefaultAsync(p => p.Id == id, ct);
+        if (playlist is null)
+            return NotFound(new { error = "playlist not found" });
+
+        if (request.JellyfinSourceArchiveProfileId is { Length: > 0 } src
+            && !string.Equals(src, SyncSourceVariants.Primary, StringComparison.Ordinal)
+            && !string.Equals(src, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+        {
+            var exists = await db.ArchiveProfiles.AsNoTracking().AnyAsync(p => p.Id == src, ct);
+            if (!exists)
+                return BadRequest(new { error = "jellyfin_source_archive_profile_id does not exist." });
+        }
+
+        await _store.UpdateStoragePolicyAsync(
+            id,
+            usePlaylistSubfolder: null,
+            publishToMediaServer: request.PublishToMediaServer,
+            allowCrossDiskPublishCopy: request.AllowCrossDiskPublishCopy,
+            jellyfinSourceArchiveProfileId: request.JellyfinSourceArchiveProfileId,
+            ct: ct);
+
+        if (_archiveCopies is not null)
+        {
+            var melodyIds = await db.Tracks.AsNoTracking()
+                .Where(t => t.PlaylistEntityId == id && t.MelodyId != null)
+                .Select(t => t.MelodyId!)
+                .Distinct()
+                .ToListAsync(ct);
+            if (melodyIds.Count > 0)
+                await _archiveCopies.ReconcileCanonicalManagedLinksAsync(melodyIds, ct);
+        }
+
+        playlist = await db.Playlists.AsNoTracking().FirstAsync(p => p.Id == id, ct);
+        return Ok(new
+        {
+            playlist_id = playlist.Id,
+            name = playlist.Name,
+            publish_to_media_server = playlist.PublishToMediaServer,
+            allow_cross_disk_publish_copy = playlist.AllowCrossDiskPublishCopy,
+            jellyfin_source_archive_profile_id = playlist.JellyfinSourceArchiveProfileId,
+        });
+    }
+
     private static object LikedSettingsBody(
         PlaylistEntity playlist, IReadOnlyList<LikedPlaylistConnectionEntity> connections) => new
     {
@@ -421,11 +594,38 @@ public sealed class ApiV1Controller : ControllerBase
         melody_id = job.MelodyId,
         format = job.Format,
         bitrate = job.Bitrate,
+        plugin = job.Plugin,
         error = job.Error,
         created_at = job.CreatedAt,
         updated_at = job.UpdatedAt,
         completed_at = job.CompletedAt,
     };
+}
+
+/// <summary>POST body for on-demand Jellyfin archive + scan + publish refresh.</summary>
+public sealed class JellyfinSyncRequest
+{
+    [JsonPropertyName("playlist_id")]
+    public string? PlaylistId { get; set; }
+    [JsonPropertyName("connection_id")]
+    public string? ConnectionId { get; set; }
+    [JsonPropertyName("backfill_missing")]
+    public bool? BackfillMissing { get; set; }
+    [JsonPropertyName("publish_playlists")]
+    public bool? PublishPlaylists { get; set; }
+    [JsonPropertyName("trigger_scan")]
+    public bool? TriggerScan { get; set; }
+}
+
+/// <summary>PUT body for per-playlist Jellyfin inclusion and archive source.</summary>
+public sealed class PlaylistJellyfinRequest
+{
+    [JsonPropertyName("publish_to_media_server")]
+    public bool? PublishToMediaServer { get; set; }
+    [JsonPropertyName("allow_cross_disk_publish_copy")]
+    public bool? AllowCrossDiskPublishCopy { get; set; }
+    [JsonPropertyName("jellyfin_source_archive_profile_id")]
+    public string? JellyfinSourceArchiveProfileId { get; set; }
 }
 
 /// <summary>PUT body for the built-in Liked Songs policy.</summary>

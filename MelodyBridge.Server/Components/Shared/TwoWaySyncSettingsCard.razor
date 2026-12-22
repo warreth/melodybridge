@@ -1,0 +1,75 @@
+@using MelodyBridge.Infrastructure.Services
+@inject SettingsStore Settings
+@inject NotificationService Notifications
+
+<section class="settings-card mt-16" id="two-way-sync">
+    <div class="settings-head">
+        <div>
+            <span class="eyebrow">Two-way sync</span>
+            <div class="title-with-help">
+                <h2>Read favorites and playlist additions back</h2>
+                <HelpTip Path="guide.html#two-way-sync" Text="Checks your media servers for new hearts or tracks added to published playlists and adds them locally." />
+            </div>
+        </div>
+        <button class="btn-modern primary small" disabled="@saving" @onclick="SaveAsync">
+            @(saving ? "Saving..." : "Save sync rules")
+        </button>
+    </div>
+    <div class="settings-section">
+        <label class="toggle-switch wide">
+            <input type="checkbox" @bind="enabled" />
+            <span class="toggle-slider"></span>
+            <span>Read favorites and playlist additions back from media servers</span>
+        </label>
+        <div class="hint-box">
+            When on, MelodyBridge checks connected Jellyfin and Subsonic/Navidrome servers
+            on the interval below. Unchanged playlists are skipped automatically to keep
+            media server CPU usage low.
+        </div>
+        <div class="form-grid single">
+            <label>
+                Media server poll interval (minutes)
+                <input type="number" min="1" max="120" step="1" @bind="intervalMinutes" />
+                <small class="text-muted">Recommended: 15 minutes (range 1 to 120).</small>
+            </label>
+        </div>
+    </div>
+</section>
+
+@code {
+    private bool enabled = true;
+    private int intervalMinutes = 5;
+    private bool saving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        enabled = await Settings.GetBoolAsync("two_way_sync_enabled", true);
+        var raw = await Settings.GetAsync("two_way_sync_interval_minutes", "5");
+        if (int.TryParse(raw, out var parsed) && parsed >= 1 && parsed <= 120)
+            intervalMinutes = parsed;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (intervalMinutes < 1 || intervalMinutes > 120)
+        {
+            Notifications.Warn("Poll interval must be between 1 and 120 minutes.");
+            return;
+        }
+        saving = true;
+        try
+        {
+            await Settings.SetAsync("two_way_sync_enabled", enabled ? "true" : "false");
+            await Settings.SetAsync("two_way_sync_interval_minutes", intervalMinutes.ToString());
+            Notifications.Success("Two-way sync settings saved.");
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not save two-way sync settings: {ex.Message}");
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}

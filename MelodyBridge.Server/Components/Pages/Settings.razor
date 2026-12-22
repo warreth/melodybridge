@@ -758,76 +758,23 @@ else if (activeTab == "media-servers")
             </div>
         </section>
     }
+    <TwoWaySyncSettingsCard />
 }
 else if (activeTab == "paths")
 {
     <section class="settings-card">
         <div class="settings-head">
             <div><span class="eyebrow">Library</span>
-                <div class="title-with-help">
-                    <h2>Default paths</h2>
-                    <HelpTip Path="guide.html#docker" Text="These are paths inside the container, not on your host: /music and /app/playlists in Docker." />
-                </div>
+                <h2>Default paths moved to Library</h2>
             </div>
         </div>
         <div class="settings-section">
-            <div class="form-grid single">
-                <label>
-                    Music path
-                    <span class="path-field">
-                        <input @bind="musicPath" @bind:after="ValidatePaths"
-                               aria-invalid="@(musicPathWarning is { Length: > 0 } ? "true" : null)"
-                               aria-describedby="@(musicPathWarning is { Length: > 0 } ? "music-path-warning" : null)" />
-                        @if (playlistFolders)
-                        {
-                            <span class="path-suffix" title="Added to every playlist's own folder name">{playlist}</span>
-                        }
-                        <FolderBrowseButton Value="@musicPath" ValueChanged="@SetMusicPath" Label="the music folder" />
-                    </span>
-                    @if (musicPathWarning is { Length: > 0 })
-                    {
-                        <small class="text-warn" id="music-path-warning">@musicPathWarning</small>
-                    }
-                    <small class="text-muted">
-                        Downloads land here. Changing this path moves the whole library
-                        to the new folder when you save.
-                    </small>
-                </label>
-                <div class="toggle-with-help">
-                    <label class="toggle-switch wide">
-                        <input type="checkbox" @bind="playlistFolders" @bind:after="MarkDirty" />
-                        <span class="toggle-slider"></span>
-                        <span>Sort downloads into a folder per playlist</span>
-                    </label>
-                    <HelpTip Path="guide.html#settings" Text="On: each playlist gets its own folder under the music path. Off: all downloads share the music path." />
-                </div>
-                <small class="text-muted">@PlaylistFoldersHint</small>
-                <label>
-                    Playlist output folder
-                    <span class="path-field">
-                        <input @bind="playlistPath" @bind:after="ValidatePaths"
-                               aria-invalid="@(playlistPathWarning is { Length: > 0 } ? "true" : null)"
-                               aria-describedby="@(playlistPathWarning is { Length: > 0 } ? "playlist-path-warning" : null)" />
-                        <FolderBrowseButton Value="@playlistPath" ValueChanged="@SetPlaylistPath" Label="the playlist folder" />
-                    </span>
-                    @if (playlistPathWarning is { Length: > 0 })
-                    {
-                        <small class="text-warn" id="playlist-path-warning">@playlistPathWarning</small>
-                    }
-                </label>
-            </div>
-        </div>
-        <div class="settings-section">
-            <div class="section-head">
-                <span class="eyebrow">Archive</span>
-                <h3>Archive copies</h3>
-            </div>
             <p class="panel-description">
-                The default archive and every named archive profile live on the
-                <a href="/library">Library</a> page, next to the folders they write to.
-                That page owns the folder, the format and the copy count of each one.
+                Music path, playlist folder layout, M3U output folder, archive copies, and
+                Jellyfin library inclusions are all managed together on the
+                <a href="/library#paths">Library</a> page.
             </p>
-            <MountWarning />
+            <a class="btn-modern primary small" href="/library#paths">Open Library paths</a>
         </div>
     </section>
 }
@@ -1164,7 +1111,7 @@ else if (activeTab == "about")
             </small>
             <div class="flex-actions">
                 <button class="btn-modern ghost" @onclick="RestartTour">Show the guided tour again</button>
-                <button class="btn-modern ghost" @onclick="RestartChecklist">Show the setup checklist again</button>
+                <button class="btn-modern ghost" @onclick="RestartChecklist">Run the setup wizard again</button>
             </div>
         </div>
     </section>
@@ -1232,7 +1179,6 @@ else if (activeTab == "about")
     [
         ("accounts", "Accounts"),
         ("media-servers", "Media servers"),
-        ("paths", "Default paths"),
         ("quality", "Quality"),
         ("network", "Network"),
         ("notifications", "Notifications"),
@@ -1286,10 +1232,11 @@ else if (activeTab == "about")
         new("Jellyfin server", "media-servers", "URL, API key and user", "jellyfin media server connection"),
         new("Plex server", "media-servers", "URL and token", "plex media server token"),
         new("Subsonic or Navidrome", "media-servers", "URL, user and password", "subsonic navidrome server"),
-        new("Music folder", "paths", "Where downloads and the library live", "music path download folder"),
-        new("Playlist output folder", "paths", "Default folder when adding playlists", "playlist output download path"),
-        new("Playlist folders", "paths", "One folder per playlist or a flat folder", "playlist folder layout"),
-        new("Archive copies", "paths", "Second format copies and archive storage rules", "archive copy library format transcode"),
+        new("Two-way sync", "media-servers", "Read favorites and playlist additions back from media servers", "two-way sync favorites hearts poll interval read back"),
+        new("Music folder", "paths", "Moved to Library > Default paths", "music path download folder"),
+        new("Playlist output folder", "paths", "Moved to Library > Default paths", "playlist output download path"),
+        new("Playlist folders", "paths", "Moved to Library > Default paths", "playlist folder layout"),
+        new("Archive copies", "paths", "Managed on Library page", "archive copy library format transcode"),
         new("Default quality", "quality", "Space Saver, High Quality, Lossless or no filter", "quality mp3 flac lossless bitrate"),
         new("Real quality check", "quality", "Spectrum analysis mode and strictness", "spectrum check fake lossless quality analysis"),
         new("Length tolerance", "quality", "Maximum duration difference for audio matches", "length tolerance duration seconds percent"),
@@ -2602,7 +2549,7 @@ else if (activeTab == "about")
     {
         await TourReset.SetAsync("intro_dismissed", "false");
         await TourReset.SetAsync("intro_restarted", "true");
-        Notifications.Success("The setup checklist shows again on the dashboard.");
+        Notifications.Success("The setup wizard shows again on the dashboard.");
     }
 
     private async Task ExportDatabase()

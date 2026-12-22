@@ -86,21 +86,21 @@
 }
 
 .mode-btn.active {
-    background: var(--accent, #22c55e);
-    color: #fff;
+    background: var(--accent);
+    color: var(--accent-contrast);
 }
 
 .sync-mode-callout {
     padding: 0.55rem 0.75rem;
     border-radius: var(--radius);
     border: 1px solid var(--border);
-    background: var(--surface-2, var(--card));
+    background: var(--surface-2);
     font-size: 0.86rem;
     margin-bottom: 0.85rem;
 }
 
 .sync-mode-callout.mirror {
-    border-color: color-mix(in srgb, #f59e0b 45%, var(--border));
+    border-color: color-mix(in srgb, var(--status-amber) 45%, var(--border));
 }
 
 .sources-list {
@@ -117,7 +117,7 @@
     padding: 0.7rem 0.85rem;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    background: var(--surface-2, var(--card));
+    background: var(--surface-2);
 }
 
 .source-meta-line {

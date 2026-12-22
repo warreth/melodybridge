@@ -146,13 +146,13 @@
                         <div class="liked-server-toggles">
                             <label class="toggle-switch wide">
                                 <input type="checkbox" checked="@connection.PushFavorites"
-                                       @onchange="e => SetConnection(profile.Id, (bool)e.Value!, connection.TwoWaySyncEnabled)" />
+                                       @onchange="e => SetConnection(profile.Id, e.Value is true, connection.TwoWaySyncEnabled)" />
                                 <span class="toggle-slider"></span>
                                 <span>Push hearts</span>
                             </label>
                             <label class="toggle-switch wide">
                                 <input type="checkbox" checked="@connection.TwoWaySyncEnabled"
-                                       @onchange="e => SetConnection(profile.Id, connection.PushFavorites, (bool)e.Value!)" />
+                                       @onchange="e => SetConnection(profile.Id, connection.PushFavorites, e.Value is true)" />
                                 <span class="toggle-slider"></span>
                                 <span>Read hearts back</span>
                             </label>
@@ -178,6 +178,7 @@
 
 @code {
     [Parameter] public bool ShowAdvanced { get; set; }
+    [Parameter] public EventCallback OnTracksChanged { get; set; }
 
     private List<PlaylistSourceEntity> sources = new();
     private PlaylistSourceEntity? pendingDetach;
@@ -393,9 +394,11 @@
                 FinishImport(
                     $"Refreshed {source?.DisplayName ?? "Liked Songs"}",
                     source?.Provider,
-                    importTotal,
+                    Math.Max(importTotal, result.Added + result.Merged),
                     $"{result.Added} new, {result.Merged} already there.");
                 await LoadAsync();
+                if (OnTracksChanged.HasDelegate)
+                    await OnTracksChanged.InvokeAsync();
             }
         }
         catch (Exception ex)

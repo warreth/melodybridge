@@ -18,7 +18,7 @@ public sealed record AttentionRepairStep(
     AttentionFixAction Action, IReadOnlyList<int> TrackIds);
 
 /// <summary>A playlist refresh that is part of the same repair run.</summary>
-public sealed record AttentionRepairPlaylist(string Name, string SourceUrl);
+public sealed record AttentionRepairPlaylist(string Name, string SourceUrl, string? Id = null);
 
 /// <summary>The complete plan a Fix all click hands to the background job.</summary>
 public sealed record AttentionRepairPlan(
@@ -181,7 +181,13 @@ public sealed class AttentionRepairService : IAttentionRepairRunner, IDisposable
                 Update(run => run with { Current = "Re-syncing " + playlist.Name });
                 try
                 {
-                    await store!.AddOrRefreshAsync(playlist.SourceUrl, ct: ct);
+                    var playlistSources = scope.ServiceProvider.GetService<PlaylistSourcesService>();
+                    if (playlist.Id is { Length: > 0 } playlistId
+                        && playlistSources is not null
+                        && await playlistSources.HasSourcesAsync(playlistId, ct))
+                        await playlistSources.SyncAllSourcesAsync(playlistId, ct: ct);
+                    else
+                        await store!.AddOrRefreshAsync(playlist.SourceUrl, ct: ct);
                     done++;
                 }
                 catch (OperationCanceledException)

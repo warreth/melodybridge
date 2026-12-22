@@ -414,9 +414,11 @@ public partial class PlaylistStore
     public Task UpdateStoragePolicyAsync(
         string playlistId, bool? usePlaylistSubfolder = null,
         bool? publishToMediaServer = null, bool? allowCrossDiskPublishCopy = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? jellyfinSourceArchiveProfileId = null)
         => _queries.UpdateStoragePolicyAsync(
-            playlistId, usePlaylistSubfolder, publishToMediaServer, allowCrossDiskPublishCopy, ct);
+            playlistId, usePlaylistSubfolder, publishToMediaServer, allowCrossDiskPublishCopy, ct,
+            jellyfinSourceArchiveProfileId);
 
     public Task<List<PlaylistEntity>> GetDueForAutoSyncAsync(
         CancellationToken ct = default, bool forceAll = false)

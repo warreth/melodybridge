@@ -206,7 +206,7 @@
                         </span>
                         <div class="lib-row-main">
                             <span class="lib-row-title">
-                                @managed.Name
+                                <a class="lib-playlist-link" href="@(managed.IsDownloads ? "/playlists/system-downloads" : "/playlists/system-liked")">@managed.Name</a>
                                 <StatusPill Variant="info">managed</StatusPill>
                             </span>
                             <code class="lib-row-path library-row-path">@managed.Path</code>
@@ -231,12 +231,9 @@
                                 }
                             </span>
                             <div class="lib-row-actions">
-                                @if (managed.IsDownloads)
-                                {
-                                    <a class="btn-modern ghost small" href="/settings#paths">
-                                        <Icon Name="sliders" Size="13" /> Default paths
-                                    </a>
-                                }
+                                <a class="btn-modern ghost small" href="@(managed.IsDownloads ? "/playlists/system-downloads" : "/playlists/system-liked")">
+                                    Open playlist
+                                </a>
                             </div>
                         </div>
                     </li>
@@ -250,7 +247,7 @@
     }
 </section>
 
-@if (!IsSimple && (view.ManagedLibraries.Count > 0 || view.NeedsJellyfinLibrary))
+@if (view.ManagedLibraries.Count > 0 || view.NeedsJellyfinLibrary)
 {
     <section class="panel-card lib-section" data-section="jellyfin">
         <div class="lib-section-head">
@@ -382,8 +379,11 @@
     </section>
 }
 
-@if (!IsSimple)
+@if (view.ManagedLibraries.Count > 0)
 {
+    <JellyfinPlaylistMatrix OnChanged="LoadDataAsync" />
+}
+
 <section id="archives" class="panel-card lib-section" data-section="archive">
     <div class="lib-section-head">
         <div>
@@ -514,7 +514,10 @@
         }
     }
 </section>
-}
+
+<DefaultPathsPanel OnSaved="LoadDataAsync" />
+
+<LibraryAuditPanel />
 
 @if (showForm)
 {

@@ -206,8 +206,8 @@
 }
 
 .push-mode-segmented .mode-btn.active {
-    background: var(--accent, #22c55e);
-    color: #fff;
+    background: var(--accent);
+    color: var(--accent-contrast);
 }
 
 .writeback-actions {
@@ -222,8 +222,8 @@
     margin-top: 0.65rem;
     padding: 0.85rem;
     border-radius: var(--radius);
-    border: 1px solid color-mix(in srgb, #f59e0b 55%, var(--border));
-    background: color-mix(in srgb, #f59e0b 12%, var(--surface-2, var(--card)));
+    border: 1px solid color-mix(in srgb, var(--status-amber) 55%, var(--border));
+    background: color-mix(in srgb, var(--status-amber) 12%, var(--surface-2));
 }
 
 .safety-guard-head {

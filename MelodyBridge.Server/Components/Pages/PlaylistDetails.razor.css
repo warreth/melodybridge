@@ -5,7 +5,7 @@
    table scrolls. Opaque background so rows slide beneath it. */
 .detail-header {
     position: sticky;
-    top: 64px;
+    top: 0;
     z-index: 5;
     background: var(--bg);
     padding-bottom: .75rem;

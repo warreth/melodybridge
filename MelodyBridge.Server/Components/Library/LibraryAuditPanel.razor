@@ -1,0 +1,164 @@
+@using MelodyBridge.Infrastructure.Services
+@inject LibraryHygieneAuditService Audit
+@inject NotificationService Notifications
+
+<section class="panel-card lib-section" id="audit" data-section="audit">
+    <div class="lib-section-head">
+        <div>
+            <h2>Library audit</h2>
+            <p>
+                Read-only scan for missing folders, duplicate <code>(2)</code> files,
+                dual FLAC/Opus copies in managed Jellyfin folders, missing metadata,
+                stale playlist files, and empty folders. Nothing is ever deleted automatically.
+            </p>
+        </div>
+        <div class="flex-actions">
+            <button class="btn-modern secondary small" disabled="@scanning" @onclick="RunScanAsync">
+                <Icon Name="search" Size="14" /> @(scanning ? "Scanning..." : "Run audit")
+            </button>
+            @if (report is not null && SafeItems.Count > 0)
+            {
+                <button class="btn-modern danger small" disabled="@cleaning" @onclick="() => showConfirm = true">
+                    Clean @SafeItems.Count safe @(SafeItems.Count == 1 ? "item" : "items")
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (report is not null)
+    {
+        <div class="audit-summary-row">
+            <StatusPill Variant="@(report.TotalIssues == 0 ? "ok" : "warn")">@report.TotalIssues findings</StatusPill>
+            <span class="text-muted">Missing folders: @report.MissingScanLocations</span>
+            <span class="text-muted">Dual FLAC/Opus: @report.DualFormatManagedFiles</span>
+            <span class="text-muted">Duplicate suffixes: @report.DuplicateSuffixFiles</span>
+            <span class="text-muted">Unknown artist/album: @report.UnknownMetadataFiles</span>
+            <span class="text-muted">Stale M3U: @report.StalePlaylistFiles</span>
+            <span class="text-muted">Empty folders: @report.EmptyFolders</span>
+        </div>
+
+        @if (report.TotalIssues == 0)
+        {
+            <div class="hint-box">Everything looks clean. No orphan or duplicate issues found.</div>
+        }
+        else
+        {
+            <ul class="lib-list">
+                @foreach (var item in report.Items.Take(50))
+                {
+                    <li class="lib-row">
+                        <div class="lib-row-main">
+                            <span class="lib-row-title">
+                                @CategoryLabel(item.Category)
+                                <StatusPill Variant="@(item.SafeToDelete ? "ok" : "neutral")">
+                                    @(item.SafeToDelete ? "safe to remove" : "review only")
+                                </StatusPill>
+                            </span>
+                            <code class="lib-row-path">@item.Path</code>
+                            <small class="text-muted">@item.Reason</small>
+                        </div>
+                        <div class="lib-row-side">
+                            @if (item.SafeToDelete)
+                            {
+                                <button class="btn-modern ghost small" disabled="@cleaning"
+                                        @onclick="() => DeleteSingleAsync(item.Path)">
+                                    Remove
+                                </button>
+                            }
+                        </div>
+                    </li>
+                }
+            </ul>
+            @if (report.Items.Count > 50)
+            {
+                <p class="lib-hint">Showing first 50 of @report.Items.Count findings.</p>
+            }
+        }
+    }
+</section>
+
+<ConfirmDialog Show="showConfirm"
+               Eyebrow="Safe library cleanup"
+               Title="Remove safe redundant items?"
+               Message="@($"Removes {SafeItems.Count} unreferenced redundant hardlinks, stale playlist files, or empty folders. The last copy of any song is never deleted.")"
+               ConfirmLabel="Remove safe items"
+               OnConfirm="DeleteAllSafeAsync"
+               OnCancel="() => showConfirm = false" />
+
+@code {
+    private HygieneAuditReport? report;
+    private bool scanning;
+    private bool cleaning;
+    private bool showConfirm;
+
+    private List<HygieneIssueItem> SafeItems =>
+        report?.Items.Where(i => i.SafeToDelete).ToList() ?? new();
+
+    private async Task RunScanAsync()
+    {
+        scanning = true;
+        try
+        {
+            report = await Audit.ScanAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Audit failed: {ex.Message}");
+        }
+        finally
+        {
+            scanning = false;
+        }
+    }
+
+    private async Task DeleteSingleAsync(string path)
+    {
+        cleaning = true;
+        try
+        {
+            var result = await Audit.DeleteConfirmedAsync(new[] { path });
+            Notifications.Success($"Removed {result.Deleted}, skipped {result.Skipped}.");
+            report = await Audit.ScanAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Cleanup failed: {ex.Message}");
+        }
+        finally
+        {
+            cleaning = false;
+        }
+    }
+
+    private async Task DeleteAllSafeAsync()
+    {
+        showConfirm = false;
+        cleaning = true;
+        try
+        {
+            var paths = SafeItems.Select(i => i.Path).ToList();
+            var result = await Audit.DeleteConfirmedAsync(paths);
+            Notifications.Success($"Removed {result.Deleted} safe item(s), skipped {result.Skipped}.");
+            report = await Audit.ScanAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Cleanup failed: {ex.Message}");
+        }
+        finally
+        {
+            cleaning = false;
+        }
+    }
+
+    private static string CategoryLabel(string category) => category switch
+    {
+        "missing_scan_location" => "Missing scan folder",
+        "dual_format_managed" => "Dual FLAC/Opus file",
+        "duplicate_suffix" => "Duplicate suffix file",
+        "unknown_metadata" => "Missing artist/album metadata",
+        "stale_m3u" => "Stale M3U file",
+        "empty_folder" => "Empty folder",
+        _ => category,
+    };
+}
