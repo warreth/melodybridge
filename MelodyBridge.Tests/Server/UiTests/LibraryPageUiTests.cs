@@ -228,8 +228,8 @@ public class LibraryPageUiTests
     {
         var cut = _ctx.Render<Library>();
 
-        Assert.That(cut.FindAll("section.lib-section"), Has.Count.EqualTo(2),
-            "one section for the folders, one for the archive destinations");
+        Assert.That(cut.FindAll("section.lib-section"), Has.Count.EqualTo(4),
+            "sections for folders, archive destinations, default paths, and library audit");
         Assert.That(cut.Find(".lib-section").TextContent, Does.Contain("/music/rock"),
             "the configured folder is a row in the folders section");
         Assert.That(cut.FindAll("input.search-input"), Is.Empty,

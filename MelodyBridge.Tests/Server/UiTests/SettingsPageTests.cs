@@ -60,12 +60,11 @@ public class SettingsPageTests
     public void PathsTab_HandsEveryArchiveSettingToTheLibrary()
     {
         var cut = _ctx.Render<Settings>();
-        cut.Find("button[data-tab='paths']").Click();
 
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("href=\"/library\""),
-                "the archive section points at the page that owns it now");
+            Assert.That(cut.FindAll("button[data-tab='paths']"), Is.Empty,
+                "the Default paths tab moved to the Library page");
             Assert.That(cut.FindAll(".archive-profile-row"), Is.Empty,
                 "no archive field is left on Settings");
             Assert.That(cut.FindAll("input[placeholder='/archive-music']"), Is.Empty,
@@ -231,11 +230,11 @@ public class SettingsPageTests
     [Test]
     public void Settings_PathsTab_ShowsPathFields()
     {
-        var cut = _ctx.Render<Settings>();
-        cut.FindAll("button.tab-link").First(b => b.TextContent == "Default paths").Click();
+        var cut = _ctx.Render<MelodyBridge.Server.Components.Library.DefaultPathsPanel>();
 
         cut.WaitForAssertion(() =>
         {
+            Assert.That(cut.Markup, Does.Contain("Default paths"));
             Assert.That(cut.Markup, Does.Contain("Music path"));
             Assert.That(cut.Markup, Does.Contain("Playlist output folder"));
         }, TimeSpan.FromSeconds(3));
@@ -244,8 +243,7 @@ public class SettingsPageTests
     [Test]
     public void Settings_PathsTab_HasAFolderBrowseButton()
     {
-        var cut = _ctx.Render<Settings>();
-        cut.FindAll("button.tab-link").First(b => b.TextContent == "Default paths").Click();
+        var cut = _ctx.Render<MelodyBridge.Server.Components.Library.DefaultPathsPanel>();
 
         cut.WaitForAssertion(() =>
         {

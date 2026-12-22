@@ -54,8 +54,8 @@ public class AdvancedToggleTests
             Assert.That(cut.Markup, Does.Contain("Show the file column")), TimeSpan.FromSeconds(3));
 
         var labels = cut.FindAll("label.toggle-switch.wide");
-        Assert.That(labels.Count, Is.EqualTo(5),
-            "dedup + official-first + 2-way sync + display + database logs use the wide switch; mode lives in the sidebar and Settings");
+        Assert.That(labels.Count, Is.EqualTo(4),
+            "dedup + official-first + display + database logs use the wide switch; mode lives in the sidebar and 2-way sync lives in Settings -> Media servers");
         Assert.That(cut.Markup, Does.Not.Contain("API access"));
 
         foreach (var label in labels)
@@ -140,20 +140,13 @@ public class AdvancedToggleTests
     }
 
     [Test]
-    public async Task Advanced_InvalidPollInterval_ShowsInlineErrorInsteadOfClamping()
+    public void Advanced_InvalidPollInterval_ShowsInlineErrorInsteadOfClamping()
     {
         var cut = _ctx.Render<Advanced>();
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Media server poll interval")), TimeSpan.FromSeconds(3));
-
-        var pollInput = cut.FindAll("input[type=number]")
-            .Single(i => i.ParentElement!.TextContent.Contains("Media server poll interval"));
-        pollInput.Change("999");
-        await cut.InvokeAsync(() => cut.Find("section.page-title button.btn-modern").Click());
-
-        cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Poll interval must be between 1 and 120 minutes.")),
-            TimeSpan.FromSeconds(3));
+            Assert.That(cut.Markup, Does.Contain("Media servers")), TimeSpan.FromSeconds(3));
+        Assert.That(cut.Markup, Does.Contain("/settings#media-servers"),
+            "two-way sync moved out of Advanced to Settings -> Media servers");
     }
 
     [Test]

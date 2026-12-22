@@ -110,7 +110,7 @@ public class LibraryLocationEditTests
         var dir = Path.Combine(Path.GetTempPath(), $"mb-edit-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         cut.Find("input[placeholder='/music']").Change(dir);
-        cut.Find("label.toggle-switch.wide input[type='checkbox']").Change(false);
+        cut.Find(".wizard-modal label.toggle-switch.wide input[type='checkbox']").Change(false);
         cut.Render();
 
         cut.FindAll("button").Single(b => b.TextContent.Trim() == "Save changes").Click();

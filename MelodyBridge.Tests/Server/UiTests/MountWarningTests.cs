@@ -79,9 +79,7 @@ public class MountWarningTests
     [Test]
     public void Settings_PathsTab_ShowsTheSharedWarning()
     {
-        var cut = _ctx.Render<Settings>();
-        // Default tab is Accounts; switch to paths.
-        cut.FindAll("button, a").First(e => e.TextContent.Trim() == "Default paths").Click();
+        var cut = _ctx.Render<MelodyBridge.Server.Components.Library.DefaultPathsPanel>();
         cut.Render();
 
         AssertSharedWarning(cut.Markup);

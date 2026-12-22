@@ -75,6 +75,9 @@ public static class TestServices
             dbFactory, sp.GetRequiredService<MediaServerProfileStore>(),
             Array.Empty<MelodyBridge.Core.IMediaServerFavoriteWriter>(),
             NullLogger<MelodyBridge.Infrastructure.Services.LikedFavoritesService>.Instance));
+        services.AddSingleton(sp => new MelodyBridge.Infrastructure.Services.LibraryHygieneAuditService(
+            dbFactory, settingsStore,
+            NullLogger<MelodyBridge.Infrastructure.Services.LibraryHygieneAuditService>.Instance));
         services.AddScoped(sp => new MelodyBridge.Infrastructure.Services.LikedSongsService(
             dbFactory,
             sp.GetRequiredService<MelodyBridge.Infrastructure.Services.LikedPlaylistService>(),

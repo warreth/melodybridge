@@ -146,7 +146,7 @@ public class HomePageTests
 
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Contain("How do you want to use MelodyBridge?"));
+            Assert.That(cut.Markup, Does.Contain("Choose your workspace and look"));
             Assert.That(cut.Markup, Does.Contain("Simple"));
             Assert.That(cut.Markup, Does.Contain("Advanced"));
         }, TimeSpan.FromSeconds(5));
@@ -155,9 +155,16 @@ public class HomePageTests
             .Single(button => button.TextContent.Contains("Simple"))
             .Click();
 
+        // Advance through the 5-step FirstRunWizard to Finish setup
+        for (var i = 0; i < 4; i++)
+        {
+            cut.FindAll("button").Single(b => b.TextContent.Trim() == "Next").Click();
+        }
+        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Finish setup").Click();
+
         cut.WaitForAssertion(() =>
         {
-            Assert.That(cut.Markup, Does.Not.Contain("How do you want to use MelodyBridge?"));
+            Assert.That(cut.Markup, Does.Not.Contain("Choose your workspace and look"));
             Assert.That(settings.GetAsync(UiModeService.SettingKey, "").GetAwaiter().GetResult(),
                 Is.EqualTo(UiModeService.Simple));
         }, TimeSpan.FromSeconds(5));
