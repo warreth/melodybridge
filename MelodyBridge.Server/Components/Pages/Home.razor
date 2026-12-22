@@ -18,36 +18,14 @@
 
 @* The tour runs before the checklist: it spotlights the tabs a new user
    needs, and its last stop points at the checklist right below. *@
-@if (!showModeChoice && _updates?.PendingReleaseNotes is null)
+@if (!showModeChoice && !_introRestarted && _updates?.PendingReleaseNotes is null)
 {
     <GuidedTour Steps="TourSteps" PersistenceKey="tour_dismissed" />
 }
 
-@if (showModeChoice)
+@if (showModeChoice || _introRestarted)
 {
-    <section class="panel-card mode-choice" aria-labelledby="mode-choice-title">
-        <span class="eyebrow">Welcome</span>
-        <h1 id="mode-choice-title">How do you want to use MelodyBridge?</h1>
-        <p>
-            Pick a starting point. Simple keeps the app focused on playlists
-            and downloads. Advanced shows every tool, including the library,
-            sync jobs and diagnostics. You can switch any time in the sidebar.
-        </p>
-        <div class="mode-choice-grid">
-            <button type="button" class="mode-choice-option" @onclick="() => ChooseModeAsync(false)">
-                <span class="mode-choice-icon"><Icon Name="download" Size="22" /></span>
-                <strong>Simple</strong>
-                <span>Add a playlist, download it, and keep an eye on problems. The shortest path to music.</span>
-                <small>Recommended for a few playlists</small>
-            </button>
-            <button type="button" class="mode-choice-option" @onclick="() => ChooseModeAsync(true)">
-                <span class="mode-choice-icon"><Icon Name="sliders" Size="22" /></span>
-                <strong>Advanced</strong>
-                <span>Everything is visible: library tools, sync jobs, diagnostics and all settings.</span>
-                <small>For power users and media-server setups</small>
-            </button>
-        </div>
-    </section>
+    <FirstRunWizard OnCompleted="OnWizardCompletedAsync" />
 }
 else if (showIntro)
 {
@@ -182,7 +160,7 @@ else if (showIntro)
             <div>
                 <strong>Archive profile</strong>
                 <p>One local second copy in its own folder and format. Playlists
-                    choose which copies to build. Settings, Default paths.</p>
+                    choose which copies to build. Library page, Default paths.</p>
             </div>
             <div>
                 <strong>Publish profile</strong>
@@ -1016,6 +994,16 @@ else
 
     private IReadOnlyList<Shared.GuidedTour.TourStep> TourSteps
         => IsSimple ? SimpleTour : AdvancedTour;
+
+    private async Task OnWizardCompletedAsync()
+    {
+        showModeChoice = false;
+        _introRestarted = false;
+        showIntro = false;
+        await RefreshStats(force: true);
+        StartRefreshTimer();
+        StateHasChanged();
+    }
 
     private async Task ChooseModeAsync(bool advanced)
     {

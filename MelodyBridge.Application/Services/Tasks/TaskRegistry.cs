@@ -86,7 +86,13 @@ public sealed class TaskRegistry(
     public void Stop(string taskId)
     {
         if (_running.TryGetValue(taskId, out var entry))
+        {
             entry.Cts.Cancel();
+            return;
+        }
+        var task = Find(taskId);
+        if (task is { IsRunningExternally: true })
+            task.TryCancelExternal();
     }
 
     public bool IsRunning(string taskId) => _running.ContainsKey(taskId);
@@ -257,7 +263,7 @@ public sealed class TaskRegistry(
     }
 
     private static string WatcherStateText(IBackgroundTask task, DateTimeOffset? heartbeat)
-        => heartbeat is null ? "Starting" : "Monitoring";
+        => heartbeat is null ? "Starting" : task.IsOneShot ? "Completed" : "Monitoring";
 
     private static bool SafeExternalRunning(IBackgroundTask task)
     {

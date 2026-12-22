@@ -2,7 +2,7 @@
    topbar so search and filters stay reachable in a long stream. */
 .logs-toolbar {
     position: sticky;
-    top: 64px;
+    top: 0;
     z-index: 5;
     background: var(--surface);
     padding: .5rem 0 .75rem;

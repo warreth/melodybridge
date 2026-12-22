@@ -40,9 +40,8 @@ The whole UI draws from one stylesheet, `MelodyBridge.Server/wwwroot/app.css`, p
 a small `.razor.css` file next to a component for its own layout. That sheet is
 modular: every block sits under a section comment and holds one concern.
 
-- **Tokens** in `:root` (and the light theme override) carry every color, radius
-  and shadow. Use them, never a raw color, so theme and accent switching keep
-  working.
+- **Tokens** in `MelodyBridge.Server/wwwroot/css/melody-tokens.css` (and synced via `scripts/sync-shared-ui.sh` with `SHARED_UI_SHA256`) carry every color, radius, shadow, and all nine shared accent palettes (`teal`, `cyan`, `blue`, `green`, `violet`, `rose`, `orange`, `amber`, `slate`). Use them, never a raw color, so theme and accent switching keep working across MelodyBridge and MelodyBrain.
+- **Library tools**: Default paths, the unified Jellyfin playlist matrix (with per-playlist `JellyfinSourceArchiveProfileId` selection), and the read-only `LibraryHygieneAuditService` live on the Library page. Automation callers such as MelodyBrain trigger managed folder and Jellyfin refreshes via `POST /api/v1/maintenance/jellyfin-sync` and read or update per-playlist Jellyfin settings via `GET/PUT /api/v1/playlists/{id}/jellyfin`.
 - **Cards**: `.panel-card` is a flat card for content and status, `.settings-card`
   is the raised surface for anything that holds settings (the Settings tabs, the
   plugin panel, the playlist options, the Advanced page, the job wizard). A

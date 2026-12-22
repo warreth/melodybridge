@@ -4,8 +4,16 @@
     <span class="log-time">@Entry.Timestamp.ToLocalTime().ToString("HH:mm:ss")</span>
     <span class="log-level">@Entry.Level.ToString().ToUpperInvariant()</span>
     <span class="log-category" title="@Entry.Category">@Entry.Area</span>
-    <span class="log-message">@LogRedactor.Redact(Entry.Message)</span>
+    <span class="log-message">@RedactedMessage</span>
     <div class="log-actions">
+        @if (!string.IsNullOrWhiteSpace(Entry.Detail))
+        {
+            <button class="icon-button" title="@(showDetail ? "Hide details" : "Show details")"
+                    aria-label="@(showDetail ? "Hide details" : "Show details")"
+                    @onclick="() => showDetail = !showDetail">
+                <Icon Name="chevron-down" Size="13" />
+            </button>
+        }
         <button class="icon-button" title="Copy this entry" aria-label="Copy this entry"
                 @onclick="() => OnCopy.InvokeAsync(Entry)">
             <Icon Name="copy" Size="13" />
@@ -16,6 +24,10 @@
             <Icon Name="pin" Size="13" />
         </button>
     </div>
+    @if (showDetail && !string.IsNullOrWhiteSpace(Entry.Detail))
+    {
+        <pre class="log-detail">@LogRedactor.Redact(Entry.Detail)</pre>
+    }
 </div>
 
 @code {
@@ -23,6 +35,34 @@
     [Parameter] public bool Pinned { get; set; }
     [Parameter] public EventCallback<LogEntry> OnCopy { get; set; }
     [Parameter] public EventCallback<LogEntry> OnPin { get; set; }
+
+    private bool showDetail;
+    private long lastSequence = -1;
+    private bool lastPinned;
+    private bool lastShowDetail;
+    private string? cachedRedacted;
+
+    private string RedactedMessage
+    {
+        get
+        {
+            if (lastSequence != Entry.Sequence || cachedRedacted is null)
+                cachedRedacted = LogRedactor.Redact(Entry.Message);
+            return cachedRedacted;
+        }
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (Entry.Sequence != lastSequence || Pinned != lastPinned || showDetail != lastShowDetail)
+        {
+            lastSequence = Entry.Sequence;
+            lastPinned = Pinned;
+            lastShowDetail = showDetail;
+            return true;
+        }
+        return false;
+    }
 
     private string LevelClass => Entry.Level switch
     {

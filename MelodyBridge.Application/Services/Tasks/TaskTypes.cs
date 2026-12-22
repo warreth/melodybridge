@@ -83,6 +83,12 @@ public interface IBackgroundTask
     /// <summary>True while this task runs outside the registry.</summary>
     bool IsRunningExternally => false;
 
+    /// <summary>Requests cancellation of a run started outside the registry.</summary>
+    bool TryCancelExternal() => false;
+
+    /// <summary>True for a one-shot startup watcher that finishes once its heartbeat is set.</summary>
+    bool IsOneShot => false;
+
     /// <summary>Last heartbeat for watcher loops; null when unknown.</summary>
     DateTimeOffset? LastHeartbeatUtc => null;
 

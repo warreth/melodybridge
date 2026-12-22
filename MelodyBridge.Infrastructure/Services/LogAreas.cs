@@ -56,6 +56,13 @@ public static class LogAreas
         // The M3U writer sits in the Playlists namespace but belongs to
         // publishing, the page where its output is scheduled.
         ("M3u", "Sync"),
+        // Spotify write-back and managed Jellyfin/Downloads library sync
+        // belong to Sync rather than Sources or Downloads.
+        ("SpotifyWriteBack", "Sync"),
+        ("SpotifyWebWrite", "Sync"),
+        ("DownloadsLibrary", "Sync"),
+        ("JellyfinLibrary", "Sync"),
+        ("LibraryHygiene", "Library"),
 
         // Playlists: the store, queries, transfers and the playlist pages.
         ("Playlist", "Playlists"),

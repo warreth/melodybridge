@@ -253,10 +253,11 @@
     /// identity lives on the collector's stamp, not on value equality
     /// (two value-equal entries are two rows, not one).</summary>
     private List<long> pinnedEntries = new();
+    private Dictionary<long, LogEntry> _entryBySequence = new();
+    private bool _disposed;
 
     private LogEntry? PinnedEntry(long sequence)
-        => totalEntries == 0 ? null : LogCollector.GetEntries()
-            .FirstOrDefault(e => e.Sequence == sequence);
+        => _entryBySequence.TryGetValue(sequence, out var found) ? found : null;
     private int totalEntries;
     private int errorCount;
     private int visibleCount = PageSize;
@@ -309,7 +310,11 @@
         };
 
         Refresh();
-        _timer = new Timer(_ => InvokeAsync(Tick), null, 2000, 2000);
+        _timer = new Timer(_ =>
+        {
+            if (_disposed) return;
+            _ = InvokeAsync(Tick);
+        }, null, 2000, 2000);
     }
 
     /// <summary>
@@ -333,6 +338,7 @@
         var version = LogCollector.Version;
         var entries = LogCollector.GetEntries();
         lastVersion = version;
+        _entryBySequence = entries.ToDictionary(e => e.Sequence);
         totalEntries = entries.Count;
         errorCount = entries.Count(IsError);
         errorPreview = entries.Where(IsError).Take(ErrorPreviewLimit).ToList();
@@ -597,5 +603,9 @@
         return sb.ToString();
     }
 
-    public void Dispose() => _timer?.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _timer?.Dispose();
+    }
 }

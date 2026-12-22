@@ -225,9 +225,25 @@ public class AutoSyncBackgroundService : BackgroundService
                 var result = await RunCycleAsync(stoppingToken);
                 _heartbeats?.Beat(LoopHeartbeatStore.Keys.AutoSync);
                 _heartbeats?.Beat(LoopHeartbeatStore.Keys.SpotifyWriteBack);
-                if (!result.SkippedBecauseRunning)
+                if (!result.SkippedBecauseRunning
+                    && (result.PlaylistsSynced > 0 || result.LikedSourcesSynced > 0 || result.SpotifyTargetsPushed > 0))
                 {
                     await RecordScheduleRunAsync(started, CycleSummary(result), TaskRunOutcomes.Succeeded);
+                    if (result.SpotifyTargetsPushed > 0 && _recorder is not null)
+                    {
+                        try
+                        {
+                            await _recorder.RecordRunAsync(new TaskRunRecord(
+                                "spotify-writeback", started, DateTimeOffset.UtcNow,
+                                TaskRunOutcomes.Succeeded,
+                                $"Pushed {result.SpotifyTargetsPushed} Spotify target(s).",
+                                TaskRunOutcomes.Schedule), CancellationToken.None);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "Could not record Spotify write-back run history");
+                        }
+                    }
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

@@ -69,15 +69,17 @@ public sealed class LibraryScanTask(
         if (paths.Count == 0)
             return new TaskRunResult("No scan folders are configured. Add folders on the Library page first.");
 
-        progress.Report(new TaskProgress(0, paths.Count, "Scanning folders", null));
+        var totalSteps = paths.Count + 1;
+        progress.Report(new TaskProgress(0, totalSteps, "Scanning folders", null));
         var scanner = scope.ServiceProvider.GetRequiredService<ILibraryScanner>();
         var report = await scanner.ScanAsync(
             paths.Select(p => new ScanLocation(p)).ToArray(), ct);
 
-        progress.Report(new TaskProgress(paths.Count, paths.Count, "Linking local files", null));
+        progress.Report(new TaskProgress(paths.Count, totalSteps, "Linking local files", null));
         var local = await scope.ServiceProvider
             .GetRequiredService<LocalScanService>().ScanAllAsync(ct);
         ct.ThrowIfCancellationRequested();
+        progress.Report(new TaskProgress(totalSteps, totalSteps, "Updating scan timestamps", null));
 
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
@@ -278,12 +280,19 @@ public sealed class ArchiveBackfillTask(
 
     public bool IsRunningExternally => backfill.IsRunning;
 
+    public bool TryCancelExternal()
+    {
+        if (!backfill.IsRunning) return false;
+        backfill.Stop();
+        return true;
+    }
+
     public TaskProgress? LiveProgress
     {
         get
         {
+            if (!backfill.IsRunning) return null;
             var progress = backfill.Progress;
-            if (!backfill.IsRunning && progress.Total <= 0) return null;
             return new TaskProgress(
                 progress.Done, progress.Total,
                 progress.Current ?? progress.Message, progress.Message);
@@ -387,13 +396,15 @@ public sealed class WatcherTask(
     string description,
     LoopHeartbeatStore heartbeats,
     TimeSpan? interval,
-    string scheduleLabel) : IBackgroundTask
+    string scheduleLabel,
+    bool isOneShot = false) : IBackgroundTask
 {
     public string Id => id;
     public string Title => title;
     public string Description => description;
     public bool CanStart => false;
     public string ScheduleLabel => scheduleLabel;
+    public bool IsOneShot => isOneShot;
 
     public DateTimeOffset? LastHeartbeatUtc => heartbeats.Get(id);
 

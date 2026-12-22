@@ -38,6 +38,9 @@ public static class LogSources
         if (category.Contains("ArchiveOrg", StringComparison.OrdinalIgnoreCase)) return "Archive.org";
         if (category.Contains("Slskd", StringComparison.OrdinalIgnoreCase)) return "Soulseek";
         if (category.Contains("SearchProvider", StringComparison.OrdinalIgnoreCase)) return "Waterfall";
+        if (category.Contains("DownloadsLibrary", StringComparison.OrdinalIgnoreCase)) return Other;
+        if (category.Contains("DownloadsCleanup", StringComparison.OrdinalIgnoreCase)) return Other;
+        if (category.Contains("DownloadsPlaylist", StringComparison.OrdinalIgnoreCase)) return Other;
         if (category.Contains("Download", StringComparison.OrdinalIgnoreCase)) return "Waterfall";
 
         return Other;

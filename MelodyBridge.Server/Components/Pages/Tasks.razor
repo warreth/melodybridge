@@ -18,7 +18,7 @@
             one that is running. Scheduled runs keep their schedule.</p>
     </div>
     <div class="topbar-actions">
-        <button class="btn-modern secondary" @onclick="RefreshAsync" disabled="@refreshing">
+        <button class="btn-modern secondary" @onclick="ManualRefreshAsync" disabled="@refreshing">
             <Icon Name="refresh" Size="14" /> @(refreshing ? "Refreshing..." : "Refresh")
         </button>
     </div>
@@ -120,28 +120,52 @@ else
     private string? loadError;
     private string? notice;
     private bool refreshing;
+    private int _refreshInFlight;
+    private bool _disposed;
     private Timer? _timer;
+    private int _idleTicks;
 
     protected override async Task OnInitializedAsync()
     {
         Registry.Changed += OnRegistryChanged;
-        await RefreshAsync();
-        _timer = new Timer(_ => _ = InvokeAsync(async () =>
+        await RefreshAsync(manual: false);
+        _timer = new Timer(_ =>
         {
-            await RefreshAsync();
-            StateHasChanged();
-        }), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+            if (_disposed) return;
+            var anyRunning = snapshots.Any(s => s.State == BackgroundTaskState.Running);
+            if (!anyRunning)
+            {
+                _idleTicks++;
+                if (_idleTicks < 5) return;
+            }
+            _idleTicks = 0;
+            _ = InvokeAsync(async () =>
+            {
+                if (_disposed) return;
+                await RefreshAsync(manual: false);
+                StateHasChanged();
+            });
+        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
 
-    private void OnRegistryChanged() => _ = InvokeAsync(async () =>
+    private void OnRegistryChanged()
     {
-        await RefreshAsync();
-        StateHasChanged();
-    });
+        if (_disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            await RefreshAsync(manual: false);
+            StateHasChanged();
+        });
+    }
 
-    private async Task RefreshAsync()
+    private Task ManualRefreshAsync() => RefreshAsync(manual: true);
+
+    private async Task RefreshAsync(bool manual = false)
     {
-        refreshing = true;
+        if (_disposed) return;
+        if (Interlocked.Exchange(ref _refreshInFlight, 1) == 1) return;
+        if (manual) refreshing = true;
         try
         {
             snapshots = await Registry.GetSnapshotsAsync();
@@ -155,6 +179,7 @@ else
         finally
         {
             refreshing = false;
+            Interlocked.Exchange(ref _refreshInFlight, 0);
         }
     }
 
@@ -298,7 +323,7 @@ else
         BackgroundTaskState.Succeeded => "ok",
         BackgroundTaskState.Failed => "err",
         BackgroundTaskState.Cancelled => "warn",
-        _ => task.StateText == "Monitoring" ? "ok" : task.StateText == "Starting" ? "info" : "neutral",
+        _ => task.StateText is "Monitoring" or "Completed" ? "ok" : task.StateText == "Starting" ? "info" : "neutral",
     };
 
     private static string ProgressText(TaskProgress progress)
@@ -347,6 +372,7 @@ else
 
     public void Dispose()
     {
+        _disposed = true;
         _timer?.Dispose();
         Registry.Changed -= OnRegistryChanged;
     }

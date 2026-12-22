@@ -36,20 +36,25 @@ public sealed class TaskHistoryStore(IDbContextFactory<MelodyBridgeDbContext> db
             return true;
         }, ct: ct);
 
-    /// <summary>The newest run per task key.</summary>
+    /// <summary>The newest run per task key, fetched without scanning the whole history table.</summary>
     public async Task<IReadOnlyDictionary<string, TaskRunRecord>> GetLastPerTaskAsync(
         CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var rows = await db.TaskRuns.AsNoTracking()
-            .OrderByDescending(r => r.StartedAt)
-            .ThenByDescending(r => r.Id)
+        var keys = await db.TaskRuns.AsNoTracking()
+            .Select(r => r.TaskKey)
+            .Distinct()
             .ToListAsync(ct);
         var last = new Dictionary<string, TaskRunRecord>(StringComparer.Ordinal);
-        foreach (var row in rows)
+        foreach (var key in keys)
         {
-            if (!last.ContainsKey(row.TaskKey))
-                last[row.TaskKey] = ToRecord(row);
+            var newest = await db.TaskRuns.AsNoTracking()
+                .Where(r => r.TaskKey == key)
+                .OrderByDescending(r => r.StartedAt)
+                .ThenByDescending(r => r.Id)
+                .FirstOrDefaultAsync(ct);
+            if (newest is not null)
+                last[key] = ToRecord(newest);
         }
         return last;
     }

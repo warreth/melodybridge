@@ -1,0 +1,400 @@
+@using MelodyBridge.Core
+@using MelodyBridge.Infrastructure.Accounts
+@using MelodyBridge.Infrastructure.Data
+@using MelodyBridge.Infrastructure.Services
+@inject SettingsStore Settings
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+
+<section class="panel-card frw-shell" aria-labelledby="frw-title">
+    <div class="frw-header">
+        <div>
+            <span class="eyebrow">First-run setup (@(step + 1) of 5)</span>
+            <h1 id="frw-title">@StepTitle</h1>
+        </div>
+        <button type="button" class="btn-modern ghost small" @onclick="SkipAsync">Skip setup</button>
+    </div>
+
+    <div class="frw-steps" role="tablist" aria-label="Setup steps">
+        @for (var i = 0; i < StepLabels.Length; i++)
+        {
+            var idx = i;
+            <button type="button"
+                    role="tab"
+                    aria-selected="@(step == idx ? "true" : "false")"
+                    class="frw-step-pill @(step == idx ? "active" : idx < step ? "done" : "")"
+                    @onclick="() => GoToStep(idx)">
+                <span class="frw-step-num">
+                    @if (idx < step)
+                    {
+                        <Icon Name="check" Size="12" />
+                    }
+                    else
+                    {
+                        @(idx + 1)
+                    }
+                </span>
+                <span>@StepLabels[idx]</span>
+            </button>
+        }
+    </div>
+
+    <div class="frw-body">
+        @if (step == 0)
+        {
+            <p class="frw-lead">
+                Pick how much of MelodyBridge you want to see and choose your look.
+                You can change all of this later in Settings or the sidebar.
+            </p>
+            <div class="frw-mode-grid">
+                <button type="button" class="frw-mode-card @(!advancedMode ? "selected" : "")"
+                        @onclick="() => advancedMode = false">
+                    <strong>Simple</strong>
+                    <span>Playlists, downloads, and problem alerts. Shortest path to music.</span>
+                    <small>Recommended for a few playlists</small>
+                </button>
+                <button type="button" class="frw-mode-card @(advancedMode ? "selected" : "")"
+                        @onclick="() => advancedMode = true">
+                    <strong>Advanced</strong>
+                    <span>Library tools, archive copies, Jellyfin matrix, sync jobs, and full diagnostics.</span>
+                    <small>Best for media-server setups</small>
+                </button>
+            </div>
+
+            <div class="frw-field-group">
+                <label class="frw-label">Theme</label>
+                <div class="frw-chip-row">
+                    @foreach (var mode in ThemeModes)
+                    {
+                        <button type="button"
+                                class="frw-chip @(themePref == mode.Key ? "active" : "")"
+                                @onclick="() => SetThemeAsync(mode.Key)">
+                            @mode.Label
+                        </button>
+                    }
+                </div>
+            </div>
+
+            <div class="frw-field-group">
+                <label class="frw-label">Accent color</label>
+                <div class="frw-chip-row">
+                    @foreach (var swatch in Accents)
+                    {
+                        <button type="button"
+                                class="frw-chip frw-accent-chip @(accent == swatch.Key ? "active" : "")"
+                                data-swatch="@swatch.Key"
+                                @onclick="() => SetAccentAsync(swatch.Key)">
+                            <span class="frw-swatch-dot" style="@($"background:{swatch.Color}")"></span>
+                            @swatch.Label
+                        </button>
+                    }
+                </div>
+            </div>
+        }
+        else if (step == 1)
+        {
+            <p class="frw-lead">
+                Set where MelodyBridge saves downloaded audio and what default quality to request.
+                Extra archive copies and per-playlist rules live on the Library page.
+            </p>
+            <div class="frw-form-grid">
+                <div class="frw-field">
+                    <label for="frw-music-path">Music folder</label>
+                    <input id="frw-music-path" class="input-modern" @bind="musicPath" placeholder="/music" />
+                    <small class="text-muted">Mount point where downloaded files are stored.</small>
+                </div>
+                <div class="frw-field">
+                    <label for="frw-playlist-path">Default playlist export folder</label>
+                    <input id="frw-playlist-path" class="input-modern" @bind="playlistPath" placeholder="/music/playlists" />
+                    <small class="text-muted">Where M3U playlists are written if you use them.</small>
+                </div>
+                <div class="frw-field">
+                    <label for="frw-format">Default format</label>
+                    <select id="frw-format" class="input-modern" @bind="defaultFormat">
+                        <option value="flac">FLAC (lossless)</option>
+                        <option value="opus">Opus (efficient lossy)</option>
+                        <option value="mp3">MP3 (broad compatibility)</option>
+                        <option value="m4a">M4A / AAC</option>
+                    </select>
+                </div>
+                <div class="frw-field">
+                    <label for="frw-bitrate">Default quality / bitrate</label>
+                    <select id="frw-bitrate" class="input-modern" @bind="defaultBitrate">
+                        <option value="lossless">Lossless / Best available</option>
+                        <option value="320">320 kbps</option>
+                        <option value="256">256 kbps</option>
+                        <option value="192">192 kbps</option>
+                        <option value="128">128 kbps</option>
+                    </select>
+                </div>
+            </div>
+            <label class="frw-toggle-row">
+                <input type="checkbox" @bind="playlistFolders" />
+                <span>
+                    <strong>Put each playlist in its own subfolder</strong>
+                    <small>Keeps files organized as <code>@musicPath/&lt;Playlist Name&gt;/</code>.</small>
+                </span>
+            </label>
+            <MountWarning />
+        }
+        else if (step == 2)
+        {
+            <p class="frw-lead">
+                Connect Jellyfin, Plex, or Subsonic in Settings after setup, then pick which
+                playlists and archive copies belong in your structured Jellyfin library from the Library page.
+            </p>
+            <div class="frw-info-box">
+                <strong>Media servers configured now: @mediaServerCount</strong>
+                <p>
+                    You can connect your server right away or skip this and open
+                    <a href="/settings#media-servers">Settings, Media servers</a> later.
+                </p>
+            </div>
+            <label class="frw-toggle-row">
+                <input type="checkbox" @bind="twoWaySyncEnabled" />
+                <span>
+                    <strong>Read favorites and playlist additions back from media servers</strong>
+                    <small>
+                        When you heart a track or add it to a playlist in Jellyfin/Plex/Subsonic,
+                        MelodyBridge imports it back automatically.
+                    </small>
+                </span>
+            </label>
+            @if (twoWaySyncEnabled)
+            {
+                <div class="frw-field frw-narrow">
+                    <label for="frw-sync-interval">Check interval (minutes)</label>
+                    <input id="frw-sync-interval" type="number" min="1" max="120" class="input-modern"
+                           @bind="twoWaySyncIntervalMinutes" />
+                    <small class="text-muted">5 minutes is a balanced default (1 to 120 minutes).</small>
+                </div>
+            }
+        }
+        else if (step == 3)
+        {
+            <p class="frw-lead">
+                Log in to streaming services if you want private playlists, Liked Songs sync,
+                or higher-quality lossless sources. Public playlists work without any login.
+            </p>
+            <div class="frw-status-list">
+                <div class="frw-status-row">
+                    <div>
+                        <strong>Spotify</strong>
+                        <small>@(spotifyConnected ? "Connected" : "Not connected yet")</small>
+                    </div>
+                    <a class="btn-modern ghost small" href="/settings#accounts">Configure</a>
+                </div>
+                <div class="frw-status-row">
+                    <div>
+                        <strong>YouTube / YouTube Music</strong>
+                        <small>@(youtubeConnected ? "Connected" : "Not connected yet")</small>
+                    </div>
+                    <a class="btn-modern ghost small" href="/settings#accounts">Configure</a>
+                </div>
+                <div class="frw-status-row">
+                    <div>
+                        <strong>Apple Music</strong>
+                        <small>@(appleConnected ? "Connected" : "Not connected yet")</small>
+                    </div>
+                    <a class="btn-modern ghost small" href="/settings#accounts">Configure</a>
+                </div>
+            </div>
+            <div class="frw-info-box">
+                <strong>Lossless plugins (Qobuz, Tidal, Deezer, Jumo, Monochrome)</strong>
+                <p>Configure download sources and tokens any time on the <a href="/plugins">Plugins</a> page.</p>
+            </div>
+        }
+        else
+        {
+            <p class="frw-lead">
+                Review your choices below. Click Finish setup to save them and open the dashboard.
+            </p>
+            <dl class="frw-summary">
+                <div><dt>Mode</dt><dd>@(advancedMode ? "Advanced" : "Simple")</dd></div>
+                <div><dt>Theme</dt><dd>@themePref / @accent</dd></div>
+                <div><dt>Music folder</dt><dd><code>@musicPath</code> (@(playlistFolders ? "per-playlist subfolders" : "flat folder"))</dd></div>
+                <div><dt>Default quality</dt><dd>@defaultFormat.ToUpperInvariant() (@defaultBitrate)</dd></div>
+                <div>
+                    <dt>Two-way sync</dt>
+                    <dd>@(twoWaySyncEnabled ? $"On (every {Math.Clamp(twoWaySyncIntervalMinutes, 1, 120)} min)" : "Off")</dd>
+                </div>
+                <div><dt>Media servers</dt><dd>@mediaServerCount connected</dd></div>
+            </dl>
+        }
+    </div>
+
+    <div class="frw-footer">
+        <button type="button" class="btn-modern ghost" disabled="@(step == 0 || saving)" @onclick="PrevStep">
+            Back
+        </button>
+        <div class="flex-actions">
+            @if (step < 4)
+            {
+                <button type="button" class="btn-modern primary" disabled="@saving" @onclick="NextStep">
+                    Next
+                </button>
+            }
+            else
+            {
+                <button type="button" class="btn-modern primary" disabled="@saving" @onclick="FinishAsync">
+                    @(saving ? "Saving..." : "Finish setup")
+                </button>
+            }
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter] public EventCallback OnCompleted { get; set; }
+
+    private int step;
+    private bool saving;
+
+    private bool advancedMode;
+    private string themePref = "auto";
+    private string accent = "teal";
+
+    private string musicPath = "/music";
+    private string playlistPath = "/music/playlists";
+    private bool playlistFolders = true;
+    private string defaultFormat = "flac";
+    private string defaultBitrate = "lossless";
+
+    private bool twoWaySyncEnabled = true;
+    private int twoWaySyncIntervalMinutes = 5;
+
+    private int mediaServerCount;
+    private bool spotifyConnected;
+    private bool youtubeConnected;
+    private bool appleConnected;
+
+    private static readonly string[] StepLabels = ["Mode & Look", "Paths & Quality", "Media Server", "Accounts", "Summary"];
+
+    private static readonly (string Key, string Label)[] ThemeModes =
+    [
+        ("auto", "Auto (system)"),
+        ("light", "Light"),
+        ("dark", "Dark"),
+    ];
+
+    private static readonly (string Key, string Label, string Color)[] Accents =
+    [
+        ("teal", "Teal", "#14B8A6"),
+        ("cyan", "Cyan", "#06B6D4"),
+        ("blue", "Blue", "#3B82F6"),
+        ("green", "Green", "#22C55E"),
+        ("violet", "Violet", "#A855F7"),
+        ("rose", "Rose", "#F43F5E"),
+        ("orange", "Orange", "#F97316"),
+        ("amber", "Amber", "#F59E0B"),
+        ("slate", "Slate", "#64748B"),
+    ];
+
+    private string StepTitle => step switch
+    {
+        0 => "Choose your workspace and look",
+        1 => "Music paths and default quality",
+        2 => "Media server and two-way sync",
+        3 => "Accounts and Liked Songs",
+        _ => "Ready to start",
+    };
+
+    private UiModeService? _uiMode;
+    private AppleMusicAccountProvider? _appleAccount;
+    private SpotifyAccountProvider? _spotifyAccount;
+    private YouTubeAccountProvider? _youtubeAccount;
+    private MediaServerProfileStore? _serverProfiles;
+    private NotificationService? _notifications;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _uiMode = Services.GetService<UiModeService>();
+        _appleAccount = Services.GetService<AppleMusicAccountProvider>();
+        _spotifyAccount = Services.GetService<SpotifyAccountProvider>();
+        _youtubeAccount = Services.GetService<YouTubeAccountProvider>();
+        _serverProfiles = Services.GetService<MediaServerProfileStore>();
+        _notifications = Services.GetService<NotificationService>();
+        if (_uiMode is not null) await _uiMode.EnsureLoadedAsync();
+        advancedMode = _uiMode?.IsAdvanced ?? true;
+        musicPath = await Settings.GetAsync("music_path", "/music");
+        playlistPath = await Settings.GetAsync("playlist_path", "/music/playlists");
+        playlistFolders = await Settings.GetBoolAsync("playlist_folders", true);
+        defaultFormat = await Settings.GetAsync("default_format", "flac");
+        defaultBitrate = await Settings.GetAsync("default_quality", "lossless");
+        twoWaySyncEnabled = await Settings.GetBoolAsync("two_way_sync_enabled", true);
+        var intervalRaw = await Settings.GetAsync("two_way_sync_interval_minutes", "5");
+        if (int.TryParse(intervalRaw, out var parsed))
+            twoWaySyncIntervalMinutes = Math.Clamp(parsed, 1, 120);
+
+        mediaServerCount = _serverProfiles is not null ? (await _serverProfiles.GetAllAsync()).Count : 0;
+
+        try { spotifyConnected = _spotifyAccount is not null && await _spotifyAccount.IsConnectedAsync(); } catch { spotifyConnected = false; }
+        try { youtubeConnected = _youtubeAccount is not null && await _youtubeAccount.IsConnectedAsync(); } catch { youtubeConnected = false; }
+        try { appleConnected = _appleAccount is not null && await _appleAccount.IsConnectedAsync(); } catch { appleConnected = false; }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            themePref = await JS.InvokeAsync<string>("melody.getThemePreference");
+            accent = await JS.InvokeAsync<string>("melody.getAccent");
+            StateHasChanged();
+        }
+        catch { /* JS not ready in prerender */ }
+    }
+
+    private async Task SetThemeAsync(string mode)
+    {
+        themePref = mode;
+        try { await JS.InvokeAsync<string>("melody.setTheme", mode); } catch { }
+    }
+
+    private async Task SetAccentAsync(string value)
+    {
+        accent = value;
+        try { await JS.InvokeVoidAsync("melody.setAccent", value); } catch { }
+    }
+
+    private void GoToStep(int target) => step = Math.Clamp(target, 0, 4);
+    private void NextStep() => step = Math.Min(4, step + 1);
+    private void PrevStep() => step = Math.Max(0, step - 1);
+
+    private async Task SkipAsync()
+    {
+        await Settings.SetAsync("intro_dismissed", "true");
+        await Settings.SetAsync("intro_restarted", "false");
+        await OnCompleted.InvokeAsync();
+    }
+
+    private async Task FinishAsync()
+    {
+        saving = true;
+        try
+        {
+            if (_uiMode is not null)
+                await _uiMode.SetAsync(advancedMode);
+
+            await Settings.SetAsync("music_path", string.IsNullOrWhiteSpace(musicPath) ? "/music" : musicPath.Trim());
+            await Settings.SetAsync("playlist_path", string.IsNullOrWhiteSpace(playlistPath) ? "/music/playlists" : playlistPath.Trim());
+            await Settings.SetAsync("playlist_folders", playlistFolders ? "true" : "false");
+            await Settings.SetAsync("default_format", defaultFormat);
+            await Settings.SetAsync("default_quality", defaultBitrate);
+            await Settings.SetAsync("two_way_sync_enabled", twoWaySyncEnabled ? "true" : "false");
+            await Settings.SetAsync("two_way_sync_interval_minutes", Math.Clamp(twoWaySyncIntervalMinutes, 1, 120).ToString());
+            await Settings.SetAsync("intro_dismissed", "true");
+            await Settings.SetAsync("intro_restarted", "false");
+            _notifications?.Success("Setup saved.");
+            await OnCompleted.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _notifications?.Error($"Could not save setup: {ex.Message}");
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+}
