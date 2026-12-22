@@ -27,7 +27,7 @@ public class LogExporter
         var sb = new StringBuilder();
         sb.AppendLine("───────────────────────────────────────────────────────────────");
         sb.AppendLine("  MelodyBridge: Log Export");
-        sb.AppendLine($"  Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss UTC}");
+        sb.AppendLine($"  Generated: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC");
         sb.AppendLine($"  Entries:   {entries.Count}");
         sb.AppendLine($"  Live cap:  {_collector.MaxEntries} (older warnings and errors are kept)");
         sb.AppendLine("───────────────────────────────────────────────────────────────");

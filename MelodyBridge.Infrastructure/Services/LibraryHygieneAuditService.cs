@@ -42,6 +42,10 @@ public sealed class LibraryHygieneAuditService
         @" \(\d+\)\.[a-z0-9]+$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex DuplicateNameSuffixRegex = new(
+        @" \(\d+\)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".mp3", ".flac", ".opus", ".ogg", ".m4a", ".aac", ".wav", ".webm",
@@ -90,6 +94,21 @@ public sealed class LibraryHygieneAuditService
                      .ToListAsync(ct))
         {
             referencedPaths.Add(cp);
+        }
+        var configuredM3uFolders = new HashSet<string>(FileRelocator.PathComparer);
+        foreach (var jobM3u in await db.SyncJobs.AsNoTracking()
+                     .Where(j => j.M3uOutputPath != null && j.M3uOutputPath != "")
+                     .Select(j => j.M3uOutputPath!)
+                     .ToListAsync(ct))
+        {
+            referencedPaths.Add(jobM3u);
+        }
+        foreach (var ruleFolder in await db.SyncRuleProfiles.AsNoTracking()
+                     .Where(r => r.M3uOutputFolder != null && r.M3uOutputFolder != "")
+                     .Select(r => r.M3uOutputFolder!)
+                     .ToListAsync(ct))
+        {
+            configuredM3uFolders.Add(ruleFolder);
         }
 
         // 1. Missing scan locations
@@ -215,12 +234,18 @@ public sealed class LibraryHygieneAuditService
                              || f.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)))
             {
                 ct.ThrowIfCancellationRequested();
+                var isConfiguredM3u = referencedPaths.Contains(m3u)
+                    || configuredM3uFolders.Any(folder => PlaylistRules.PathIsUnder(m3u, new[] { folder }));
+                if (isConfiguredM3u)
+                {
+                    continue;
+                }
                 items.Add(new HygieneIssueItem(
                     "stale_m3u",
                     m3u,
                     "Playlist file sitting inside the music folder.",
                     SafeFileSize(m3u),
-                    SafeToDelete: !referencedPaths.Contains(m3u)));
+                    SafeToDelete: true));
             }
 
             foreach (var dir in SafeEnumerateDirs(musicPath))
@@ -295,6 +320,21 @@ public sealed class LibraryHygieneAuditService
         {
             referencedPaths.Add(cp);
         }
+        foreach (var jobM3u in await db.SyncJobs.AsNoTracking()
+                     .Where(j => j.M3uOutputPath != null && j.M3uOutputPath != "")
+                     .Select(j => j.M3uOutputPath!)
+                     .ToListAsync(ct))
+        {
+            referencedPaths.Add(jobM3u);
+        }
+        var configuredM3uFolders = (await db.SyncRuleProfiles.AsNoTracking()
+            .Where(r => r.M3uOutputFolder != null && r.M3uOutputFolder != "")
+            .Select(r => r.M3uOutputFolder!)
+            .ToListAsync(ct)).ToArray();
+        var managedRoots = await db.ArchiveProfiles.AsNoTracking()
+            .Where(p => p.Enabled && p.ManagedBy != null && p.RootPath != "")
+            .Select(p => p.RootPath)
+            .ToListAsync(ct);
 
         var deleted = 0;
         var skipped = 0;
@@ -329,10 +369,23 @@ public sealed class LibraryHygieneAuditService
                 }
 
                 var ext = Path.GetExtension(raw);
-                if (AudioExtensions.Contains(ext) && HardLinks.LinkCount(raw) is not > 1)
+                if ((ext.Equals(".m3u", StringComparison.OrdinalIgnoreCase)
+                     || ext.Equals(".m3u8", StringComparison.OrdinalIgnoreCase))
+                    && configuredM3uFolders.Length > 0
+                    && PlaylistRules.PathIsUnder(raw, configuredM3uFolders))
                 {
                     skipped++;
                     continue;
+                }
+                if (AudioExtensions.Contains(ext) && HardLinks.LinkCount(raw) is not > 1)
+                {
+                    var inManagedRoot = managedRoots.Count > 0 && PlaylistRules.PathIsUnder(raw, managedRoots);
+                    var hasHealthySibling = inManagedRoot && HasSiblingAudioInDirectory(raw, referencedPaths);
+                    if (!hasHealthySibling)
+                    {
+                        skipped++;
+                        continue;
+                    }
                 }
 
                 File.Delete(raw);
@@ -349,6 +402,30 @@ public sealed class LibraryHygieneAuditService
             "Library hygiene cleanup finished: {Deleted} removed, {Skipped} skipped safely, {Errors} errors",
             deleted, skipped, errors.Count);
         return (deleted, skipped, errors);
+    }
+
+    private static bool HasSiblingAudioInDirectory(string path, HashSet<string> referencedPaths)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
+        var baseName = StripDuplicateSuffix(Path.GetFileNameWithoutExtension(path));
+        if (baseName.Length == 0) return false;
+        foreach (var other in Directory.EnumerateFiles(dir))
+        {
+            if (FileRelocator.PathComparer.Equals(other, path)) continue;
+            if (!AudioExtensions.Contains(Path.GetExtension(other))) continue;
+            if (!referencedPaths.Contains(other)) continue;
+            var otherBase = StripDuplicateSuffix(Path.GetFileNameWithoutExtension(other));
+            if (string.Equals(otherBase, baseName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static string StripDuplicateSuffix(string name)
+    {
+        var match = DuplicateNameSuffixRegex.Match(name);
+        return match.Success ? name[..match.Index].Trim() : name.Trim();
     }
 
     private static IEnumerable<string> SafeEnumerateFiles(string root)

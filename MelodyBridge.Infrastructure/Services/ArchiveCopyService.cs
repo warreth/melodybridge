@@ -240,7 +240,7 @@ public sealed class ArchiveCopyService
             }
 
             var enabledProfiles = FilterEnabledForPlaylist(
-                await LoadEnabledProfilesAsync(db, ct), playlist);
+                await LoadEnabledProfilesAsync(db, ct), playlist, onlyProfileId);
             (profiles, skippedSelfProfileIds) = SelectProfilesForTrack(
                 enabledProfiles, playlist, selection, archivesOff, publishEnabled,
                 onlyProfileId, track, downloadFolder, playlistFolders);
@@ -373,6 +373,7 @@ public sealed class ArchiveCopyService
                         || string.Equals(sourceFormat, trackFormat, StringComparison.OrdinalIgnoreCase)
                         || (!DedupQuality.IsLosslessFormat(trackFormat) && !DedupQuality.IsLosslessFormat(sourceFormat));
                     var canFallbackToPrimary = skippedSelfProfileIds.Contains(effectiveSourceId)
+                        || playlist is { IsSystemDownloads: true }
                         || (string.Equals(effectiveSourceId, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal)
                             && !string.IsNullOrWhiteSpace(downloadFolder));
                     if (canFallbackToPrimary && formatCompatible)
@@ -398,6 +399,7 @@ public sealed class ArchiveCopyService
                         if (transcoded.Ok && !string.IsNullOrWhiteSpace(transcoded.ArchivePath))
                         {
                             sourcePath = transcoded.ArchivePath;
+                            fileSystemChanged = true;
                         }
                     }
                 }
@@ -702,15 +704,19 @@ public sealed class ArchiveCopyService
     /// ever publishes to its chosen managed library, so its list narrows
     /// to that owner; every other playlist sees the full enabled list.</summary>
     private static List<ArchiveProfileEntity> FilterEnabledForPlaylist(
-        List<ArchiveProfileEntity> enabledProfiles, PlaylistEntity? playlist)
+        List<ArchiveProfileEntity> enabledProfiles, PlaylistEntity? playlist, string? onlyProfileId = null)
     {
         if (playlist is not { IsSystemDownloads: true }) return enabledProfiles;
         var wantedOwner = playlist.DownloadsManagedConnectionId is { Length: > 0 } connectionId
             ? "jellyfin:" + connectionId
             : null;
         return enabledProfiles
-            .Where(profile => wantedOwner is not null
-                && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
+            .Where(profile =>
+                (wantedOwner is not null
+                    && string.Equals(profile.ManagedBy, wantedOwner, StringComparison.Ordinal))
+                || (wantedOwner is null
+                    && onlyProfileId is not null
+                    && string.Equals(profile.Id, onlyProfileId, StringComparison.Ordinal)))
             .ToList();
     }
 
@@ -737,7 +743,7 @@ public sealed class ArchiveCopyService
         else if (archivesOff)
             profiles = profiles.Where(profile => profile.AlwaysInclude).ToList();
 
-        if (playlist is { IsSystemDownloads: false } && !publishEnabled)
+        if (!publishEnabled && onlyProfileId is null)
         {
             profiles = profiles
                 .Where(profile => !profile.AlwaysInclude && profile.ManagedBy is null)

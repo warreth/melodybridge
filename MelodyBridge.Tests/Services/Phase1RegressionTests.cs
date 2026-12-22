@@ -67,9 +67,11 @@ public sealed class Phase1RegressionTests
         var opusPath = Path.Combine(artistDir, "Song.opus");
         var flacPath = Path.Combine(artistDir, "Song.flac");
         var dupPath = Path.Combine(artistDir, "Song (2).opus");
+        var soloUnrefPath = Path.Combine(artistDir, "OnlyCopy.opus");
         await File.WriteAllBytesAsync(opusPath, [1, 2, 3, 4]);
         await File.WriteAllBytesAsync(flacPath, [5, 6, 7, 8]);
         await File.WriteAllBytesAsync(dupPath, [9, 10, 11, 12]);
+        await File.WriteAllBytesAsync(soloUnrefPath, [13, 14, 15, 16]);
 
         var missingScanDir = Path.Combine(_tempDir, "does-not-exist");
 
@@ -107,13 +109,16 @@ public sealed class Phase1RegressionTests
         Assert.That(report.DuplicateSuffixFiles, Is.EqualTo(1));
         Assert.That(report.EmptyFolders, Is.GreaterThanOrEqualTo(1));
 
-        var (deleted, skipped, errors) = await service.DeleteConfirmedAsync([opusPath, flacPath, dupPath, emptyDir]);
+        var (deleted, skipped, errors) = await service.DeleteConfirmedAsync([opusPath, flacPath, dupPath, soloUnrefPath, emptyDir]);
         Assert.That(errors, Is.Empty);
-        Assert.That(deleted, Is.EqualTo(1));
-        Assert.That(skipped, Is.EqualTo(3));
+        // Referenced opusPath and unreferenced soloUnrefPath (no healthy sibling) stay safe;
+        // flacPath, dupPath (siblings of referenced opusPath in managed root), and emptyDir are removed.
+        Assert.That(deleted, Is.EqualTo(3));
+        Assert.That(skipped, Is.EqualTo(2));
         Assert.That(File.Exists(opusPath), Is.True);
-        Assert.That(File.Exists(flacPath), Is.True);
-        Assert.That(File.Exists(dupPath), Is.True);
+        Assert.That(File.Exists(soloUnrefPath), Is.True);
+        Assert.That(File.Exists(flacPath), Is.False);
+        Assert.That(File.Exists(dupPath), Is.False);
         Assert.That(Directory.Exists(emptyDir), Is.False);
     }
 
@@ -216,6 +221,85 @@ public sealed class Phase1RegressionTests
 
         registry.Stop(externalTask.Id);
         Assert.That(externalTask.CancelRequested, Is.True);
+    }
+
+    [Test]
+    public async Task LibraryHygieneAudit_DoesNotFlagConfiguredSyncJobM3uAsStale()
+    {
+        var musicRoot = Path.Combine(_tempDir, "music");
+        Directory.CreateDirectory(musicRoot);
+        var activeM3u = Path.Combine(musicRoot, "Active.m3u");
+        var staleM3u = Path.Combine(musicRoot, "Orphan.m3u");
+        await File.WriteAllTextAsync(activeM3u, "#EXTM3U\n");
+        await File.WriteAllTextAsync(staleM3u, "#EXTM3U\n");
+
+        await using (var db = await _dbFactory.CreateDbContextAsync())
+        {
+            db.DownloaderSettings.Add(new DownloaderSettingEntity { ProviderId = "", Key = "music_path", Value = musicRoot });
+            db.Playlists.Add(new PlaylistEntity { Id = "pl-m3u", Name = "Active", SourceUrl = "https://example.com/pl-m3u" });
+            db.SyncJobs.Add(new SyncJobEntity
+            {
+                Name = "Active M3U",
+                SourceId = "pl-m3u",
+                M3uOutputPath = activeM3u,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LibraryHygieneAuditService(
+            _dbFactory, new SettingsStore(_dbFactory), NullLogger<LibraryHygieneAuditService>.Instance);
+        var report = await service.ScanAsync();
+
+        Assert.That(report.Items.Any(i => i.Category == "stale_m3u" && i.Path == activeM3u), Is.False);
+        Assert.That(report.Items.Any(i => i.Category == "stale_m3u" && i.Path == staleM3u && i.SafeToDelete), Is.True);
+
+        var (deleted, skipped, errors) = await service.DeleteConfirmedAsync([activeM3u, staleM3u]);
+        Assert.That(errors, Is.Empty);
+        Assert.That(deleted, Is.EqualTo(1));
+        Assert.That(skipped, Is.EqualTo(1));
+        Assert.That(File.Exists(activeM3u), Is.True);
+        Assert.That(File.Exists(staleM3u), Is.False);
+    }
+
+    [Test]
+    public async Task JellyfinLibraryReader_TriggerPathRefreshAsync_UsesMediaUpdatedAndMusicOnlyFallback()
+    {
+        JellyfinLibraryReader.ResetScanCooldown();
+        var calls = new List<(HttpMethod Method, string Path)>();
+
+        var handler = new FakeHttpHandler(req =>
+        {
+            var path = req.RequestUri?.PathAndQuery ?? "";
+            calls.Add((req.Method, path));
+            if (path.Contains("/Library/VirtualFolders", StringComparison.OrdinalIgnoreCase))
+            {
+                return JsonResponse("[{\"Name\":\"Music\",\"CollectionType\":\"music\",\"ItemId\":\"music-lib-1\",\"Locations\":[\"/music/jf\"]},{\"Name\":\"Movies\",\"CollectionType\":\"movies\",\"ItemId\":\"movies-1\",\"Locations\":[\"/movies\"]}]");
+            }
+            if (path.Contains("/ScheduledTasks", StringComparison.OrdinalIgnoreCase))
+            {
+                return JsonResponse("[]");
+            }
+            return JsonResponse("{}");
+        });
+
+        using var http = new HttpClient(handler);
+        var reader = new JellyfinLibraryReader(http, NullLogger<JellyfinLibraryReader>.Instance);
+        var conn = new MediaServerConnection("http://jf-path.local", "key", "user-1");
+
+        // Matching path uses POST /Library/Media/Updated without full scan.
+        var okPath = await reader.TriggerPathRefreshAsync(conn, ["/music/jf/Artist/Album/Track.opus"]);
+        Assert.That(okPath, Is.True);
+        Assert.That(calls.Any(c => c.Method == HttpMethod.Post && c.Path.Contains("/Library/Media/Updated", StringComparison.OrdinalIgnoreCase)), Is.True);
+        Assert.That(calls.Any(c => c.Path.Contains("/Library/Refresh", StringComparison.OrdinalIgnoreCase)), Is.False);
+
+        // Non-matching path falls back to Music-only POST /Items/music-lib-1/Refresh, never /Library/Refresh.
+        calls.Clear();
+        var okFallback = await reader.TriggerPathRefreshAsync(conn, ["/other/folder/Track.opus"]);
+        Assert.That(okFallback, Is.True);
+        Assert.That(calls.Any(c => c.Method == HttpMethod.Post && c.Path.Contains("/Items/music-lib-1/Refresh", StringComparison.OrdinalIgnoreCase)), Is.True);
+        Assert.That(calls.Any(c => c.Path.Contains("/Library/Refresh", StringComparison.OrdinalIgnoreCase)), Is.False);
+
+        JellyfinLibraryReader.ResetScanCooldown();
     }
 
     private sealed class FakeExternalTask : IBackgroundTask

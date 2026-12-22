@@ -141,7 +141,7 @@ public sealed class ApiTrackService
             var row = await _store.ImportExistingFileAsync(
                 playlist.Id, ToTrack(match), match.MelodyId!, match.CurrentPath!,
                 requested, TrackOrigins.Api, ct);
-            if (playlist.IsSystem && HasUsablePath(row))
+            if ((playlist.IsSystem || playlist.PublishToMediaServer) && HasUsablePath(row))
                 await _library.PublishTrackAsync(row.Id, ct);
             if (HasUsablePath(row))
             {

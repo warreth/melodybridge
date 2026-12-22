@@ -182,10 +182,14 @@ public sealed class DownloadsLibraryService
                     fileSystemChanged = copyResult.FileSystemChanged;
                     if (queueScan && (fileSystemChanged || fileJustChanged))
                     {
+                        var managedPath = await db.TrackArchiveCopies.AsNoTracking()
+                            .Where(c => c.TrackId == track.Id && c.ProfileId == managed.Id && c.Path != null)
+                            .Select(c => c.Path)
+                            .FirstOrDefaultAsync(ct);
                         // The scan is queued, not awaited: the caller may hold
                         // a download throttle slot, and one slow or offline
                         // server must not stall a whole run.
-                        QueueScan(connectionId);
+                        QueueScan(connectionId, managedPath);
                     }
                 }
                 catch (Exception ex)
@@ -250,14 +254,25 @@ public sealed class DownloadsLibraryService
         return await _archiveProfiles.GetManagedAsync(connectionId, ct);
     }
 
+    private readonly Dictionary<string, HashSet<string>> _pendingPaths = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Starts or coalesces a scan without blocking the caller.
     /// A failure is logged; the scheduled scan is the fallback.</summary>
-    private void QueueScan(string? connectionId)
+    private void QueueScan(string? connectionId, string? managedPath = null)
     {
         if (string.IsNullOrWhiteSpace(connectionId)) return;
         TimeSpan delay;
         lock (_scanGate)
         {
+            if (!string.IsNullOrWhiteSpace(managedPath))
+            {
+                if (!_pendingPaths.TryGetValue(connectionId, out var set))
+                {
+                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    _pendingPaths[connectionId] = set;
+                }
+                set.Add(managedPath);
+            }
             if (!_pendingScans.Add(connectionId))
                 return;
             var now = DateTime.UtcNow;
@@ -276,17 +291,25 @@ public sealed class DownloadsLibraryService
             {
                 if (delay > TimeSpan.Zero)
                     await Task.Delay(delay);
+                List<string> paths;
                 lock (_scanGate)
                 {
                     _pendingScans.Remove(connectionId);
                     _lastScan[connectionId] = DateTime.UtcNow;
+                    if (_pendingPaths.Remove(connectionId, out var set) && set.Count > 0)
+                        paths = set.ToList();
+                    else
+                        paths = new List<string>();
                 }
-                await TriggerScanAsync(connectionId, CancellationToken.None);
+                await TriggerScanAsync(connectionId, paths, CancellationToken.None);
             }
             catch (Exception ex)
             {
                 lock (_scanGate)
+                {
                     _pendingScans.Remove(connectionId);
+                    _pendingPaths.Remove(connectionId);
+                }
                 _logger.LogWarning(ex,
                     "Library scan for connection {ConnectionId} failed", connectionId);
             }
@@ -294,15 +317,29 @@ public sealed class DownloadsLibraryService
     }
 
     /// <summary>Asks the given connection's server to rescan its library.</summary>
-    public async Task TriggerScanAsync(string? connectionId, CancellationToken ct = default)
+    public Task TriggerScanAsync(string? connectionId, CancellationToken ct = default)
+        => TriggerScanAsync(connectionId, null, ct);
+
+    /// <summary>Asks the given connection's server to refresh specific managed paths
+    /// when supported, or its music library otherwise.</summary>
+    public async Task TriggerScanAsync(
+        string? connectionId, IReadOnlyList<string>? managedPaths, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(connectionId)) return;
         var profile = await _profiles.FindAsync(connectionId, ct);
         if (profile is null) return;
         var reader = _readers.For(profile.Kind);
         if (reader is null) return;
-        var ok = await reader.TriggerScanAsync(new MediaServerConnection(
-            profile.BaseUrl, profile.ApiKey, UserIdFor(profile)), ct);
+        var connection = new MediaServerConnection(profile.BaseUrl, profile.ApiKey, UserIdFor(profile));
+        bool ok;
+        if (reader is JellyfinLibraryReader jellyfinReader && managedPaths is { Count: > 0 })
+        {
+            ok = await jellyfinReader.TriggerPathRefreshAsync(connection, managedPaths, ct);
+        }
+        else
+        {
+            ok = await reader.TriggerScanAsync(connection, ct);
+        }
         if (!ok)
         {
             _logger.LogWarning(

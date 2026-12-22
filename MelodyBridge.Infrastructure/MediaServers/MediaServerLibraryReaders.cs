@@ -47,6 +47,14 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
     private static readonly ConcurrentDictionary<string, (string Signature, DateTime LastFullReadUtc)> PlaylistSignatureCache =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private sealed record MusicLibraryInfo(string? ItemId, List<string> Locations);
+
+    private static readonly ConcurrentDictionary<string, (MusicLibraryInfo Info, DateTime CachedAtUtc)> MusicLibraryCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly ConcurrentDictionary<string, int> DeferredScanAttempts =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private static readonly ConcurrentDictionary<string, DateTime> ErrorLogLastUtc =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -56,6 +64,7 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
     }
 
     private static readonly TimeSpan UserIdCacheTtl = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan MusicLibraryCacheTtl = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan PlaylistCatalogTtl = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FullPlaylistRefreshInterval = TimeSpan.FromMinutes(60);
     private static readonly TimeSpan ErrorLogCooldown = TimeSpan.FromSeconds(60);
@@ -89,7 +98,9 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         oldCts.Dispose();
         LastScanTriggered.Clear();
         DeferredScans.Clear();
+        DeferredScanAttempts.Clear();
         UserIdCache.Clear();
+        MusicLibraryCache.Clear();
         PlaylistCatalogCache.Clear();
         PlaylistSignatureCache.Clear();
         ErrorLogLastUtc.Clear();
@@ -297,8 +308,9 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
                     else LastScanTriggered.TryRemove(serverKey, out _);
                 }
             }
+            ScheduleDeferredScan(serverKey, connection, TimeSpan.FromSeconds(25));
             _logger.LogDebug(
-                "Skipping Jellyfin library scan for {BaseUrl}: a scan task is already running",
+                "Jellyfin library scan already running for {BaseUrl}; scheduled follow-up scan",
                 connection.BaseUrl);
             return true;
         }
@@ -313,6 +325,66 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
             }
         }
         return refreshed;
+    }
+
+    /// <summary>
+    /// Triggers a targeted Jellyfin refresh via POST /Library/Media/Updated for
+    /// paths inside a verified Music library root, avoiding full server scans
+    /// across movies/series. Falls back to Music-only refresh or full scan.
+    /// </summary>
+    public async Task<bool> TriggerPathRefreshAsync(
+        MediaServerConnection connection,
+        IReadOnlyList<string> jellyfinPaths,
+        CancellationToken ct = default)
+    {
+        var info = await LoadMusicLibraryInfoAsync(connection, ct);
+        var validUpdates = new List<object>();
+        if (info is not null && info.Locations.Count > 0 && jellyfinPaths.Count > 0)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in jellyfinPaths)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var normalized = NormalizePath(raw);
+                var inMusicRoot = info.Locations.Any(loc =>
+                    string.Equals(normalized, loc, StringComparison.OrdinalIgnoreCase)
+                    || normalized.StartsWith(loc + "/", StringComparison.OrdinalIgnoreCase));
+                if (!inMusicRoot) continue;
+                if (seen.Add(normalized))
+                {
+                    validUpdates.Add(new { Path = normalized, UpdateType = "Created" });
+                    if (validUpdates.Count >= 50) break;
+                }
+            }
+        }
+
+        if (validUpdates.Count > 0)
+        {
+            try
+            {
+                var payload = JsonSerializer.Serialize(new { Updates = validUpdates });
+                using var content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
+                using var request = Request(connection, "Library/Media/Updated", HttpMethod.Post);
+                request.Content = content;
+                using var response = await _http.SendAsync(request, ct);
+                if (response.IsSuccessStatusCode)
+                {
+                    _logger.LogDebug(
+                        "Requested targeted Jellyfin media update for {Count} path(s) on {BaseUrl}",
+                        validUpdates.Count, connection.BaseUrl);
+                    return true;
+                }
+                _logger.LogDebug(
+                    "Targeted Jellyfin media update refused with HTTP {Status}; falling back to library refresh",
+                    (int)response.StatusCode);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Targeted Jellyfin media update failed; falling back to library refresh");
+            }
+        }
+
+        return await TriggerScanAsync(connection, ct);
     }
 
     private void ScheduleDeferredScan(
@@ -337,7 +409,19 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
                 if (resetToken.IsCancellationRequested)
                     return;
                 if (await IsLibraryScanRunningAsync(connection, resetToken))
+                {
+                    var attempts = DeferredScanAttempts.AddOrUpdate(serverKey, 1, (_, c) => c + 1);
+                    if (attempts <= 3)
+                    {
+                        ScheduleDeferredScan(serverKey, connection, TimeSpan.FromSeconds(25));
+                    }
+                    else
+                    {
+                        DeferredScanAttempts.TryRemove(serverKey, out _);
+                    }
                     return;
+                }
+                DeferredScanAttempts.TryRemove(serverKey, out _);
                 await PostLibraryRefreshAsync(serverKey, connection, resetToken);
             }
             catch (OperationCanceledException)
@@ -364,12 +448,16 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
     {
         try
         {
-            using var request = Request(connection, "Library/Refresh", HttpMethod.Post);
+            var info = await LoadMusicLibraryInfoAsync(connection, ct);
+            var route = !string.IsNullOrWhiteSpace(info?.ItemId)
+                ? $"Items/{Uri.EscapeDataString(info.ItemId)}/Refresh?Recursive=true&MetadataRefreshMode=Default&ImageRefreshMode=Default"
+                : "Library/Refresh";
+            using var request = Request(connection, route, HttpMethod.Post);
             using var response = await _http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogInformation(
-                    "Jellyfin library scan was refused with HTTP {Status}", (int)response.StatusCode);
+                    "Jellyfin library scan ({Route}) was refused with HTTP {Status}", route, (int)response.StatusCode);
                 return false;
             }
             lock (CooldownLock)
@@ -380,6 +468,56 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         {
             _logger.LogInformation(ex, "Jellyfin library scan could not be requested");
             return false;
+        }
+    }
+
+    private async Task<MusicLibraryInfo?> LoadMusicLibraryInfoAsync(
+        MediaServerConnection connection, CancellationToken ct)
+    {
+        var cacheKey = $"{NormalizePath(connection.BaseUrl)}\u0000{connection.ApiKey}";
+        if (MusicLibraryCache.TryGetValue(cacheKey, out var cached)
+            && DateTime.UtcNow - cached.CachedAtUtc < MusicLibraryCacheTtl)
+        {
+            return cached.Info;
+        }
+
+        try
+        {
+            var json = await GetJsonAsync(connection, "Library/VirtualFolders", ct);
+            if (json is not { } root || root.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            string? musicItemId = null;
+            var locations = new List<string>();
+            foreach (var vf in root.EnumerateArray())
+            {
+                var collectionType = Text(vf, "CollectionType");
+                if (!string.Equals(collectionType, "music", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                musicItemId ??= Text(vf, "ItemId");
+                if (vf.TryGetProperty("Locations", out var locs) && locs.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var loc in locs.EnumerateArray())
+                    {
+                        if (loc.ValueKind == JsonValueKind.String
+                            && loc.GetString() is { Length: > 0 } path)
+                        {
+                            locations.Add(NormalizePath(path));
+                        }
+                    }
+                }
+            }
+
+            var info = new MusicLibraryInfo(musicItemId, locations.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+            MusicLibraryCache[cacheKey] = (info, DateTime.UtcNow);
+            return info;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not read Jellyfin VirtualFolders for targeted refresh");
+            return null;
         }
     }
 

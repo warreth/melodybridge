@@ -160,7 +160,7 @@
                 publishToMediaServer: include,
                 allowCrossDiskPublishCopy: null);
             row.PublishToMediaServer = include;
-            await ReconcilePlaylistAsync(row.Id);
+            await ReconcilePlaylistAsync(row.Id, backfillMissing: include);
             Notifications.Success($"{row.Name} {(include ? "added to" : "removed from")} Jellyfin library.");
             if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
         }
@@ -201,9 +201,22 @@
         }
     }
 
-    private async Task ReconcilePlaylistAsync(string playlistId)
+    private async Task ReconcilePlaylistAsync(string playlistId, bool backfillMissing = false)
     {
         await using var db = await DbFactory.CreateDbContextAsync();
+        if (backfillMissing)
+        {
+            var downloadedTracks = await db.Tracks
+                .Where(t => t.PlaylistEntityId == playlistId
+                    && (t.DownloadStatus == "downloaded" || t.DownloadStatus == "upgradeable")
+                    && t.CurrentPath != null)
+                .ToListAsync();
+            if (downloadedTracks.Count > 0)
+            {
+                await ArchiveCopies.ArchiveExtraCopiesForTracksAsync(downloadedTracks, db);
+                return;
+            }
+        }
         var melodyIds = await db.Tracks.AsNoTracking()
             .Where(t => t.PlaylistEntityId == playlistId && t.MelodyId != null)
             .Select(t => t.MelodyId!)

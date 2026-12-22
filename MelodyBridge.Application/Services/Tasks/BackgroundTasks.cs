@@ -330,7 +330,10 @@ public sealed class ArchiveBackfillTask(
         foreach (var (profileId, profileName) in profiles)
         {
             ct.ThrowIfCancellationRequested();
-            backfill.Start(profileId, profileName);
+            if (!backfill.Start(profileId, profileName))
+            {
+                return new TaskRunResult("Skipped (another archive backfill is already running).");
+            }
             while (backfill.IsRunning)
             {
                 if (LiveProgress is { } live) progress.Report(live);

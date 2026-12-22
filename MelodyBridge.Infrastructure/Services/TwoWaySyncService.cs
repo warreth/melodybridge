@@ -1145,23 +1145,48 @@ public sealed class TwoWaySyncService
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             var promoted = await db.Tracks.FirstAsync(t => t.Id == promotedTrackId, ct);
-            var copies = await db.TrackArchiveCopies
+            var candidateQuery = db.TrackArchiveCopies
                 .Join(db.Tracks, copy => copy.TrackId, track => track.Id,
                     (copy, track) => new { Copy = copy, Track = track })
                 .Where(entry => entry.Copy.ProfileId == managed.Id
-                    && entry.Copy.Path != null)
-                .ToListAsync(ct);
-            var nonManagedCopyPaths = await db.TrackArchiveCopies.AsNoTracking()
-                .Where(copy => copy.ProfileId != managed.Id && copy.Path != null)
-                .Select(copy => copy.Path!)
-                .ToListAsync(ct);
-            var trackPaths = await db.Tracks.AsNoTracking()
-                .Where(track => track.CurrentPath != null || track.ArchivePath != null)
-                .Select(track => new { track.Id, track.CurrentPath, track.ArchivePath })
-                .ToListAsync(ct);
-            var hardLinks = new HardLinkService();
-            var isAutoManaged = string.IsNullOrWhiteSpace(managed.Format)
-                || string.Equals(ArchiveCopier.NormalizeFormat(managed.Format), "auto", StringComparison.OrdinalIgnoreCase);
+                    && entry.Copy.Path != null);
+            if (!string.IsNullOrWhiteSpace(promoted.MelodyId))
+            {
+                var melodyId = promoted.MelodyId;
+                var titleLower = (promoted.Title ?? string.Empty).ToLower();
+                candidateQuery = candidateQuery.Where(entry =>
+                    entry.Track.MelodyId == melodyId
+                    || (titleLower != "" && entry.Track.Title != null && entry.Track.Title.ToLower() == titleLower));
+            }
+            else if (!string.IsNullOrWhiteSpace(promoted.Title))
+            {
+                var titleLower = promoted.Title.ToLower();
+                candidateQuery = candidateQuery.Where(entry =>
+                    entry.Track.Title != null && entry.Track.Title.ToLower() == titleLower);
+            }
+            var copies = await candidateQuery.ToListAsync(ct);
+            var candidatePaths = copies
+                .Select(c => c.Copy.Path!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            var nonManagedCopyPaths = candidatePaths.Count == 0
+                ? new List<string>()
+                : await db.TrackArchiveCopies.AsNoTracking()
+                    .Where(copy => copy.ProfileId != managed.Id
+                        && copy.Path != null
+                        && candidatePaths.Contains(copy.Path))
+                    .Select(copy => copy.Path!)
+                    .ToListAsync(ct);
+            var trackPaths = candidatePaths.Count == 0
+                ? new List<(int Id, string? CurrentPath, string? ArchivePath)>()
+                : (await db.Tracks.AsNoTracking()
+                    .Where(track => (track.CurrentPath != null && candidatePaths.Contains(track.CurrentPath))
+                        || (track.ArchivePath != null && candidatePaths.Contains(track.ArchivePath)))
+                    .Select(track => new { track.Id, track.CurrentPath, track.ArchivePath })
+                    .ToListAsync(ct))
+                    .Select(x => (x.Id, x.CurrentPath, x.ArchivePath))
+                    .ToList();
+            var managedRoot = managed.RootPath;
 
             foreach (var entry in copies)
             {
@@ -1188,7 +1213,9 @@ public sealed class TwoWaySyncService
                     continue;
                 }
 
-                if (File.Exists(path) && (!isAutoManaged || hardLinks.LinkCount(path) is > 1))
+                if (File.Exists(path)
+                    && !string.IsNullOrWhiteSpace(managedRoot)
+                    && PlaylistRules.PathIsUnder(path, new[] { managedRoot }))
                 {
                     using var pathLock = await PathLockTable.Shared.AcquireAsync(path, ct);
                     try

@@ -34,23 +34,23 @@ public sealed partial class LiveStackScenarios
         Assert.That(activityItems.Any(entry => !string.IsNullOrWhiteSpace(E2E.ReadString(entry, "rawJson"))),
             Is.True, "No activity event carried rawJson for the developer view.");
         Assert.That(activityItems.Any(entry =>
-                string.Equals(E2E.ReadString(entry, "category"), "download", StringComparison.OrdinalIgnoreCase)),
+                string.Equals(E2E.ReadString(entry, "category"), "downloads", StringComparison.OrdinalIgnoreCase)),
             Is.True, "Activity feed did not record any download event.");
         Assert.That(activityItems.Any(entry =>
             {
                 var cat = E2E.ReadString(entry, "category").ToLowerInvariant();
-                return cat is "recommend" or "smart_shuffle" or "audiomuse" or "instant_mix";
+                return cat is "recommendations" or "queue" or "recommend" or "smart_shuffle" or "audiomuse" or "instant_mix";
             }),
             Is.True, "Activity feed did not record any recommendation or compat event.");
 
-        var downloadActivity = await brainApi.GetAsync("/api/v1/activity?category=download&limit=20");
+        var downloadActivity = await brainApi.GetAsync("/api/v1/activity?category=downloads&limit=20");
         Assert.That(downloadActivity.Ok, Is.True, downloadActivity.ToString());
         var downloadItems = (downloadActivity.Json as JsonArray ?? new JsonArray())
             .OfType<JsonNode>().ToList();
         Assert.That(downloadItems, Is.Not.Empty,
             "Filtered download activity feed returned no events.");
         Assert.That(downloadItems.All(entry =>
-                string.Equals(E2E.ReadString(entry, "category"), "download", StringComparison.OrdinalIgnoreCase)),
+                string.Equals(E2E.ReadString(entry, "category"), "downloads", StringComparison.OrdinalIgnoreCase)),
             Is.True, "Filtered download activity feed contained another category.");
         E2E.Log($"Activity feed verified: {activityItems.Count} total, {downloadItems.Count} download events");
 

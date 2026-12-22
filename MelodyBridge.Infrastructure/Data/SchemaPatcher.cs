@@ -513,7 +513,7 @@ public static class SchemaPatcher
             if (playlist.IsSystemDownloads)
             {
                 playlist.UsePlaylistSubfolder = false;
-                playlist.PublishToMediaServer = false;
+                playlist.PublishToMediaServer = !string.IsNullOrWhiteSpace(playlist.DownloadsManagedConnectionId);
                 continue;
             }
 

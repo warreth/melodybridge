@@ -420,6 +420,7 @@ public sealed class ApiV1Controller : ControllerBase
             else if (string.Equals(targetPlaylistId, "liked", StringComparison.OrdinalIgnoreCase))
                 targetPlaylistId = SystemPlaylists.LikedId;
 
+            var managedPaths = new List<string>();
             if (request.BackfillMissing != false)
             {
                 var query = db.Tracks
@@ -432,6 +433,22 @@ public sealed class ApiV1Controller : ControllerBase
                 {
                     await _archiveCopies.ArchiveExtraCopiesForTracksAsync(tracks, db, ct);
                     linked = tracks.Count;
+                    var trackIds = tracks.Select(t => t.Id).ToList();
+                    var managedProfileIds = await db.ArchiveProfiles.AsNoTracking()
+                        .Where(p => p.Enabled && p.ManagedBy != null)
+                        .Select(p => p.Id)
+                        .ToListAsync(ct);
+                    if (managedProfileIds.Count > 0)
+                    {
+                        managedPaths = await db.TrackArchiveCopies.AsNoTracking()
+                            .Where(c => trackIds.Contains(c.TrackId)
+                                && managedProfileIds.Contains(c.ProfileId)
+                                && c.Path != null)
+                            .Select(c => c.Path!)
+                            .Distinct()
+                            .Take(50)
+                            .ToListAsync(ct);
+                    }
                 }
             }
 
@@ -441,7 +458,7 @@ public sealed class ApiV1Controller : ControllerBase
                 {
                     try
                     {
-                        await _downloadsLibrary.TriggerScanAsync(profile.Id, ct);
+                        await _downloadsLibrary.TriggerScanAsync(profile.Id, managedPaths, ct);
                         scanTriggered = true;
                     }
                     catch (Exception ex)
