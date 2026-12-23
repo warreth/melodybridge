@@ -281,10 +281,13 @@ public class YouTubeAccountProvider : IAccountSourceProvider
             var videoId = item.ContentDetails?.VideoId;
             if (string.IsNullOrWhiteSpace(videoId)) continue;
 
+            var rawArtist = item.Snippet?.VideoOwnerChannelTitle ?? item.Snippet?.ChannelTitle;
+            var artist = MelodyBridge.Infrastructure.Services.YouTubeChannelCleaner.Clean(rawArtist);
+
             tracks.Add(new Track
             {
                 Title = item.Snippet?.Title ?? "Unknown",
-                Artist = item.Snippet?.VideoOwnerChannelTitle ?? item.Snippet?.ChannelTitle ?? "Unknown",
+                Artist = string.IsNullOrWhiteSpace(artist) ? "Unknown" : artist,
                 Duration = null,
                 SongID = new SongID(Platform.YouTubeMusic, videoId),
                 PlatformSongID = new SongID(Platform.YouTubeMusic, videoId),
@@ -338,11 +341,14 @@ public class YouTubeAccountProvider : IAccountSourceProvider
                 var videoId = item.ContentDetails?.VideoId;
                 if (string.IsNullOrWhiteSpace(videoId)) continue;
 
+                var rawArtist = item.Snippet?.VideoOwnerChannelTitle
+                                ?? item.Snippet?.ChannelTitle;
+                var artist = MelodyBridge.Infrastructure.Services.YouTubeChannelCleaner.Clean(rawArtist);
+
                 tracks.Add(new Track
                 {
                     Title = item.Snippet?.Title ?? "Unknown",
-                    Artist = item.Snippet?.VideoOwnerChannelTitle
-                             ?? item.Snippet?.ChannelTitle ?? "Unknown",
+                    Artist = string.IsNullOrWhiteSpace(artist) ? "Unknown" : artist,
                     Duration = null,
                     SongID = new SongID(Platform.YouTubeMusic, videoId),
                     PlatformSongID = new SongID(Platform.YouTubeMusic, videoId),

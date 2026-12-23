@@ -217,7 +217,7 @@ internal static class YtDlpProcess
 
             var duration = JsonInt(root, "duration");
             return new UrlTrackMetadata(
-                string.IsNullOrWhiteSpace(artist) ? null : CleanChannelName(artist),
+                string.IsNullOrWhiteSpace(artist) ? null : MelodyBridge.Infrastructure.Services.YouTubeChannelCleaner.Clean(artist),
                 string.IsNullOrWhiteSpace(title) ? null : title.Trim(),
                 duration is > 0 ? TimeSpan.FromSeconds(duration.Value) : null);
         }
@@ -225,21 +225,6 @@ internal static class YtDlpProcess
         {
             return null;
         }
-    }
-
-    /// <summary>Drops the channel decorations YouTube puts around an artist.</summary>
-    private static string CleanChannelName(string artist)
-    {
-        var trimmed = artist.Trim();
-        foreach (var suffix in new[] { " - Topic", "VEVO", " Official", "Official" })
-        {
-            if (trimmed.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-            {
-                var stripped = trimmed[..^suffix.Length].Trim();
-                if (stripped.Length > 0) trimmed = stripped;
-            }
-        }
-        return trimmed;
     }
 
     /// <summary>

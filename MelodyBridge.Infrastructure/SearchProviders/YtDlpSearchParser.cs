@@ -59,7 +59,7 @@ internal static class YtDlpSearchParser
                 && !string.IsNullOrWhiteSpace(ch.GetString()) ? ch.GetString()
                 : SplitArtistFromTitle(hitTitle) ?? artist;
         // Channel decorations are not part of the name.
-        hitArtist = StripChannelDecorations(hitArtist);
+        hitArtist = YouTubeChannelCleaner.Clean(hitArtist);
 
         return new DownloaderSearchHit(
             Title: hitTitle,
@@ -97,25 +97,5 @@ internal static class YtDlpSearchParser
         if (string.IsNullOrWhiteSpace(title)) return null;
         var parts = title.Split(" - ", 2, StringSplitOptions.TrimEntries);
         return parts.Length == 2 && parts[0].Length > 0 ? parts[0] : null;
-    }
-
-    /// <summary>
-    /// Drops the suffixes YouTube glues onto channel names ("RegardVEVO",
-    /// "Regard - Topic", "Regard Official") so the artist inside still
-    /// matches what was requested.
-    /// </summary>
-    private static string StripChannelDecorations(string? artist)
-    {
-        if (string.IsNullOrWhiteSpace(artist)) return artist ?? "";
-        var trimmed = artist.Trim();
-        foreach (var suffix in new[] { " - Topic", "VEVO", " Official", "Official" })
-        {
-            if (trimmed.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-            {
-                var stripped = trimmed[..^suffix.Length].Trim();
-                if (stripped.Length > 0) trimmed = stripped;
-            }
-        }
-        return trimmed;
     }
 }

@@ -138,12 +138,16 @@ public class YouTubeSourceProvider : ISourceProvider
                         ? entryUrl
                         : location(id);
 
+                    var rawArtist = GetString(entry, "uploader")
+                        ?? GetString(entry, "channel");
+                    var artist = platform == Platform.YouTubeMusic
+                        ? YouTubeChannelCleaner.Clean(rawArtist)
+                        : rawArtist?.Trim() ?? string.Empty;
+
                     tracks.Add(new Track
                     {
                         Title = GetString(entry, "title") ?? "Unknown",
-                        Artist = GetString(entry, "uploader")
-                            ?? GetString(entry, "channel")
-                            ?? "Unknown",
+                        Artist = string.IsNullOrWhiteSpace(artist) ? "Unknown" : artist,
                         Duration = duration,
                         SongID = new SongID(platform, id),
                         PlatformSongID = new SongID(platform, id),

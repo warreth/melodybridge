@@ -178,4 +178,58 @@ public class YouTubeSourceProviderTests
             () => YouTubeSourceProvider.ParsePlaylistJson("not json at all", "https://x/y?list=PL3"),
             Throws.TypeOf<InvalidOperationException>().With.Message.Contains("unreadable JSON"));
     }
+
+    [TestCase("Artist Name - Topic", "Artist Name")]
+    [TestCase("Artist Name - topic", "Artist Name")]
+    [TestCase("RegardVEVO", "Regard")]
+    [TestCase("Artist Official", "Artist")]
+    [TestCase("Taylor Swift Official - Topic", "Taylor Swift")]
+    [TestCase("Topic", "Topic")]
+    [TestCase("Official", "Official")]
+    [TestCase("VEVO", "VEVO")]
+    [TestCase("   ", "")]
+    [TestCase(null, "")]
+    public void YouTubeChannelCleaner_StripsDecorationsSafely(string? input, string expected)
+    {
+        Assert.That(YouTubeChannelCleaner.Clean(input), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void ParsePlaylistJson_YouTubeTopicAndVevoChannels_AreCleaned()
+    {
+        var playlist = YouTubeSourceProvider.ParsePlaylistJson("""
+            {
+              "id": "PL999",
+              "title": "Topic Mix",
+              "entries": [
+                {"id": "a1", "title": "Song One", "uploader": "Daft Punk - Topic", "duration": 200},
+                {"id": "b2", "title": "Song Two", "channel": "RegardVEVO", "duration": 180},
+                {"id": "c3", "title": "Song Three", "uploader": "Artist Official - Topic", "duration": 190}
+              ]
+            }
+            """, "https://www.youtube.com/playlist?list=PL999");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(playlist.Tracks![0].Artist, Is.EqualTo("Daft Punk"));
+            Assert.That(playlist.Tracks[1].Artist, Is.EqualTo("Regard"));
+            Assert.That(playlist.Tracks[2].Artist, Is.EqualTo("Artist"));
+        });
+    }
+
+    [Test]
+    public void ParseFlatPlaylist_SoundCloud_DoesNotStripYouTubeSuffixes()
+    {
+        var playlist = YouTubeSourceProvider.ParseFlatPlaylist("""
+            {
+              "id": "SC1",
+              "title": "SC Mix",
+              "entries": [
+                {"id": "s1", "title": "Track", "uploader": "Band - Topic", "duration": 150}
+              ]
+            }
+            """, "https://soundcloud.com/user/sets/mix", Platform.Soundcloud, id => $"https://soundcloud.com/t/{id}");
+
+        Assert.That(playlist.Tracks![0].Artist, Is.EqualTo("Band - Topic"));
+    }
 }
