@@ -495,6 +495,18 @@ The Library page splits scan locations into two groups. `Music folders` holds us
 
 The promotion path builds one local index per poll and checks quality, `ReviewKind` and archive roots before linking. A match links through `TrackLinker.TryLinkAsync` with dedup forced on and downloads nothing; a pending, failed or low-quality target row is reused. A mismatch sets `SkipDedup` and `AutoUpgradeAttempted = true` before the one automatic `DownloadTrackAsync`, so a failed attempt becomes a normal failed row in Needs attention and a later poll finds it through the external item id or recording key. On success the service writes the new managed link first, verifies it, removes the old copies only after that, invalidates the Jellyfin library cache, asks for a scan and waits with a bounded retry for the new path. It then republishes only jobs that target the same connection. Liked Songs without a job use `IMediaServerFavoriteWriter` for just the changed heart, so no "Liked Songs" playlist is created. A failed link or republish leaves the old link intact and writes a warning that Needs attention shows. A complete read that no longer lists a row the poller created removes it and writes a `SyncTombstones` row; a missing playlist or a failed page is incomplete and never removes local rows. Favorites from a connection with **Read hearts back** on land in the built-in Liked Songs playlist; a legacy imported Liked playlist keeps polling until it is migrated. `TwoWaySyncBackgroundService` runs the poll, default every five minutes, and both the global `two_way_sync_enabled` setting and the playlist's `TwoWaySyncEnabled` flag can stop it. An upgraded v1.14.0 database starts with both the global switch and the per-playlist flag off.
 
+## Multi-source playlists
+
+Regular playlists reuse the same `PlaylistSources` and `PlaylistTrackSources` tables as Liked Songs. `PlaylistSourcesService` lazily seeds the primary source when a second source is attached or synced, canonicalizes URLs to prevent duplicate tracking-param links, matches shared recordings across providers, and attaches newly inserted track claims directly using EF-assigned primary keys. `PlaylistSnapshots.SaveSnapshotAsync` checks for multi-source provenance before reconciling so re-importing a primary source URL never removes tracks owned by sibling sources. When removing a primary source, `PlatformForProvider` and `DisplayProvider` cover all 8 providers (`spotify`, `youtube`, `applemusic`, `tidal`, `qobuz`, `deezer`, `soundcloud`, `listenbrainz`). `YouTubeChannelCleaner` strips trailing YouTube decorations (`- Topic`, `VEVO`, `Official`) across `YouTubeSourceProvider`, `YouTubeAccountProvider`, `YtDlpSearchParser`, and `YtDlpProcess` while leaving SoundCloud untouched.
+
+## Spotify write-back (opt-in)
+
+`SpotifyWriteBackService` pushes a playlist or Liked Songs back to Spotify through `SpotifyWebWriteClient` (Pathfinder GraphQL and `spclient`) using the saved `sp_dc` cookie. It stays strictly separate from official read-only Spotify OAuth. `SpotifyWebSession` keys its cached access token by cookie hash so cookie changes never reuse a previous account's token, and `SpotifyWebWriteClient.ForgetSession()` clears it immediately on disconnect or replacement. Requests are paced (150 ms default), retry HTTP 429 up to twice, and validate mutation `__typename` union errors. Resolved track matches are persisted in `SpotifyTrackMatches` inside a `finally` block so mid-run failures keep earlier lookups. Safety guards block zero-match pushes, incomplete Mirror reads, and removals exceeding 50 tracks or 25% of the remote playlist unless explicitly confirmed once.
+
+## Library hygiene audit
+
+`LibraryHygieneAuditService` runs read-only scans across `music_path`, scan locations, enabled archive roots, and managed Jellyfin roots without following symlinks or reparse points. It flags missing scan folders, dual FLAC/Opus copies in managed folders, duplicate `(2)` suffixes, unknown artist/album folders, stale M3U files, stale temp/partial files (`*.part`, `*.ytdl`, `*.tmp`, and `.mb-old-<nonce>` backups older than 24 hours with no active download), and empty folders. `DeleteConfirmedAsync` skips protected roots, symlinks, and referenced paths, and re-checks hardlink counts immediately before each audio file deletion so selecting multiple links of the same recording in one batch never removes the last copy.
+
 ## Background tasks
 
 The Tasks page (`/tasks`) lists the background jobs behind the same
@@ -502,6 +514,7 @@ The Tasks page (`/tasks`) lists the background jobs behind the same
 service and runs the same method its scheduler runs: full library scan,
 Downloads cleanup, two-way sync, auto sync (one forced pass over every
 enabled playlist, through `AutoSyncBackgroundService.RunCycleAsync`),
+Spotify write-back (`SpotifyWriteBackTask`, key `spotify-writeback`),
 file name rename, archive backfill and attention repair. The registry
 owns one run per task at a time, cooperative stop through a per-run
 token, and the outcome recorded when a run ends. Watcher loops (the
@@ -885,7 +898,9 @@ Registers core services: `DownloadManager`, `SyncEngine`, library scanner, M3U g
 - `ScanSchedulingBackgroundService`: scheduled library path scans
 - `SyncJobSchedulingBackgroundService`: runs sync jobs whose schedule (preset or cron) is due; jobs only run while the app runs. A never-run job is anchored at `SyncJobs.CreatedAt`, so a new scheduled job first runs at its next fire (a job created while the app was off catches up), and the Sync jobs card shows that next run
 - `DataChangeTracker`: a process-wide write stamp; every store write bumps it and the playlist page reloads when it moved, so changes made by another circuit or a background pass reach an open page without polling the database every second
-- `SpotifySourceProvider`, `YouTubeSourceProvider`: playlist sources
+- `SpotifySourceProvider`, `YouTubeSourceProvider`, `YouTubeChannelCleaner`: playlist sources and YouTube channel normalization
+- `PlaylistSourcesService`: multi-source provenance merging, canonical URL checks, safe removal
+- `SpotifyWebWriteClient`, `SpotifyWriteBackService`, `SpotifyWriteBackTask`: opt-in `sp_dc` write-back with safety guards and scheduling
 
 ### `AddMediaServerSyncs()`
 

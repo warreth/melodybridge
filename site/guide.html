@@ -122,7 +122,8 @@
         <section class="guide-section" id="accounts">
           <h2>Accounts and sources</h2>
           <p>Public Spotify and YouTube links work without a login. A source account adds private playlists, saved songs and a wider search.</p>
-          <p>Open <strong>Settings, Accounts</strong> for Spotify, YouTube, Apple Music, Tidal, Qobuz and Deezer. Web sessions for Spotify and Apple are unofficial: they use a browser cookie you copy in. Public links need none of that.</p>
+          <p>Open <strong>Settings, Accounts</strong> for official Spotify and YouTube logins or optional browser cookie sessions (Spotify <code>sp_dc</code> and Apple Music <code>media-user-token</code>). Setup steps and redirect URIs stay tucked inside each card's guide. Public links work without any account.</p>
+          <p>Connections are read-only by default. A saved Spotify <code>sp_dc</code> cookie also enables optional per-playlist write-back (see <a href="#spotify-writeback">Spotify write-back</a> below).</p>
           <p>Open <strong>Plugins</strong> to set which download sources are enabled and in what order. The waterfall tries them from top to bottom and stops at the first file that passes your quality bar.</p>
 
           <h3 id="qobuz">Qobuz</h3>
@@ -168,7 +169,12 @@
           <h2>Library and archives</h2>
           <p>Every playlist downloads into its own folder under the music path. The file carries a <code>MELODY_ID</code> tag that ties it to its row, so a re-added playlist finds the music instead of downloading it again. The library scan runs at startup and after every change, and repairs file links it can prove.</p>
           <p><strong>Hardlink duplicates</strong> is optional. When the same recording already exists in the right quality, a second playlist gets a hard link to the same bytes. A different quality pauses the track for a choice instead of guessing. On a different drive the file downloads normally.</p>
-          <p><strong>Archive copies</strong> give a download a second home. Set a default archive folder and format under Settings, Default paths, or add named profiles on the Library page. Copies are local ffmpeg conversions from the one download, so a FLAC archive and an Opus stream copy do not mean two internet fetches. A managed Jellyfin library can keep its own album layout from the same files. A new playlist starts with no archive destinations; pick them on the playlist page or in the import dialog. If the download folder is the archive folder, the download is the archive copy and no second copy is written. Archive formats are not a transcode target for downloads.</p>
+          <p><strong>Library audit</strong> on the Library page runs a read-only check for missing scan folders, duplicate <code>(2)</code> files, dual FLAC/Opus files in managed Jellyfin folders, unknown artist/album tags, stale M3U files, stale partial or temporary download files older than 24 hours, and empty folders. Symlinks and configured root folders are never removed, and batch cleanup re-checks hardlink counts before each delete so the last copy of a song is kept.</p>
+          <p><strong>Archive copies</strong> give a download a second home. Set a default archive folder and format or add named profiles on the Library page. Copies are local ffmpeg conversions from the one download, so a FLAC archive and an Opus stream copy do not mean two internet fetches. A managed Jellyfin library can keep its own album layout from the same files. A new playlist starts with no archive destinations; pick them on the playlist page or in the import dialog. If the download folder is the archive folder, the download is the archive copy and no second copy is written. Archive formats are not a transcode target for downloads.</p>
+
+          <h3 id="multi-source">Multi-source playlists</h3>
+          <p>Open any regular playlist's <strong>Sources</strong> panel to attach additional Spotify, YouTube, Apple Music, Tidal, Qobuz, Deezer, SoundCloud or ListenBrainz playlist URLs to the same local playlist. Shared recordings deduplicate into one row carrying badges for every source that claims it, so each file is downloaded once.</p>
+          <p>Duplicate URLs are compared after stripping tracking parameters such as <code>si</code> and <code>utm_*</code>. Sync mode applies per playlist (<strong>Additive</strong> keeps tracks removed upstream; <strong>Mirror</strong> removes only tracks no longer claimed by any source or local pin). Removing a source keeps all tracks by default; choose to drop exclusive tracks only when you want them cleaned from the playlist. Audio files on disk are never deleted by source removal.</p>
         </section>
 
         <section class="guide-section" id="liked">
@@ -183,11 +189,20 @@
           <p>For Jellyfin and Subsonic servers, a small poller runs every five minutes. New items on the server become local rows. A song the server marks as a favorite lands in Liked Songs. A heart you remove in MelodyBridge is sent back to the server.</p>
           <p>An existing row that a server favorite touches is pinned, so a later cleanup does not take it away. If the server already has a file at a lower quality, MelodyBridge may upgrade that row once; it never replaces a file silently on every sync.</p>
           <p>Plex heart sync is not available yet. Plex playlists and publication work normally.</p>
+
+          <h3 id="spotify-writeback">Spotify write-back (opt-in)</h3>
+          <p>With a saved Spotify <code>sp_dc</code> cookie in <strong>Settings, Accounts</strong>, each regular playlist and Liked Songs can optionally push tracks back to Spotify. Write-back stays off until you enable it on that playlist.</p>
+          <ul>
+            <li><strong>Target modes:</strong> create a new private playlist, push to an existing playlist you own, or sync Liked Songs.</li>
+            <li><strong>Push modes:</strong> <strong>Additive</strong> only adds missing tracks; <strong>Mirror</strong> also removes tracks absent locally.</li>
+            <li><strong>Safety guards:</strong> Mirror pushes abort on incomplete remote reads, zero-match runs, or deletions above 50 tracks or 25% of the remote playlist unless you confirm once from the preview banner.</li>
+            <li><strong>Preview and schedule:</strong> click <strong>Preview changes</strong> before pushing, even before saving settings. Enabled targets can push automatically on their configured interval (15 minutes to 7 days) through the <code>spotify-writeback</code> background task.</li>
+          </ul>
         </section>
 
         <section class="guide-section" id="publishing">
           <h2>Publishing</h2>
-          <p>Publishing has two parts. A <strong>media server connection</strong> holds one Jellyfin, Plex or Subsonic server URL and its credentials, under Settings, Media servers. A <strong>publish profile</strong> adds the playlist name, the source copy and the path rules for one destination.</p>
+          <p>Publishing has two parts. A <strong>media server connection</strong> holds one Jellyfin, Plex or Subsonic server URL and its credentials, managed from the modal editor in Settings, Media servers. A <strong>publish profile</strong> adds the playlist name, the source copy and optional path rules for one destination.</p>
           <p>Open <strong>Sync jobs</strong>, create a job and tick one or more publish profiles. One job can write an M3U file and push the same playlist to Jellyfin, Plex and Navidrome. Each destination keeps its own naming, so changing the M3U player's mount does not change what Jellyfin sees.</p>
           <p>The playlist page shows the cached cover sent to each configured Jellyfin server. A refused upload is reported per server and does not fail the publish. Removing the local cover leaves the Jellyfin image in place until the next publish, and a publish without a cover does not delete it.</p>
           <ul>

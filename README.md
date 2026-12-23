@@ -3,8 +3,10 @@
 # MelodyBridge
 
 Self-hosted music toolbox: fetch playlists from Spotify, YouTube and other
-sources, download the tracks through a plugin waterfall, and publish them as
-M3U, Jellyfin, Plex or Navidrome playlists.
+sources (even combining multiple sources in one playlist), download the tracks
+through a plugin waterfall, and publish them as M3U, Jellyfin, Plex or
+Navidrome playlists. Optional Spotify write-back can push curated playlists and
+Liked Songs back to Spotify.
 
 <p align="center">
   <a href="https://github.com/warreth/melodybridge/pkgs/container/melodybridge"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fipitio.github.io%2Fbackage%2Fwarreth%2Fmelodybridge%2Fmelodybridge.json&query=%24.downloads&label=Total%20Docker%20downloads&color=blue" alt="Total Docker downloads"></a>
@@ -33,7 +35,8 @@ before exposing either app externally).
 ## Documentation
 
 - [Guide](https://melodybridge.app/guide.html): Docker, modes, accounts,
-  downloads, Liked Songs, sync and publishing.
+  multi-source playlists, downloads, Liked Songs, two-way sync, Spotify
+  write-back and publishing.
 - [API](https://melodybridge.app/api.html): the `/api/v1` contract.
 - [Developer guide](docs/developer.md): architecture, plugin interfaces and
   testing rules.
