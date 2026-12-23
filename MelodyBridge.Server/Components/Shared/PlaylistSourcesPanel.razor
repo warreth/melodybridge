@@ -475,10 +475,10 @@
         get
         {
             var attachedUrls = sources
-                .Select(s => s.Source.SourceUrl)
+                .Select(s => PlaylistSourcesService.CanonicalizeSourceUrl(s.Source.SourceUrl))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             return accountPlaylists
-                .Where(o => !attachedUrls.Contains(o.SourceUrl))
+                .Where(o => !attachedUrls.Contains(PlaylistSourcesService.CanonicalizeSourceUrl(o.SourceUrl)))
                 .Where(o => string.IsNullOrWhiteSpace(pickerFilter)
                     || o.Playlist.Name.Contains(pickerFilter, StringComparison.OrdinalIgnoreCase)
                     || o.ProviderName.Contains(pickerFilter, StringComparison.OrdinalIgnoreCase))
@@ -581,16 +581,5 @@
            && (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase));
 
-    private static string ProviderLabel(string provider) => provider.ToLowerInvariant() switch
-    {
-        "spotify" => "Spotify",
-        "youtube" => "YouTube Music",
-        "applemusic" => "Apple Music",
-        "tidal" => "Tidal",
-        "qobuz" => "Qobuz",
-        "deezer" => "Deezer",
-        "soundcloud" => "SoundCloud",
-        "listenbrainz" => "ListenBrainz",
-        _ => "Playlist",
-    };
+    private static string ProviderLabel(string provider) => PlaylistSourcesService.DisplayProvider(provider);
 }

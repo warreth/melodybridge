@@ -300,10 +300,12 @@ public sealed class PlaylistSourcesService
                 if (playlist.IsSystem)
                     throw new InvalidOperationException("Built-in system playlists use their dedicated Sources panel.");
 
-                var duplicate = await checkDb.PlaylistSources.AsNoTracking()
-                    .AnyAsync(s => s.PlaylistEntityId == playlistId
-                        && s.SourceUrl.ToLower() == trimmedUrl.ToLower(), ct);
-                if (duplicate)
+                var normalizedIncoming = CanonicalizeSourceUrl(trimmedUrl);
+                var existingUrls = await checkDb.PlaylistSources.AsNoTracking()
+                    .Where(s => s.PlaylistEntityId == playlistId)
+                    .Select(s => s.SourceUrl)
+                    .ToListAsync(ct);
+                if (existingUrls.Any(u => string.Equals(CanonicalizeSourceUrl(u), normalizedIncoming, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidOperationException("That playlist source is already linked here.");
             }
 
@@ -473,7 +475,9 @@ public sealed class PlaylistSourcesService
                 }
             }
 
-            var status = failed > 0 && synced == 0 ? SyncStatus.Failed : SyncStatus.Completed;
+            var status = failed > 0 && synced == 0
+                ? SyncStatus.Failed
+                : (failed > 0 || warnings.Count > 0 ? SyncStatus.CompletedWithWarning : SyncStatus.Completed);
             var combinedWarning = errors.Concat(warnings).ToList();
             await MarkPlaylistWarningAsync(
                 playlistId,
@@ -600,7 +604,8 @@ public sealed class PlaylistSourcesService
                         if (nextSource is not null)
                         {
                             playlist.SourceUrl = nextSource.SourceUrl;
-                            playlist.SourcePlatform = LikedSongsService.PlatformFor(nextSource.Provider);
+                            playlist.SourcePlatform = PlatformForProvider(nextSource.Provider);
+                            playlist.ExternalId = ExtractExternalId(nextSource.SourceUrl);
                         }
                     }
                     await db.SaveChangesAsync(ct);
@@ -701,6 +706,7 @@ public sealed class PlaylistSourcesService
                 .ToHashSet(StringComparer.Ordinal);
 
             var matchedRowIds = new HashSet<int>();
+            var newTrackClaims = new List<(TrackEntity Entity, string? ExternalId)>();
             var position = rows.Count == 0 ? 0 : rows.Max(r => r.Position ?? 0) + 1;
 
             for (var index = 0; index < incoming.Count; index++)
@@ -723,6 +729,7 @@ public sealed class PlaylistSourcesService
                     db.Tracks.Add(mapped);
                     LikedSongsService.AddIndex(mapped, byMelody, byIsrc, byMbid, byTitleArtist);
                     rows.Add(mapped);
+                    newTrackClaims.Add((mapped, mapped.ExternalId));
                     match = mapped;
                     added++;
                 }
@@ -735,7 +742,11 @@ public sealed class PlaylistSourcesService
                     match.Album ??= mapped.Album;
                     match.AlbumArtist ??= mapped.AlbumArtist;
                     match.CoverUrl ??= mapped.CoverUrl;
-                    match.ExternalId ??= mapped.ExternalId;
+                    if (match.ExternalId is null && mapped.ExternalId is not null)
+                    {
+                        match.ExternalId = mapped.ExternalId;
+                        match.ExternalPlatform ??= platform.ToString();
+                    }
                     match.DurationMs ??= mapped.DurationMs;
                     merged++;
                 }
@@ -816,13 +827,35 @@ public sealed class PlaylistSourcesService
 
             await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
 
-            // Attach claims for newly inserted tracks (which now have primary keys).
-            await LinkNewClaimsAsync(db, playlistId, source.Id, incoming, platform, ct);
+            // Attach claims directly using the EF-assigned primary keys of newly inserted tracks.
+            if (newTrackClaims.Count > 0)
+            {
+                var seenNewIds = new HashSet<int>();
+                foreach (var (entity, extId) in newTrackClaims)
+                {
+                    if (entity.Id == 0 || !seenNewIds.Add(entity.Id)) continue;
+                    if (linkedByTrack.ContainsKey(entity.Id)) continue;
+                    db.PlaylistTrackSources.Add(new PlaylistTrackSourceEntity
+                    {
+                        TrackId = entity.Id,
+                        PlaylistSourceId = source.Id,
+                        ExternalId = extId,
+                    });
+                }
+                if (db.ChangeTracker.HasChanges())
+                    await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
+            }
+
+            var syncWarning = fetched.Warning;
+            if (string.IsNullOrWhiteSpace(syncWarning) && !complete && fetched.TrackCount is > 0)
+                syncWarning = $"partial fetch: got {incoming.Count} of {fetched.TrackCount} tracks";
 
             playlist.TrackCount = await db.Tracks.CountAsync(t => t.PlaylistEntityId == playlistId, ct);
             playlist.LastSyncAt = DateTime.UtcNow;
-            playlist.LastSyncStatus = SyncStatus.Completed;
-            playlist.SyncWarning = fetched.Warning;
+            playlist.LastSyncStatus = !complete || !string.IsNullOrWhiteSpace(syncWarning)
+                ? SyncStatus.CompletedWithWarning
+                : SyncStatus.Completed;
+            playlist.SyncWarning = syncWarning;
             await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
         }
 
@@ -856,81 +889,13 @@ public sealed class PlaylistSourcesService
             }
         }
 
-        await MarkSourceAsync(source.Id, fetched.Warning, ct);
+        var reportedWarning = fetched.Warning;
+        if (string.IsNullOrWhiteSpace(reportedWarning) && !complete && fetched.TrackCount is > 0)
+            reportedWarning = $"partial fetch: got {incoming.Count} of {fetched.TrackCount} tracks";
+        await MarkSourceAsync(source.Id, reportedWarning, ct);
         _changes?.Bump();
         return new PlaylistSourceSyncResult(
-            source.Id, source.DisplayName, added, merged, removed, filesReused, complete, fetched.Warning);
-    }
-
-    private static async Task LinkNewClaimsAsync(
-        MelodyBridgeDbContext db,
-        string playlistId,
-        string sourceId,
-        IReadOnlyList<Track> incoming,
-        Platform platform,
-        CancellationToken ct)
-    {
-        var rows = await db.Tracks.AsNoTracking()
-            .Where(t => t.PlaylistEntityId == playlistId)
-            .ToListAsync(ct);
-        var byExternal = rows
-            .Where(r => !string.IsNullOrWhiteSpace(r.ExternalId))
-            .GroupBy(r => r.ExternalId!, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        var byMelody = rows
-            .Where(r => !string.IsNullOrWhiteSpace(r.MelodyId))
-            .GroupBy(r => r.MelodyId!, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        var byIsrc = rows
-            .Where(r => !string.IsNullOrWhiteSpace(r.Isrc))
-            .GroupBy(r => MelodyIds.NormalizeIsrc(r.Isrc), StringComparer.OrdinalIgnoreCase)
-            .Where(g => g.Key.Length > 0)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-        var byMbid = rows
-            .Where(r => !string.IsNullOrWhiteSpace(r.RecordingMbid))
-            .GroupBy(r => r.RecordingMbid!.Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-        var byTitleArtist = rows
-            .Where(r => !string.IsNullOrWhiteSpace(r.Title) && !string.IsNullOrWhiteSpace(r.Artist))
-            .GroupBy(r => $"{r.Artist!.Trim().ToLowerInvariant()}|{r.Title!.Trim().ToLowerInvariant()}", StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        var existingLinks = (await db.PlaylistTrackSources.AsNoTracking()
-            .Where(l => l.PlaylistSourceId == sourceId)
-            .Select(l => l.TrackId)
-            .ToListAsync(ct))
-            .ToHashSet();
-
-        foreach (var track in incoming)
-        {
-            var extId = track.PlatformSongID?.ID ?? track.SongID?.ID;
-            TrackEntity? row = null;
-            if (!string.IsNullOrWhiteSpace(extId))
-                byExternal.TryGetValue(extId, out row);
-            if (row is null)
-            {
-                var mapped = PlaylistRules.MapTrack(track, platform, playlistId, 0);
-                if (!string.IsNullOrWhiteSpace(mapped.MelodyId))
-                    byMelody.TryGetValue(mapped.MelodyId, out row);
-                if (row is null && !string.IsNullOrWhiteSpace(mapped.Isrc))
-                    byIsrc.TryGetValue(MelodyIds.NormalizeIsrc(mapped.Isrc), out row);
-                if (row is null && !string.IsNullOrWhiteSpace(mapped.RecordingMbid))
-                    byMbid.TryGetValue(mapped.RecordingMbid.Trim(), out row);
-                if (row is null && !string.IsNullOrWhiteSpace(mapped.Title) && !string.IsNullOrWhiteSpace(mapped.Artist))
-                    byTitleArtist.TryGetValue($"{mapped.Artist.Trim().ToLowerInvariant()}|{mapped.Title.Trim().ToLowerInvariant()}", out row);
-            }
-            if (row is null || existingLinks.Contains(row.Id)) continue;
-
-            db.PlaylistTrackSources.Add(new PlaylistTrackSourceEntity
-            {
-                TrackId = row.Id,
-                PlaylistSourceId = sourceId,
-                ExternalId = extId,
-            });
-            existingLinks.Add(row.Id);
-        }
-
-        if (db.ChangeTracker.HasChanges())
-            await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
+            source.Id, source.DisplayName, added, merged, removed, filesReused, complete, reportedWarning);
     }
 
     private static async Task<List<PlaylistSourceSummary>> BuildSummariesAsync(
@@ -1051,6 +1016,88 @@ public sealed class PlaylistSourcesService
             return "applemusic";
         }
         return "playlist";
+    }
+
+    public static Platform PlatformForProvider(string? provider) => (provider ?? string.Empty).ToLowerInvariant() switch
+    {
+        "spotify" => Platform.Spotify,
+        "youtube" => Platform.YouTubeMusic,
+        "applemusic" => Platform.AppleMusic,
+        "tidal" => Platform.Tidal,
+        "qobuz" => Platform.Qobuz,
+        "deezer" => Platform.Deezer,
+        "soundcloud" => Platform.Soundcloud,
+        "amazonmusic" => Platform.AmazonMusic,
+        _ => Platform.Unknown,
+    };
+
+    public static string DisplayProvider(string? provider) => (provider ?? string.Empty).ToLowerInvariant() switch
+    {
+        "spotify" => "Spotify",
+        "youtube" => "YouTube Music",
+        "applemusic" => "Apple Music",
+        "tidal" => "Tidal",
+        "qobuz" => "Qobuz",
+        "deezer" => "Deezer",
+        "soundcloud" => "SoundCloud",
+        "listenbrainz" => "ListenBrainz",
+        _ => "Playlist",
+    };
+
+    public static string CanonicalizeSourceUrl(string? url)
+    {
+        var trimmed = (url ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return string.Empty;
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return trimmed.TrimEnd('/').ToLowerInvariant();
+        }
+
+        var builder = new UriBuilder(uri)
+        {
+            Scheme = uri.Scheme.ToLowerInvariant(),
+            Host = uri.Host.ToLowerInvariant(),
+            Fragment = string.Empty,
+        };
+        if ((builder.Scheme == "https" && builder.Port == 443)
+            || (builder.Scheme == "http" && builder.Port == 80))
+        {
+            builder.Port = -1;
+        }
+
+        var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+        var kept = new List<string>();
+        foreach (string? key in query.AllKeys)
+        {
+            if (string.IsNullOrEmpty(key)) continue;
+            if (key.Equals("si", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("fbclid", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("utm_", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var val = query[key] ?? string.Empty;
+            kept.Add($"{Uri.EscapeDataString(key)}={Uri.EscapeDataString(val)}");
+        }
+        kept.Sort(StringComparer.OrdinalIgnoreCase);
+        builder.Query = string.Join("&", kept);
+        builder.Path = uri.AbsolutePath.TrimEnd('/');
+        return builder.Uri.ToString().TrimEnd('/');
+    }
+
+    private static string? ExtractExternalId(string? sourceUrl)
+    {
+        if (string.IsNullOrWhiteSpace(sourceUrl)) return null;
+        if (Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri))
+        {
+            var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+            var list = query["list"];
+            if (!string.IsNullOrWhiteSpace(list)) return list;
+            var last = uri.AbsolutePath.TrimEnd('/').Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            if (!string.IsNullOrWhiteSpace(last)) return last;
+        }
+        return null;
     }
 
     private static string NormalizeSyncMode(string? mode)

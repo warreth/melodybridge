@@ -268,6 +268,93 @@ public class PlaylistSourcesServiceTests
         });
     }
 
+    [Test]
+    public async Task ReimportPrimarySource_DoesNotDeleteSiblingSourceTracks()
+    {
+        var spUrl = "https://open.spotify.com/playlist/sp-reimport";
+        var ytUrl = "https://music.youtube.com/playlist?list=PL_SIBLING";
+        _spotifyStub.SetPlaylist(spUrl, "Main List",
+            MakeTrack("s1", "Spotify Track", "Art", isrc: "USRE0001"));
+        _youtubeStub.SetPlaylist(ytUrl, "Extra YT",
+            MakeTrack("y1", "YouTube Exclusive", "Art", isrc: "USRE0002"));
+
+        var playlist = await _store.AddOrRefreshAsync(spUrl);
+        await _sources.AddSourceAsync(playlist.Id, ytUrl);
+
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            var p = await db.Playlists.FirstAsync(x => x.Id == playlist.Id);
+            p.SyncMode = "Mirror";
+            await db.SaveChangesAsync();
+        }
+
+        await _store.AddOrRefreshAsync(spUrl);
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var titles = await check.Tracks
+            .Where(t => t.PlaylistEntityId == playlist.Id)
+            .Select(t => t.Title)
+            .ToListAsync();
+        Assert.That(titles, Is.EquivalentTo(new[] { "Spotify Track", "YouTube Exclusive" }));
+    }
+
+    [Test]
+    public async Task AddSource_CanonicalDuplicate_IsRejected()
+    {
+        var spUrl = "https://open.spotify.com/playlist/sp-dup123";
+        _spotifyStub.SetPlaylist(spUrl, "Dup List",
+            MakeTrack("d1", "Track One", "Art"));
+        var playlist = await _store.AddOrRefreshAsync(spUrl);
+
+        var dupUrl = "https://open.spotify.com/playlist/sp-dup123/?si=sharetoken&utm_source=copy";
+        Assert.ThrowsAsync<InvalidOperationException>(
+            () => _sources.AddSourceAsync(playlist.Id, dupUrl));
+    }
+
+    [Test]
+    public async Task SyncAllSources_PartialFetchWithoutWarning_MarksCompletedWithWarning()
+    {
+        var spUrl = "https://open.spotify.com/playlist/sp-silent-partial";
+        _spotifyStub.SetPlaylist(spUrl, "Silent Partial",
+            MakeTrack("p1", "One", "Art"),
+            MakeTrack("p2", "Two", "Art"));
+        var playlist = await _store.AddOrRefreshAsync(spUrl);
+        await _sources.EnsurePrimarySourceSeededAsync(playlist.Id);
+
+        _spotifyStub.SetPlaylist(spUrl, "Silent Partial",
+            warning: null,
+            declaredCount: 2,
+            MakeTrack("p1", "One", "Art"));
+
+        await _sources.SyncAllSourcesAsync(playlist.Id);
+
+        await using var check = await _factory.CreateDbContextAsync();
+        var row = await check.Playlists.FirstAsync(p => p.Id == playlist.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(row.LastSyncStatus, Is.EqualTo(SyncStatus.CompletedWithWarning));
+            Assert.That(row.SyncWarning, Does.Contain("partial fetch"));
+        });
+    }
+
+    [Test]
+    public void CanonicalizeAndDisplayProvider_HandleAllProvidersAndTrackingParams()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                PlaylistSourcesService.CanonicalizeSourceUrl("https://open.spotify.com/playlist/abc123/?si=xyz&utm_source=copy"),
+                Is.EqualTo("https://open.spotify.com/playlist/abc123"));
+            Assert.That(PlaylistSourcesService.PlatformForProvider("tidal"), Is.EqualTo(Platform.Tidal));
+            Assert.That(PlaylistSourcesService.PlatformForProvider("qobuz"), Is.EqualTo(Platform.Qobuz));
+            Assert.That(PlaylistSourcesService.PlatformForProvider("deezer"), Is.EqualTo(Platform.Deezer));
+            Assert.That(PlaylistSourcesService.PlatformForProvider("soundcloud"), Is.EqualTo(Platform.Soundcloud));
+            Assert.That(PlaylistSourcesService.PlatformForProvider("listenbrainz"), Is.EqualTo(Platform.Unknown));
+            Assert.That(PlaylistSourcesService.DisplayProvider("tidal"), Is.EqualTo("Tidal"));
+            Assert.That(PlaylistSourcesService.DisplayProvider("qobuz"), Is.EqualTo("Qobuz"));
+        });
+    }
+
     private static Track MakeTrack(
         string id, string title, string artist, string? isrc = null, int ms = 180_000)
         => new()

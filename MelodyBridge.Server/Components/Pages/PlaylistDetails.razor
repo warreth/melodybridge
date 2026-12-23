@@ -1228,13 +1228,7 @@ else
         }
         var attachedSources = await PlaylistSources.GetSourcesAsync(PlaylistId);
         attachedSourceProviders = attachedSources
-            .Select(s => s.Source.Provider.ToLowerInvariant() switch
-            {
-                "spotify" => "Spotify",
-                "youtube" => "YouTube Music",
-                "applemusic" => "Apple Music",
-                _ => "Playlist",
-            })
+            .Select(s => PlaylistSourcesService.DisplayProvider(s.Source.Provider))
             .Distinct(StringComparer.Ordinal)
             .ToList();
         trackSourceBadges = await PlaylistSources.GetTrackSourceBadgesAsync(PlaylistId);
@@ -1408,13 +1402,13 @@ else
             if (await PlaylistSources.HasSourcesAsync(PlaylistId))
             {
                 await PlaylistSources.SyncAllSourcesAsync(PlaylistId);
-                if (sourcesPanel is not null)
-                    await sourcesPanel.ReloadAsync();
             }
             else
             {
                 await Store.RefreshAsync(PlaylistId);
             }
+            if (sourcesPanel is not null)
+                await sourcesPanel.ReloadAsync();
             await Load();
         }
         finally { busy = false; }

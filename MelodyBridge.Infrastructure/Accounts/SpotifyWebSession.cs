@@ -45,6 +45,7 @@ public class SpotifyWebSession
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private string? _token;
+    private string? _tokenCookieHash;
     private DateTimeOffset _expiresAt = DateTimeOffset.MinValue;
 
     /// <summary>Last secret version the token came from, for the UI.</summary>
@@ -71,8 +72,12 @@ public class SpotifyWebSession
     public void ForgetToken()
     {
         _token = null;
+        _tokenCookieHash = null;
         _expiresAt = DateTimeOffset.MinValue;
     }
+
+    private static string HashCookie(string cookie)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cookie)));
 
     /// <summary>
     /// A usable access token for the session cookie, cached until shortly
@@ -86,15 +91,24 @@ public class SpotifyWebSession
             throw new InvalidOperationException(
                 "No Spotify session cookie is configured. Paste the sp_dc value in Settings, Accounts.");
 
-        if (_token is { Length: > 0 } && DateTimeOffset.UtcNow + TokenSafetyMargin < _expiresAt)
+        var cookieHash = HashCookie(cookie);
+        if (_token is { Length: > 0 }
+            && string.Equals(_tokenCookieHash, cookieHash, StringComparison.Ordinal)
+            && DateTimeOffset.UtcNow + TokenSafetyMargin < _expiresAt)
+        {
             return _token;
+        }
 
         await _gate.WaitAsync(ct);
         try
         {
             // Another caller may have refreshed while this one waited.
-            if (_token is { Length: > 0 } && DateTimeOffset.UtcNow + TokenSafetyMargin < _expiresAt)
+            if (_token is { Length: > 0 }
+                && string.Equals(_tokenCookieHash, cookieHash, StringComparison.Ordinal)
+                && DateTimeOffset.UtcNow + TokenSafetyMargin < _expiresAt)
+            {
                 return _token;
+            }
 
             var (version, secret) = await FetchNewestSecretAsync(secretsUrl, ct);
             var serverTime = await TryReadServerTimeAsync(ct);
@@ -134,6 +148,7 @@ public class SpotifyWebSession
                 : DateTimeOffset.UtcNow.AddMinutes(30).ToUnixTimeMilliseconds();
 
             _token = token;
+            _tokenCookieHash = cookieHash;
             _expiresAt = DateTimeOffset.FromUnixTimeMilliseconds(expiresMs);
             LastSecretVersion = version;
 

@@ -203,6 +203,60 @@ public class MultiSourceAndSpotifyWriteBackUiTests
         }, TimeSpan.FromSeconds(5));
     }
 
+    [Test]
+    public async Task SpotifyWriteBackPanel_ShowsLastErrorEvenAfterPreviousSuccess()
+    {
+        await using (var db = await _factory.CreateDbContextAsync())
+        {
+            db.SpotifyWriteBackTargets.Add(new SpotifyWriteBackTargetEntity
+            {
+                PlaylistEntityId = "pl-ms-ui",
+                Enabled = true,
+                TargetMode = SpotifyWriteBackModes.ExistingPlaylist,
+                SpotifyPlaylistId = "spRemoteBulk1",
+                SpotifyPlaylistName = "Remote Bulk",
+                PushMode = "Mirror",
+                LastPushedAt = DateTime.UtcNow.AddHours(-2),
+                LastSummary = "Pushed: 1 added, 0 removed",
+                LastStatus = "failed",
+                LastError = "Scheduled push failed: HTTP 429",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var cut = _ctx.Render<SpotifyWriteBackPanel>(p => p
+            .Add(x => x.PlaylistId, "pl-ms-ui")
+            .Add(x => x.PlaylistName, "Running Mix")
+            .Add(x => x.IsSystemLiked, false));
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Pushed: 1 added, 0 removed"));
+            Assert.That(cut.Markup, Does.Contain("Scheduled push failed: HTTP 429"));
+        }, TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
+    public async Task SpotifyWriteBackPanel_PreviewWorksWithoutPriorSave()
+    {
+        var cut = _ctx.Render<SpotifyWriteBackPanel>(p => p
+            .Add(x => x.PlaylistId, "pl-ms-ui")
+            .Add(x => x.PlaylistName, "Running Mix")
+            .Add(x => x.IsSystemLiked, false));
+
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("Preview changes")), TimeSpan.FromSeconds(5));
+
+        var previewBtn = cut.FindAll("button").First(b => b.TextContent.Contains("Preview changes"));
+        await cut.InvokeAsync(() => previewBtn.Click());
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Not.Contain("Configure Spotify write-back settings first"));
+            Assert.That(cut.Markup, Does.Contain("Preview:"));
+        }, TimeSpan.FromSeconds(5));
+    }
+
     private sealed class FakeBulkBlockHttp : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(

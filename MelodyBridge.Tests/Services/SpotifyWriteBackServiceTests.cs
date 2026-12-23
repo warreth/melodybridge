@@ -19,6 +19,7 @@ public class SpotifyWriteBackServiceTests
     private TestSqliteFactory _factory = null!;
     private AccountTokenStore _tokens = null!;
     private FakeSpotifyWriteHttp _http = null!;
+    private SpotifyWebWriteClient _client = null!;
     private SpotifyWriteBackService _service = null!;
 
     [SetUp]
@@ -38,11 +39,11 @@ public class SpotifyWriteBackServiceTests
         _http = new FakeSpotifyWriteHttp();
         var client = new HttpClient(_http);
         var session = new SpotifyWebSession(client, NullLogger<SpotifyWebSession>.Instance);
-        var writeClient = new SpotifyWebWriteClient(
+        _client = new SpotifyWebWriteClient(
             _tokens, session, client, NullLogger<SpotifyWebWriteClient>.Instance,
             settingsStore: new SettingsStore(_factory));
         _service = new SpotifyWriteBackService(
-            _factory, writeClient, NullLogger<SpotifyWriteBackService>.Instance, new DataChangeTracker());
+            _factory, _client, NullLogger<SpotifyWriteBackService>.Instance, new DataChangeTracker());
     }
 
     [TearDown]
@@ -457,6 +458,44 @@ public class SpotifyWriteBackServiceTests
         });
     }
 
+    [Test]
+    public async Task SpotifyWebSession_CookieChange_MintsFreshToken()
+    {
+        var tokenCalls = 0;
+        var handler = new FakeSpotifyWriteHttp
+        {
+            OnTokenRequest = req =>
+            {
+                tokenCalls++;
+                var cookieHeader = req.Headers.TryGetValues("Cookie", out var vals) ? string.Join(";", vals) : "";
+                var token = cookieHeader.Contains("cookie-two") ? "tok-two" : "tok-one";
+                return $"{{\"isAnonymous\":false,\"accessToken\":\"{token}\",\"accessTokenExpirationTimestampMs\":4102444800000}}";
+            },
+        };
+        using var http = new HttpClient(handler);
+        var session = new SpotifyWebSession(http, NullLogger<SpotifyWebSession>.Instance);
+
+        var first = await session.GetAccessTokenAsync("cookie-one", "https://secrets.test/list.json");
+        var firstCached = await session.GetAccessTokenAsync("cookie-one", "https://secrets.test/list.json");
+        var second = await session.GetAccessTokenAsync("cookie-two", "https://secrets.test/list.json");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.EqualTo("tok-one"));
+            Assert.That(firstCached, Is.EqualTo("tok-one"));
+            Assert.That(second, Is.EqualTo("tok-two"));
+            Assert.That(tokenCalls, Is.EqualTo(2));
+        });
+    }
+
+    [Test]
+    public void AddPlaylistTracks_MutationUnionError_ThrowsClearError()
+    {
+        _http.AddItemsOverrideJson = "{\"data\":{\"addItemsToPlaylist\":{\"__typename\":\"PlaylistPermissionError\",\"message\":\"Read-only playlist\"}}}";
+        Assert.ThrowsAsync<InvalidOperationException>(
+            () => _client.AddPlaylistTracksAsync("pl-ro", new[] { "spTrack0000001" }));
+    }
+
     private sealed class FakeSpotifyWriteHttp : HttpMessageHandler
     {
         public Dictionary<string, List<(string Uid, string TrackId)>> PlaylistEntries { get; } = new(StringComparer.Ordinal);
@@ -468,6 +507,8 @@ public class SpotifyWriteBackServiceTests
         public Dictionary<string, (string Id, string Name, string Artist, long DurationMs)> SearchResults { get; } =
             new(StringComparer.OrdinalIgnoreCase);
         public string? TruncatePlaylistRead { get; set; }
+        public string? AddItemsOverrideJson { get; set; }
+        public Func<HttpRequestMessage, string>? OnTokenRequest { get; set; }
         public int SearchCalls { get; private set; }
         public int RemovedCalls { get; private set; }
         private int _uidSeq;
@@ -494,7 +535,12 @@ public class SpotifyWriteBackServiceTests
                 return JsonResp("[{\"version\":61,\"secret\":[1,2,3,4]}]");
 
             if (url.StartsWith("https://open.spotify.com/api/token", StringComparison.Ordinal))
-                return JsonResp("{\"isAnonymous\":false,\"accessToken\":\"fake-bearer\",\"accessTokenExpirationTimestampMs\":4102444800000}");
+            {
+                var payload = OnTokenRequest is not null
+                    ? OnTokenRequest(request)
+                    : "{\"isAnonymous\":false,\"accessToken\":\"fake-bearer\",\"accessTokenExpirationTimestampMs\":4102444800000}";
+                return JsonResp(payload);
+            }
 
             if (request.Method == HttpMethod.Head)
                 return new HttpResponseMessage(HttpStatusCode.OK);
@@ -530,6 +576,9 @@ public class SpotifyWriteBackServiceTests
 
                 switch (op)
                 {
+                    case "addToPlaylist" when AddItemsOverrideJson is not null:
+                        return JsonResp(AddItemsOverrideJson);
+
                     case "profileAttributes":
                         return JsonResp("""
                         {

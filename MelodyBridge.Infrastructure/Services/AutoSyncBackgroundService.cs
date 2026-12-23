@@ -11,7 +11,9 @@ public sealed record AutoSyncCycleResult(
     int LikedSourcesSynced,
     int SkippedActiveDownloads,
     bool SkippedBecauseRunning,
-    int SpotifyTargetsPushed = 0);
+    int SpotifyTargetsPushed = 0,
+    int SpotifyTargetsBlocked = 0,
+    int SpotifyTargetsFailed = 0);
 
 /// <summary>
 /// Background service that periodically syncs playlists whose auto-sync
@@ -63,6 +65,8 @@ public class AutoSyncBackgroundService : BackgroundService
         var likedSynced = 0;
         var skippedActive = 0;
         var spotifyPushed = 0;
+        var spotifyBlocked = 0;
+        var spotifyFailed = 0;
         try
         {
             using var scope = _serviceProvider.CreateScope();
@@ -182,6 +186,8 @@ public class AutoSyncBackgroundService : BackgroundService
                 {
                     var pushResult = await spotifyWriteBack.PushDueTargetsAsync(ct, forceAll);
                     spotifyPushed = pushResult.Pushed;
+                    spotifyBlocked = pushResult.Blocked;
+                    spotifyFailed = pushResult.Failed;
                     if ((pushResult.Failed > 0 || pushResult.Blocked > 0) && failures is not null)
                     {
                         await failures.ReportAsync(
@@ -194,6 +200,7 @@ public class AutoSyncBackgroundService : BackgroundService
                 }
                 catch (Exception ex)
                 {
+                    spotifyFailed++;
                     _logger.LogError(ex, "Scheduled Spotify write-back sweep failed");
                     if (failures is not null)
                         await failures.ReportAsync($"Spotify sync-back failed: {ex.Message}");
@@ -201,7 +208,7 @@ public class AutoSyncBackgroundService : BackgroundService
             }
 
             return new AutoSyncCycleResult(
-                playlistsSynced, likedSynced, skippedActive, false, spotifyPushed);
+                playlistsSynced, likedSynced, skippedActive, false, spotifyPushed, spotifyBlocked, spotifyFailed);
         }
         finally
         {
@@ -225,18 +232,22 @@ public class AutoSyncBackgroundService : BackgroundService
                 var result = await RunCycleAsync(stoppingToken);
                 _heartbeats?.Beat(LoopHeartbeatStore.Keys.AutoSync);
                 _heartbeats?.Beat(LoopHeartbeatStore.Keys.SpotifyWriteBack);
+                var spotifyTotal = result.SpotifyTargetsPushed + result.SpotifyTargetsBlocked + result.SpotifyTargetsFailed;
                 if (!result.SkippedBecauseRunning
-                    && (result.PlaylistsSynced > 0 || result.LikedSourcesSynced > 0 || result.SpotifyTargetsPushed > 0))
+                    && (result.PlaylistsSynced > 0 || result.LikedSourcesSynced > 0 || spotifyTotal > 0))
                 {
                     await RecordScheduleRunAsync(started, CycleSummary(result), TaskRunOutcomes.Succeeded);
-                    if (result.SpotifyTargetsPushed > 0 && _recorder is not null)
+                    if (spotifyTotal > 0 && _recorder is not null)
                     {
                         try
                         {
+                            var outcome = result.SpotifyTargetsFailed > 0 || result.SpotifyTargetsBlocked > 0
+                                ? TaskRunOutcomes.Failed
+                                : TaskRunOutcomes.Succeeded;
                             await _recorder.RecordRunAsync(new TaskRunRecord(
                                 "spotify-writeback", started, DateTimeOffset.UtcNow,
-                                TaskRunOutcomes.Succeeded,
-                                $"Pushed {result.SpotifyTargetsPushed} Spotify target(s).",
+                                outcome,
+                                $"Spotify sync-back: {result.SpotifyTargetsPushed} pushed, {result.SpotifyTargetsBlocked} blocked, {result.SpotifyTargetsFailed} failed.",
                                 TaskRunOutcomes.Schedule), CancellationToken.None);
                         }
                         catch (Exception ex)

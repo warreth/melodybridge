@@ -425,6 +425,38 @@ internal sealed class PlaylistSnapshots
             .Where(id => id is not null)
             .ToHashSet();
 
+        // Protect sibling sources when a playlist already uses multi-source provenance:
+        // re-importing one source URL must not delete or detach tracks owned by other sources.
+        var multiSources = isNew
+            ? new List<PlaylistSourceEntity>()
+            : await db.PlaylistSources.AsNoTracking()
+                .Where(s => s.PlaylistEntityId == entity.Id)
+                .ToListAsync(ct);
+        var hasMultiSources = multiSources.Count > 1;
+        PlaylistSourceEntity? matchingMultiSource = null;
+        var siblingClaimedTrackIds = new HashSet<int>();
+        if (hasMultiSources)
+        {
+            var canonicalIncoming = PlaylistSourcesService.CanonicalizeSourceUrl(sourceUrl ?? entity.SourceUrl);
+            matchingMultiSource = multiSources.FirstOrDefault(s =>
+                string.Equals(
+                    PlaylistSourcesService.CanonicalizeSourceUrl(s.SourceUrl),
+                    canonicalIncoming,
+                    StringComparison.OrdinalIgnoreCase));
+            var siblingSourceIds = multiSources
+                .Where(s => matchingMultiSource is null || s.Id != matchingMultiSource.Id)
+                .Select(s => s.Id)
+                .ToList();
+            if (siblingSourceIds.Count > 0)
+            {
+                siblingClaimedTrackIds = (await db.PlaylistTrackSources.AsNoTracking()
+                    .Where(l => siblingSourceIds.Contains(l.PlaylistSourceId))
+                    .Select(l => l.TrackId)
+                    .ToListAsync(ct))
+                    .ToHashSet();
+            }
+        }
+
         // Carry over stable identity, download state and the measured
         // audio facts for tracks that persist across syncs: ExternalId is
         // the join key. A playlist may legally contain the same track
@@ -447,7 +479,8 @@ internal sealed class PlaylistSnapshots
             .Where(t => t.PinnedLocal
                 || string.Equals(t.Origin, TrackOrigins.MediaServer, StringComparison.Ordinal)
                 || string.Equals(t.Origin, TrackOrigins.Local, StringComparison.Ordinal)
-                || string.Equals(t.Origin, TrackOrigins.Api, StringComparison.Ordinal))
+                || string.Equals(t.Origin, TrackOrigins.Api, StringComparison.Ordinal)
+                || siblingClaimedTrackIds.Contains(t.Id))
             .Select(t => t.Id)
             .ToHashSet();
         var pinned = removed
@@ -581,6 +614,30 @@ internal sealed class PlaylistSnapshots
             await db.SaveChangesAsync(ct);
             return true;
         }, ct: ct);
+
+        if (matchingMultiSource is not null)
+        {
+            var existingClaims = (await db.PlaylistTrackSources.AsNoTracking()
+                .Where(l => l.PlaylistSourceId == matchingMultiSource.Id)
+                .Select(l => l.TrackId)
+                .ToListAsync(ct))
+                .ToHashSet();
+            foreach (var track in rebuilt)
+            {
+                if (track.Id == 0 || siblingClaimedTrackIds.Contains(track.Id)) continue;
+                if (existingClaims.Contains(track.Id)) continue;
+                if (track.ExternalId is null || !incomingIds.Contains(track.ExternalId)) continue;
+                db.PlaylistTrackSources.Add(new PlaylistTrackSourceEntity
+                {
+                    TrackId = track.Id,
+                    PlaylistSourceId = matchingMultiSource.Id,
+                    ExternalId = track.ExternalId,
+                });
+                existingClaims.Add(track.Id);
+            }
+            if (db.ChangeTracker.HasChanges())
+                await SqliteDatabase.RetryBusyAsync(() => db.SaveChangesAsync(ct), ct: ct);
+        }
         if (_archiveCopies is not null && mirrorRemovedMelodyIds.Count > 0)
         {
             try

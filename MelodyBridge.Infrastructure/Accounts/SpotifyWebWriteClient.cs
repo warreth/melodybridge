@@ -52,6 +52,7 @@ public sealed class SpotifyWebWriteClient
     private readonly HttpClient _http;
     private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<SpotifyWebWriteClient> _logger;
+    private readonly TimeSpan _requestDelay;
 
     public SpotifyWebWriteClient(
         AccountTokenStore tokens,
@@ -66,7 +67,8 @@ public sealed class SpotifyWebWriteClient
             SpotifyWebSession.CreateCookielessHttpClient(),
             logger,
             endpoints,
-            settingsStore)
+            settingsStore,
+            requestDelay: TimeSpan.FromMilliseconds(150))
     {
     }
 
@@ -76,7 +78,8 @@ public sealed class SpotifyWebWriteClient
         HttpClient http,
         ILogger<SpotifyWebWriteClient> logger,
         IEndpointCatalog? endpoints = null,
-        SettingsStore? settingsStore = null)
+        SettingsStore? settingsStore = null,
+        TimeSpan? requestDelay = null)
     {
         _tokens = tokens;
         _session = session;
@@ -84,7 +87,11 @@ public sealed class SpotifyWebWriteClient
         _logger = logger;
         _endpoints = endpoints;
         _settingsStore = settingsStore;
+        _requestDelay = requestDelay ?? TimeSpan.Zero;
     }
+
+    /// <summary>Clears the cached Spotify web access token so the next request re-authenticates.</summary>
+    public void ForgetSession() => _session.ForgetToken();
 
     /// <summary>True when a non-empty sp_dc cookie is stored in AccountTokenStore or fallback settings.</summary>
     public async Task<bool> HasCookieAsync(CancellationToken ct = default)
@@ -408,8 +415,9 @@ public sealed class SpotifyWebWriteClient
         foreach (var chunk in trackIds.Chunk(100))
         {
             var itemUris = chunk.Select(id => $"spotify:track:{id}").ToArray();
-            using var _ = await QueryGraphQlAsync(
+            using var res = await QueryGraphQlAsync(
                 SpotifyWebGraphQl.AddToPlaylistBody(playlistUri, itemUris), ct);
+            ThrowIfMutationUnionError(res.RootElement, "add items to Spotify playlist");
         }
     }
 
@@ -448,8 +456,9 @@ public sealed class SpotifyWebWriteClient
 
         foreach (var chunk in uids.Chunk(100))
         {
-            using var _ = await QueryGraphQlAsync(
+            using var res = await QueryGraphQlAsync(
                 SpotifyWebGraphQl.RemoveFromPlaylistBody(playlistUri, chunk), ct);
+            ThrowIfMutationUnionError(res.RootElement, "remove items from Spotify playlist");
         }
     }
 
@@ -459,8 +468,9 @@ public sealed class SpotifyWebWriteClient
         foreach (var chunk in trackIds.Chunk(50))
         {
             var itemUris = chunk.Select(id => $"spotify:track:{id}").ToArray();
-            using var _ = await QueryGraphQlAsync(
+            using var res = await QueryGraphQlAsync(
                 SpotifyWebGraphQl.AddToLibraryBody(itemUris), ct);
+            ThrowIfMutationUnionError(res.RootElement, "add tracks to Spotify Liked Songs");
         }
     }
 
@@ -470,8 +480,9 @@ public sealed class SpotifyWebWriteClient
         foreach (var chunk in trackIds.Chunk(50))
         {
             var itemUris = chunk.Select(id => $"spotify:track:{id}").ToArray();
-            using var _ = await QueryGraphQlAsync(
+            using var res = await QueryGraphQlAsync(
                 SpotifyWebGraphQl.RemoveFromLibraryBody(itemUris), ct);
+            ThrowIfMutationUnionError(res.RootElement, "remove tracks from Spotify Liked Songs");
         }
     }
 
@@ -628,7 +639,11 @@ public sealed class SpotifyWebWriteClient
                 SpotifyWebSession.DefaultSecretsUrl, ct);
         }
 
-        for (var attempt = 0; attempt < 2; attempt++)
+        if (_requestDelay > TimeSpan.Zero)
+            await Task.Delay(_requestDelay, ct);
+
+        var rateLimitRetries = 0;
+        for (var attempt = 0; attempt < 3; attempt++)
         {
             var token = await _session.GetAccessTokenAsync(cookie, secretsUrl, ct);
             using var request = new HttpRequestMessage(method, url);
@@ -645,9 +660,10 @@ public sealed class SpotifyWebWriteClient
                 _session.ForgetToken();
                 continue;
             }
-            if ((int)response.StatusCode == 429 && attempt == 0)
+            if ((int)response.StatusCode == 429 && rateLimitRetries < 2)
             {
-                var delaySeconds = 2;
+                rateLimitRetries++;
+                var delaySeconds = 2 * rateLimitRetries;
                 if (response.Headers.RetryAfter?.Delta is { } delta)
                     delaySeconds = (int)Math.Clamp(delta.TotalSeconds, 1, 15);
                 response.Dispose();
@@ -668,6 +684,22 @@ public sealed class SpotifyWebWriteClient
         }
 
         throw new InvalidOperationException("Spotify rejected the request after retrying.");
+    }
+
+    private static void ThrowIfMutationUnionError(JsonElement data, string action)
+    {
+        if (data.ValueKind != JsonValueKind.Object) return;
+        foreach (var prop in data.EnumerateObject())
+        {
+            if (prop.Value.ValueKind != JsonValueKind.Object) continue;
+            var typeName = SpotifyWebGraphQl.StringField(prop.Value, "__typename");
+            if (!string.IsNullOrWhiteSpace(typeName)
+                && typeName.EndsWith("Error", StringComparison.OrdinalIgnoreCase))
+            {
+                var msg = SpotifyWebGraphQl.StringField(prop.Value, "message") ?? typeName;
+                throw new InvalidOperationException($"Spotify refused to {action}: {msg}.");
+            }
+        }
     }
 
     private static List<string> ExtractArtistNames(JsonElement trackNode)

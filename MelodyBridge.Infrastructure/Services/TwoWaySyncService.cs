@@ -839,9 +839,27 @@ public sealed class TwoWaySyncService
             return;
         }
 
-        var legacyMissing = state.Rows
+        var legacyCandidates = state.Rows
             .Where(track => string.Equals(track.Origin, TrackOrigins.MediaServer, StringComparison.Ordinal))
             .Where(track => !serverIndex.Has(track))
+            .ToList();
+        var streamingClaimedIds = new HashSet<int>();
+        if (legacyCandidates.Count > 0)
+        {
+            var candidateIds = legacyCandidates.Select(t => t.Id).ToList();
+            await using var claimDb = await _dbFactory.CreateDbContextAsync(ct);
+            streamingClaimedIds = (await claimDb.PlaylistTrackSources.AsNoTracking()
+                .Join(claimDb.PlaylistSources.AsNoTracking(),
+                    link => link.PlaylistSourceId,
+                    src => src.Id,
+                    (link, src) => new { link.TrackId, src.SourceUrl })
+                .Where(row => candidateIds.Contains(row.TrackId) && !row.SourceUrl.StartsWith("media:"))
+                .Select(row => row.TrackId)
+                .ToListAsync(ct))
+                .ToHashSet();
+        }
+        var legacyMissing = legacyCandidates
+            .Where(track => !streamingClaimedIds.Contains(track.Id))
             .ToList();
         foreach (var track in legacyMissing)
         {

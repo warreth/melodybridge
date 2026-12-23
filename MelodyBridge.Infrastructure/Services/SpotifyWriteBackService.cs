@@ -329,46 +329,51 @@ public sealed class SpotifyWriteBackService
             var unresolved = new List<string>();
             var newCacheMatches = new Dictionary<string, string>(StringComparer.Ordinal);
 
-            foreach (var track in tracks)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                string? spotifyId = null;
-
-                if (string.Equals(track.ExternalPlatform, nameof(Platform.Spotify), StringComparison.OrdinalIgnoreCase)
-                    && !string.IsNullOrWhiteSpace(track.ExternalId))
+                foreach (var track in tracks)
                 {
-                    spotifyId = SpotifyWebWriteClient.ParseSpotifyTrackId(track.ExternalId);
+                    ct.ThrowIfCancellationRequested();
+                    string? spotifyId = null;
+
+                    if (string.Equals(track.ExternalPlatform, nameof(Platform.Spotify), StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(track.ExternalId))
+                    {
+                        spotifyId = SpotifyWebWriteClient.ParseSpotifyTrackId(track.ExternalId);
+                    }
+
+                    if (spotifyId is null && sourceSpotifyIds.TryGetValue(track.Id, out var fromClaim) && fromClaim.Count > 0)
+                        spotifyId = fromClaim[0];
+
+                    if (spotifyId is null && !string.IsNullOrWhiteSpace(track.MelodyId)
+                        && cachedMatches.TryGetValue(track.MelodyId, out var cachedId))
+                    {
+                        spotifyId = cachedId;
+                    }
+
+                    if (spotifyId is null)
+                    {
+                        spotifyId = await _client.SearchTrackIdAsync(
+                            track.Isrc, track.Title, track.Artist, track.DurationMs, ct);
+                        if (spotifyId is not null && !string.IsNullOrWhiteSpace(track.MelodyId))
+                            newCacheMatches[track.MelodyId] = spotifyId;
+                    }
+
+                    if (spotifyId is null)
+                    {
+                        unresolved.Add(FormatTrackLabel(track));
+                        continue;
+                    }
+
+                    if (seenDesired.Add(spotifyId))
+                        desiredOrder.Add(spotifyId);
                 }
-
-                if (spotifyId is null && sourceSpotifyIds.TryGetValue(track.Id, out var fromClaim) && fromClaim.Count > 0)
-                    spotifyId = fromClaim[0];
-
-                if (spotifyId is null && !string.IsNullOrWhiteSpace(track.MelodyId)
-                    && cachedMatches.TryGetValue(track.MelodyId, out var cachedId))
-                {
-                    spotifyId = cachedId;
-                }
-
-                if (spotifyId is null)
-                {
-                    spotifyId = await _client.SearchTrackIdAsync(
-                        track.Isrc, track.Title, track.Artist, track.DurationMs, ct);
-                    if (spotifyId is not null && !string.IsNullOrWhiteSpace(track.MelodyId))
-                        newCacheMatches[track.MelodyId] = spotifyId;
-                }
-
-                if (spotifyId is null)
-                {
-                    unresolved.Add(FormatTrackLabel(track));
-                    continue;
-                }
-
-                if (seenDesired.Add(spotifyId))
-                    desiredOrder.Add(spotifyId);
             }
-
-            if (newCacheMatches.Count > 0)
-                await PersistTrackMatchCacheAsync(newCacheMatches, ct);
+            finally
+            {
+                if (newCacheMatches.Count > 0)
+                    await PersistTrackMatchCacheAsync(newCacheMatches, CancellationToken.None);
+            }
 
             // Zero-match safety guard: never wipe or push when zero tracks could be resolved.
             if (tracks.Count > 0 && desiredOrder.Count == 0)

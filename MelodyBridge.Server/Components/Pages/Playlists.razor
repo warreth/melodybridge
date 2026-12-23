@@ -1991,13 +1991,8 @@ else
         {
             var count = group.Count();
             if (count <= 1) continue;
-            var providers = group.Select(g => g.Provider.ToLowerInvariant() switch
-            {
-                "spotify" => "Spotify",
-                "youtube" => "YouTube Music",
-                "applemusic" => "Apple Music",
-                _ => "Playlist",
-            }).Distinct(StringComparer.Ordinal).ToList();
+            var providers = group.Select(g => PlaylistSourcesService.DisplayProvider(g.Provider))
+                .Distinct(StringComparer.Ordinal).ToList();
             next[group.Key] = $"{string.Join(" + ", providers)} · {count} sources";
         }
         multiSourceSummaries = next;
