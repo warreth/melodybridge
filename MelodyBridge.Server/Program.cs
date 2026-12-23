@@ -10,6 +10,13 @@ using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Serve Blazor scoped CSS (MelodyBridge.Server.styles.css) even when
+// running a Release build directly from bin/ without dotnet publish.
+if (File.Exists(Path.Combine(AppContext.BaseDirectory, "MelodyBridge.Server.staticwebassets.runtime.json")))
+{
+    builder.WebHost.UseStaticWebAssets();
+}
+
 // Add services
 builder.Services.AddRazorPages();
 builder.Services.AddServerSideBlazor();

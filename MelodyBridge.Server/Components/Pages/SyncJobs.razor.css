@@ -231,12 +231,24 @@
     justify-content: space-between;
     align-items: center;
     gap: 1rem;
-    padding: .8rem;
+    padding: .85rem 1rem;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface-2);
 }
-.rule-profile-main { display: grid; gap: .3rem; min-width: 0; }
+.rule-profile-lead {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    min-width: 0;
+}
+.rule-profile-title {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    flex-wrap: wrap;
+}
+.rule-profile-main { display: grid; gap: .25rem; min-width: 0; }
 .rule-profile-main code {
     display: block;
     width: fit-content;
@@ -246,7 +258,23 @@
 }
 .rule-profile-main small { color: var(--muted); font-size: .78rem; }
 .profile-editor-overlay { z-index: 120; }
-.profile-editor-modal { width: min(900px, calc(100vw - 2rem)); }
+.profile-editor-modal { width: min(920px, calc(100vw - 2rem)); }
+.profile-section {
+    display: grid;
+    gap: .65rem;
+    padding: .85rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+}
+.profile-section > .eyebrow { margin: 0; }
+.profile-disclosure summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: .88rem;
+    list-style-position: inside;
+}
+.profile-disclosure[open] > summary { margin-bottom: .3rem; }
 .rule-preview {
     display: grid;
     gap: .6rem;

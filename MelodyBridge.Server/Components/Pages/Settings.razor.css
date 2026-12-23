@@ -414,8 +414,79 @@
 .account-section-head .eyebrow { margin: 0; }
 .account-section-head small { color: var(--muted-2); font-size: .74rem; }
 
-/* Cards keep their natural height: a connected card is shorter than one
-   asking for a client ID, and stretching it only adds empty space. */
-.account-grid { align-items: start; }
-.account-card { height: auto; }
-.account-card .account-note { margin: 0; }
+/* Cards keep their natural height and crisp surface framing so each
+   provider reads as a clean, scannable block instead of raw dividers. */
+.account-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .9rem;
+    align-items: start;
+}
+.account-card {
+    height: auto;
+    padding: 1rem 1.1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+}
+.account-card .account-note {
+    margin: 0;
+    font-size: .8rem;
+    line-height: 1.45;
+}
+.account-card .oauth-steps {
+    padding: .55rem .8rem;
+    background: var(--surface);
+}
+.account-card .oauth-steps p.account-note { margin-top: .6rem; }
+.account-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+
+@media (max-width: 860px) {
+    .account-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Media server connection cards and modal editor */
+.connection-callout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    flex-wrap: wrap;
+}
+.connection-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .9rem;
+    flex-wrap: wrap;
+    padding: .85rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+}
+.connection-card-lead {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    min-width: 0;
+    flex: 1 1 260px;
+}
+.connection-card-title {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    flex-wrap: wrap;
+}
+.connection-editor-overlay { z-index: 120; }
+.connection-editor-modal { width: min(680px, calc(100vw - 2rem)); }
+.connection-editor-body { display: grid; gap: 1rem; }
+.connection-section {
+    display: grid;
+    gap: .65rem;
+    padding: .9rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+}
+.connection-section > .eyebrow { margin: 0; }
+.connection-section .panel-description { margin: 0; font-size: .82rem; }

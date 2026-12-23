@@ -333,21 +333,17 @@ else
     <section class="settings-card sync-profiles">
         <div class="settings-head">
             <div>
-                <span class="eyebrow">One profile per destination</span>
+                <span class="eyebrow">Destinations</span>
                 <h2>Publish profiles</h2>
                 <p class="panel-description">
-                    A profile is one place a sync job publishes to: an M3U file or a
-                    media server. It carries the connection, output format, playlist
-                    name, source variant and path rules. A job ticks one or more
-                    profiles, so each destination keeps its own rules.
+                    Reusable M3U or media server destinations. Each sync job ticks one or more profiles.
                 </p>
             </div>
         </div>
         @if (ruleProfiles.Count == 0)
         {
             <EmptyState IconName="sliders" Title="No publish profiles yet">
-                Create one for your M3U player or a media server. A job can tick
-                several profiles at once.
+                Create one for an M3U folder or a media server.
             </EmptyState>
         }
         else
@@ -356,19 +352,28 @@ else
                 @foreach (var profile in ruleProfiles)
                 {
                     <div class="rule-profile-card" @key="profile.Id">
-                        <div class="rule-profile-main">
-                            <strong>@profile.Name</strong>
-                            <StatusPill Variant="neutral">@TargetLabel(profile.Kind)</StatusPill>
-                            <code>@ProfileDestination(profile)</code>
-                            <small>
-                                @RuleProfileJobCount(profile) job@(RuleProfileJobCount(profile) == 1 ? "" : "s")
-                                · @ProfileSourceLabel(profile)
-                                · @profile.PathRemapRules.Count path rule@(profile.PathRemapRules.Count == 1 ? "" : "s")
-                                · @profile.ExtensionRemapRules.Count extension rule@(profile.ExtensionRemapRules.Count == 1 ? "" : "s")
-                            </small>
+                        <div class="rule-profile-lead">
+                            <span class="account-mark" aria-hidden="true">
+                                <Icon Name="@(profile.Kind == OutputTargetType.M3uFile ? "list-music" : "server")" Size="18" />
+                            </span>
+                            <div class="rule-profile-main">
+                                <div class="rule-profile-title">
+                                    <strong>@profile.Name</strong>
+                                    <StatusPill Variant="neutral">@TargetLabel(profile.Kind)</StatusPill>
+                                </div>
+                                <code>@ProfileDestination(profile)</code>
+                                <small>
+                                    @RuleProfileJobCount(profile) job@(RuleProfileJobCount(profile) == 1 ? "" : "s")
+                                    · @ProfileSourceLabel(profile)
+                                    @if (profile.PathRemapRules.Count > 0 || profile.ExtensionRemapRules.Count > 0)
+                                    {
+                                        @($" · {profile.PathRemapRules.Count + profile.ExtensionRemapRules.Count} remap rule{(profile.PathRemapRules.Count + profile.ExtensionRemapRules.Count == 1 ? "" : "s")}")
+                                    }
+                                </small>
+                            </div>
                         </div>
                         <div class="flex-actions">
-                            <button class="btn-modern small" @onclick="() => EditProfile(profile)">Edit</button>
+                            <button class="btn-modern secondary small" @onclick="() => EditProfile(profile)">Edit</button>
                             <button class="btn-modern ghost small" @onclick="() => AskDeleteProfile(profile)">Delete</button>
                         </div>
                     </div>
@@ -381,7 +386,7 @@ else
 @if (showProfileEditor)
 {
     <div class="wizard-overlay profile-editor-overlay">
-        <div class="wizard-modal wide profile-editor-modal" @onclick:stopPropagation="true">
+        <div class="wizard-modal wide profile-editor-modal" role="dialog" aria-modal="true" aria-label="@(isEditingProfile ? profileDraft.Name : "Publish profile")" @onclick:stopPropagation="true">
             <div class="wizard-header">
                 <div>
                     <span class="eyebrow">@(isEditingProfile ? "Edit publish profile" : "New publish profile")</span>
@@ -392,209 +397,170 @@ else
             <div class="wizard-body">
                 <div class="profile-editor-grid">
                 <div class="profile-editor-form">
-                <div class="form-grid">
-                    <label>
-                        Profile name
-                        <input @bind="profileDraft.Name" placeholder="Living room Jellyfin" />
-                    </label>
-                    <label>
-                        Publishes to
-                        <select @bind="profileKind">
-                            <option value="@OutputTargetType.M3uFile">M3U file</option>
-                            <option value="@OutputTargetType.JellyfinApi">Jellyfin</option>
-                            <option value="@OutputTargetType.PlexApi">Plex</option>
-                            <option value="@OutputTargetType.SubsonicApi">Subsonic</option>
-                        </select>
-                    </label>
-                </div>
-                @if (ProfileIsM3u)
-                {
+                <div class="profile-section">
+                    <span class="eyebrow">Destination</span>
                     <div class="form-grid">
-                        <label class="wide">
-                            M3U output folder
-                            <span class="path-field">
-                                <input @bind="profileDraft.M3uOutputFolder" @bind:event="oninput"
-                                       placeholder="/app/playlists" />
-                                <FolderBrowseButton Value="@profileDraft.M3uOutputFolder"
-                                                    ValueChanged="@(v => profileDraft.M3uOutputFolder = v)"
-                                                    Label="the M3U output folder" />
-                            </span>
+                        <label>
+                            Profile name
+                            <input @bind="profileDraft.Name" placeholder="Living room Jellyfin" />
                         </label>
                         <label>
-                            File name pattern
-                            <input @bind="profileDraft.M3uFileNamePattern" @bind:event="oninput"
-                                   placeholder="{job}.m3u8" />
-                            <small class="text-muted">Use <code>{job}</code> or <code>{playlist}</code> for the job name.</small>
-                        </label>
-                        <label class="wide">
-                            Text format
-                            <select value="@profilePreset" @onchange="OnProfilePresetChanged">
-                                <option value="@M3uPresetWidest">Widest compatibility</option>
-                                <option value="@M3uPresetCar">Windows car and MP4</option>
-                                <option value="@M3uPresetPlain">Plain (old default)</option>
-                                <option value="@M3uPresetCustom">Custom</option>
+                            Publishes to
+                            <select @bind="profileKind">
+                                <option value="@OutputTargetType.M3uFile">M3U file</option>
+                                <option value="@OutputTargetType.JellyfinApi">Jellyfin</option>
+                                <option value="@OutputTargetType.PlexApi">Plex</option>
+                                <option value="@OutputTargetType.SubsonicApi">Subsonic</option>
                             </select>
-                            <small class="text-muted">@ProfilePresetHint</small>
                         </label>
                     </div>
-                    <label class="toggle-switch wide">
-                        <input type="checkbox" @bind="profileDraft.M3uRelativePaths" />
-                        <span class="toggle-slider"></span>
-                        <span>Relative paths in the M3U</span>
-                    </label>
-                    @if (profilePreset == M3uPresetCustom)
+                    @if (ProfileIsM3u)
                     {
                         <div class="form-grid">
-                            <label class="toggle-switch wide">
-                                <input type="checkbox" @bind="profileDraft.M3uCrlf" />
-                                <span class="toggle-slider"></span>
-                                <span>Windows line endings (CRLF)</span>
+                            <label class="wide">
+                                M3U output folder
+                                <span class="path-field">
+                                    <input @bind="profileDraft.M3uOutputFolder" @bind:event="oninput"
+                                           placeholder="/app/playlists" />
+                                    <FolderBrowseButton Value="@profileDraft.M3uOutputFolder"
+                                                        ValueChanged="@(v => profileDraft.M3uOutputFolder = v)"
+                                                        Label="the M3U output folder" />
+                                </span>
                             </label>
-                            <label class="toggle-switch wide">
-                                <input type="checkbox" @bind="profileDraft.M3uBackslashes" />
-                                <span class="toggle-slider"></span>
-                                <span>Backslashes in relative paths</span>
+                            <label>
+                                File name pattern
+                                <input @bind="profileDraft.M3uFileNamePattern" @bind:event="oninput"
+                                       placeholder="{job}.m3u8" />
+                                <small class="text-muted">Use <code>{job}</code> or <code>{playlist}</code>.</small>
                             </label>
-                            <label class="toggle-switch wide">
-                                <input type="checkbox" @bind="profileDraft.M3uBom" />
-                                <span class="toggle-slider"></span>
-                                <span>UTF-8 BOM</span>
-                            </label>
-                        </div>
-                    }
-                }
-                else
-                {
-                    <div class="form-grid">
-                        <label class="wide">
-                            Media server
-                            <select @bind="profileMediaServerProfileId">
-                                <option value="">Choose a server...</option>
-                                @foreach (var server in mediaServerProfiles.Where(p =>
-                                    KindOf(p.Kind).ToString() == profileKind))
-                                {
-                                    <option value="@server.Id">@server.Name (@server.Kind)</option>
-                                }
-                            </select>
-                            <small class="text-muted">
-                                The connection lives in Settings, Media servers. This profile
-                                keeps the rules for this one destination.
-                            </small>
-                        </label>
-                        <label>
-                            Playlist name
-                            <input @bind="profilePlaylistNamePattern" @bind:event="oninput"
-                                   placeholder="{job}" />
-                            <small class="text-muted">Use <code>{job}</code> or <code>{playlist}</code> for the job name.</small>
-                        </label>
-                    </div>
-                }
-                <label class="wide">
-                    Source
-                    @if (ProfileUsesManagedJellyfin)
-                    {
-                        <div class="hint-box">
-                            <strong>Jellyfin library (managed)</strong>
-                            <br />
-                            MelodyBridge keeps this copy in Artist/Album/Track order.
-                            Change the folder in Settings &gt; Media servers.
-                        </div>
-                        @if (archiveProfiles.Any(archive => archive.ManagedBy == null))
-                        {
-                            <details class="hint-box">
-                                <summary>Use a custom archive</summary>
-                                <select @bind="profileSourceArchiveProfileId">
-                                    <option value="@ProfileManagedJellyfin!.Id">Jellyfin library (managed)</option>
-                                    <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
-                                    @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
-                                    {
-                                        <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
-                                    }
+                            <label>
+                                Text format
+                                <select value="@profilePreset" @onchange="OnProfilePresetChanged">
+                                    <option value="@M3uPresetWidest">Widest compatibility</option>
+                                    <option value="@M3uPresetCar">Windows car and MP4</option>
+                                    <option value="@M3uPresetPlain">Plain (old default)</option>
+                                    <option value="@M3uPresetCustom">Custom</option>
                                 </select>
-                                <small class="text-muted">
-                                    Use this only when this Jellyfin target should publish
-                                    a different archive. The managed library stays in place.
-                                </small>
-                            </details>
+                            </label>
+                        </div>
+                        <small class="text-muted">@ProfilePresetHint</small>
+                        <label class="toggle-switch wide">
+                            <input type="checkbox" @bind="profileDraft.M3uRelativePaths" />
+                            <span class="toggle-slider"></span>
+                            <span>Relative paths in the M3U</span>
+                        </label>
+                        @if (profilePreset == M3uPresetCustom)
+                        {
+                            <div class="form-grid">
+                                <label class="toggle-switch wide">
+                                    <input type="checkbox" @bind="profileDraft.M3uCrlf" />
+                                    <span class="toggle-slider"></span>
+                                    <span>Windows line endings (CRLF)</span>
+                                </label>
+                                <label class="toggle-switch wide">
+                                    <input type="checkbox" @bind="profileDraft.M3uBackslashes" />
+                                    <span class="toggle-slider"></span>
+                                    <span>Backslashes in relative paths</span>
+                                </label>
+                                <label class="toggle-switch wide">
+                                    <input type="checkbox" @bind="profileDraft.M3uBom" />
+                                    <span class="toggle-slider"></span>
+                                    <span>UTF-8 BOM</span>
+                                </label>
+                            </div>
                         }
-                    }
-                    else if (ProfileHasCustomSource)
-                    {
-                        <select @bind="profileSourceArchiveProfileId">
-                            <option value="@ProfileManagedJellyfin!.Id">Jellyfin library (managed)</option>
-                            <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
-                            @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
-                            {
-                                <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
-                            }
-                        </select>
-                        <small class="text-warn">
-                            This profile uses a custom archive, so it does not use the
-                            managed Jellyfin library. Choose Jellyfin library (managed)
-                            to switch.
-                        </small>
                     }
                     else
                     {
-                        <select @bind="profileSourceArchiveProfileId">
-                            <option value="">Primary library</option>
-                            <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
-                            @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
-                            {
-                                <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
-                            }
-                        </select>
-                        @if (ProfileIsJellyfin)
+                        <div class="form-grid">
+                            <label class="wide">
+                                Media server
+                                <select @bind="profileMediaServerProfileId">
+                                    <option value="">Choose a server...</option>
+                                    @foreach (var server in mediaServerProfiles.Where(p =>
+                                        KindOf(p.Kind).ToString() == profileKind))
+                                    {
+                                        <option value="@server.Id">@server.Name (@server.Kind)</option>
+                                    }
+                                </select>
+                                <small class="text-muted">Manage server logins in Settings &gt; Media servers.</small>
+                            </label>
+                            <label class="wide">
+                                Playlist name
+                                <input @bind="profilePlaylistNamePattern" @bind:event="oninput"
+                                       placeholder="{job}" />
+                                <small class="text-muted">Use <code>{job}</code> or <code>{playlist}</code>.</small>
+                            </label>
+                        </div>
+                    }
+                </div>
+
+                <div class="profile-section">
+                    <span class="eyebrow">Track source</span>
+                    <label class="wide">
+                        Source copy
+                        @if (ProfileUsesManagedJellyfin)
                         {
-                            <small class="text-warn">
-                                @if (ProfileMediaServer is { } server && string.IsNullOrWhiteSpace(server.JellyfinLibraryPath))
+                            <div class="hint-box">
+                                <strong>Jellyfin library (managed)</strong>: kept in Artist/Album/Track order. Change the folder in Settings &gt; Media servers.
+                            </div>
+                            @if (archiveProfiles.Any(archive => archive.ManagedBy == null))
+                            {
+                                <details class="profile-disclosure">
+                                    <summary>Use a custom archive instead</summary>
+                                    <select @bind="profileSourceArchiveProfileId">
+                                        <option value="@ProfileManagedJellyfin!.Id">Jellyfin library (managed)</option>
+                                        <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
+                                        @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
+                                        {
+                                            <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
+                                        }
+                                    </select>
+                                </details>
+                            }
+                        }
+                        else if (ProfileHasCustomSource)
+                        {
+                            <select @bind="profileSourceArchiveProfileId">
+                                <option value="@ProfileManagedJellyfin!.Id">Jellyfin library (managed)</option>
+                                <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
+                                @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
                                 {
-                                    <text>
-                                        This Jellyfin connection has no managed library
-                                        folder. Add one in Settings &gt; Media servers for
-                                        per-album folders and covers.
-                                    </text>
+                                    <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
                                 }
-                                else
-                                {
-                                    <text>
-                                        The managed Jellyfin library is not available yet.
-                                        Save the Jellyfin connection in Settings to repair it.
-                                    </text>
-                                }
-                            </small>
+                            </select>
+                            <small class="text-warn">Uses a custom archive instead of the managed Jellyfin library.</small>
                         }
                         else
                         {
-                            <small class="text-muted">
-                                Optional. Leave it on Primary library unless this profile
-                                should publish an archive copy. Missing archive copies are
-                                skipped, never replaced by the primary.
-                            </small>
+                            <select @bind="profileSourceArchiveProfileId">
+                                <option value="">Primary library</option>
+                                <option value="@SyncSourceVariants.DefaultArchive">Default archive</option>
+                                @foreach (var archive in archiveProfiles.Where(archive => archive.ManagedBy == null))
+                                {
+                                    <option value="@archive.Id">@archive.Name (@archive.RootPath)@(archive.Enabled ? "" : " (off)")</option>
+                                }
+                            </select>
+                            @if (ProfileIsJellyfin)
+                            {
+                                <small class="text-warn">
+                                    @if (ProfileMediaServer is { } server && string.IsNullOrWhiteSpace(server.JellyfinLibraryPath))
+                                    {
+                                        <text>Add a managed library folder in Settings &gt; Media servers for per-album folders and covers.</text>
+                                    }
+                                    else
+                                    {
+                                        <text>Save the Jellyfin connection in Settings to repair the managed library.</text>
+                                    }
+                                </small>
+                            }
                         }
-                    }
-                </label>
-                <div class="hint-box">
-                    @if (ProfileIsM3u)
-                    {
-                        <span>
-                            Path rules change what the player sees. The left side is the path
-                            MelodyBridge stores; the right side is the path your player uses.
-                        </span>
-                    }
-                    else
-                    {
-                        <span>
-                            Most media servers resolve tracks by metadata. Add path rules
-                            only when this server sees files under a different path or
-                            extension. An archive source must resolve the exact file, and
-                            Subsonic often reports paths relative to its music folder, so
-                            add a rule when the roots differ.
-                        </span>
-                    }
+                    </label>
                 </div>
-                @if (!IsSimple)
-                {
+
+                <details class="profile-section profile-disclosure" open="@(profilePathRules.Count > 0 || profileExtRules.Count > 0)">
+                    <summary>Path and extension rules (optional)</summary>
+                    <small class="text-muted">Only needed when your player or server sees different mount paths or file extensions.</small>
                     <RemapRulesEditor Title="Path remap"
                                       EmptyText="No path rules. Paths stay as they are."
                                       AddLabel="Add path rule"
@@ -607,25 +573,7 @@ else
                                       FromPlaceholder=".flac"
                                       ToPlaceholder=".mp3"
                                       Rules="@profileExtRules" />
-                }
-                else
-                {
-                    <details class="quick-folders">
-                        <summary>Path rules (optional)</summary>
-                        <RemapRulesEditor Title="Path remap"
-                                          EmptyText="No path rules. Paths stay as they are."
-                                          AddLabel="Add path rule"
-                                          FromPlaceholder="/music"
-                                          ToPlaceholder="/media/music"
-                                          Rules="@profilePathRules" />
-                        <RemapRulesEditor Title="Extension remap"
-                                          EmptyText="No extension rules."
-                                          AddLabel="Add extension rule"
-                                          FromPlaceholder=".flac"
-                                          ToPlaceholder=".mp3"
-                                          Rules="@profileExtRules" />
-                    </details>
-                }
+                </details>
                 </div>
                 <div class="profile-editor-preview">
                 <div class="rule-preview">

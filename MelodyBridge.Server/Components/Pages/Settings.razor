@@ -92,19 +92,13 @@
                     <h2>Accounts</h2>
                     <HelpTip Path="guide.html#accounts" Text="Connections are read-only by default. Optional Spotify write-back stays off until you opt in per playlist." />
                 </div>
+                <p class="panel-description">Connect accounts for private playlists and saved songs. Public links work without login.</p>
             </div>
         </div>
         <div class="settings-section">
-            <div class="hint-box">
-                Connect an account to import private playlists and saved songs.
-                Public and shared links work without one. Connections are read-only
-                by default; optional Spotify sync-back only runs when you explicitly enable
-                it on a playlist.
-            </div>
-
             <div class="account-section-head">
                 <span class="eyebrow">Official logins</span>
-                <small>The safest route, and the only one that needs a client ID.</small>
+                <small>Recommended. Uses your own app client ID.</small>
             </div>
             <div class="account-grid">
                 <div class="account-card">
@@ -120,57 +114,51 @@
                     </AccountCardHead>
                     @if (_spotifyConnected)
                     {
-                        <p class="account-note">
-                            Private playlists and liked songs import through this
-                            login. Disconnect to revoke it.
-                        </p>
+                        <p class="account-note">Read-only access active for private playlists and liked songs.</p>
                     }
                     else
                     {
-                        <details class="oauth-steps">
-                            <summary>How to create a Spotify app</summary>
-                            <ol>
-                                <li>
-                                    Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>
-                                    and click <em>Create app</em>. Any name works. When Spotify asks
-                                    <em>which APIs you are planning to use</em>, pick <strong>Web API</strong>,
-                                    not Ads API, Web Playback SDK, iOS or Android. Web API is the one that
-                                    can read your playlists and liked songs.
-                                </li>
-                                <li>
-                                    In the app settings (top-right <em>Settings</em>), add this exact redirect URI:
-                                    <div class="hint-box redirect-row">
-                                        <code>@SpotifyRedirectUrl</code>
-                                        <button class="btn-modern ghost small" type="button" @onclick="CopySpotifyRedirect">Copy</button>
-                                    </div>
-                                    @if (copyHintFor == "spotify")
-                                    {
-                                        <small class="text-muted">@copyHint</small>
-                                    }
-                                </li>
-                                <li>Copy the <em>Client ID</em> from the same settings page, paste it below and click Connect.</li>
-                            </ol>
-                        </details>
-                        <p class="account-note">
-                            New Spotify apps start in <em>development mode</em>: that is fine for
-                            personal use: you are the owner. Your Spotify account must have
-                            Premium while the app stays in development mode, and the login only
-                            works for you and anyone you explicitly allowlist in the app's
-                            Settings, then Users Management.
-                        </p>
                         <div class="account-connect">
                             <label>
-                                Client ID (from developer.spotify.com)
+                                Client ID
                                 <input @bind="spotifyClientId" @bind:after="MarkDirty" placeholder="Spotify app Client ID" />
                             </label>
-                            <button class="btn-modern primary" @onclick="ConnectSpotify">Connect Spotify</button>
+                            <details class="oauth-steps">
+                                <summary>Setup guide and redirect URI</summary>
+                                <ol>
+                                    <li>
+                                        Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>
+                                        and click <em>Create app</em>. Pick <strong>Web API</strong> when asked which APIs you plan to use.
+                                    </li>
+                                    <li>
+                                        Add this exact redirect URI in app <em>Settings</em>:
+                                        <div class="hint-box redirect-row">
+                                            <code>@SpotifyRedirectUrl</code>
+                                            <button class="btn-modern ghost small" type="button" @onclick="CopySpotifyRedirect">Copy</button>
+                                        </div>
+                                        @if (copyHintFor == "spotify")
+                                        {
+                                            <small class="text-muted">@copyHint</small>
+                                        }
+                                    </li>
+                                    <li>Copy the <em>Client ID</em>, paste it above and click Connect.</li>
+                                </ol>
+                                <p class="account-note">
+                                    New Spotify apps start in <em>development mode</em>: fine for personal use.
+                                    Your account needs Premium in development mode, and any extra users must
+                                    be allowlisted under Settings &gt; Users Management.
+                                </p>
+                            </details>
+                            <div class="account-actions">
+                                <button class="btn-modern primary" @onclick="ConnectSpotify">Connect Spotify</button>
+                            </div>
                         </div>
                     }
                 </div>
 
                 <div class="account-card">
                     <AccountCardHead Name="YouTube" Brand="youtube"
-                                     Detail="Google login for private playlists">
+                                     Detail="Private playlists and liked videos">
                         <StatusPill Variant="@(_youtubeConnected ? "connected" : "neutral")">
                             @(_youtubeConnected ? "connected" : "not connected")
                         </StatusPill>
@@ -181,54 +169,47 @@
                     </AccountCardHead>
                     @if (_youtubeConnected)
                     {
-                        <p class="account-note">
-                            Private playlists and liked songs import through this
-                            login. Disconnect to revoke it.
-                        </p>
+                        <p class="account-note">Read-only access active for private playlists and liked songs.</p>
                     }
                     else
                     {
-                        <details class="oauth-steps">
-                            <summary>How to create a YouTube app</summary>
-                            <ol>
-                                <li>
-                                    Open <a href="https://console.cloud.google.com" target="_blank" rel="noopener">console.cloud.google.com</a>,
-                                    create a project, enable the <em>YouTube Data API v3</em>
-                                    (APIs &amp; Services, Library), then create OAuth credentials of type
-                                    <em>Web application</em> (APIs &amp; Services, Credentials).
-                                </li>
-                                <li>
-                                    Add this exact redirect URI to the OAuth client:
-                                    <div class="hint-box redirect-row">
-                                        <code>@YouTubeRedirectUrl</code>
-                                        <button class="btn-modern ghost small" type="button" @onclick="CopyYouTubeRedirect">Copy</button>
-                                    </div>
-                                    @if (copyHintFor == "youtube")
-                                    {
-                                        <small class="text-muted">@copyHint</small>
-                                    }
-                                </li>
-                                <li>Paste the client ID and secret here and click Connect.</li>
-                            </ol>
-                        </details>
-                        <p class="account-note">
-                            Before the first login, open the OAuth consent screen
-                            (APIs &amp; Services, OAuth consent screen) and add your own Google
-                            account as a <em>Test user</em>: unverified personal apps only work
-                            for their test users. You will see an "unverified app" warning: that
-                            is expected for a self-hosted personal app; choose
-                            <em>Continue to project</em>.
-                        </p>
                         <div class="account-connect">
                             <label>
-                                Client ID (Google Cloud Console, OAuth Web application)
+                                Client ID
                                 <input @bind="youtubeClientId" @bind:after="MarkDirty" placeholder="OAuth client ID" />
                             </label>
                             <label>
                                 Client secret
                                 <input @bind="youtubeClientSecret" @bind:after="MarkDirty" type="password" placeholder="OAuth client secret" />
                             </label>
-                            <button class="btn-modern primary" @onclick="ConnectYouTube">Connect YouTube</button>
+                            <details class="oauth-steps">
+                                <summary>Setup guide and redirect URI</summary>
+                                <ol>
+                                    <li>
+                                        Open <a href="https://console.cloud.google.com" target="_blank" rel="noopener">console.cloud.google.com</a>,
+                                        enable <em>YouTube Data API v3</em>, and create an OAuth <em>Web application</em> client.
+                                    </li>
+                                    <li>
+                                        Add this exact redirect URI:
+                                        <div class="hint-box redirect-row">
+                                            <code>@YouTubeRedirectUrl</code>
+                                            <button class="btn-modern ghost small" type="button" @onclick="CopyYouTubeRedirect">Copy</button>
+                                        </div>
+                                        @if (copyHintFor == "youtube")
+                                        {
+                                            <small class="text-muted">@copyHint</small>
+                                        }
+                                    </li>
+                                    <li>Paste the client ID and secret above and click Connect.</li>
+                                </ol>
+                                <p class="account-note">
+                                    Add your Google account as a <em>Test user</em> on the OAuth consent screen.
+                                    An "unverified app" warning is expected for a personal self-hosted client.
+                                </p>
+                            </details>
+                            <div class="account-actions">
+                                <button class="btn-modern primary" @onclick="ConnectYouTube">Connect YouTube</button>
+                            </div>
                         </div>
                     }
                 </div>
@@ -237,12 +218,12 @@
         <div class="settings-section">
             <div class="account-section-head">
                 <span class="eyebrow">Web sessions</span>
-                <small>Unofficial. A burner account is the safest choice.</small>
+                <small>Unofficial cookie logins. A secondary account is safest.</small>
             </div>
             <div class="account-grid">
                 <div class="account-card">
                     <AccountCardHead Name="Spotify web session" Brand="spotify"
-                                     Detail="sp_dc cookie, for public fallback and imports">
+                                     Detail="sp_dc cookie for fallback, imports, and optional write-back">
                         <span class="account-badges">
                             @if (_spotifyWebConnected)
                             {
@@ -257,29 +238,11 @@
                             <button class="btn-modern subtle small" @onclick="DisconnectSpotifyWeb">Remove cookie</button>
                         }
                     </AccountCardHead>
-                    <p class="account-note">
-                        One <code>sp_dc</code> cookie does both jobs: it lets MelodyBridge
-                        fetch public Spotify pages when the normal scrape is blocked,
-                        and it powers liked-song and playlist imports on a free account.
-                        The public fallback is safe to use; account imports are
-                        unofficial and can break, so a burner account is safest.
-                        Prefer no cookie at all? The <em>Files</em> tab imports an
-                        Exportify CSV.
-                    </p>
-                    @if (IsAdvanced)
-                    {
-                        <p class="account-note">
-                            The <code>sp_dc</code> value is a live credential of your
-                            account. It is stored in this server's database in plain
-                            text, so anyone who can read the database can act as you.
-                            Spotify can break this route without notice.
-                        </p>
-                    }
                     <div class="account-connect">
                         <label>
-                            Spotify web cookie (sp_dc value, header, or cookies.txt)
+                            sp_dc cookie (value, header, or cookies.txt)
                             <input @bind="spotifyWebCookie" type="password"
-                                   placeholder="@(_spotifyWebHasCookie ? "Saved. Paste a new value or cookies.txt to replace it." : "sp_dc=... or Netscape cookies.txt")" />
+                                   placeholder="@(_spotifyWebHasCookie ? "Saved. Paste a new value to replace it." : "sp_dc=... or Netscape cookies.txt")" />
                         </label>
                         @if (!_spotifyWebConnected)
                         {
@@ -291,33 +254,29 @@
                         }
                         <details class="oauth-steps">
                             <summary>@(IsAdvanced
-                                ? "Where to find the cookie, and when to change the secrets URL"
+                                ? "Where to find the cookie and secrets URL"
                                 : "Where to find the cookie")</summary>
                             <ol>
-                                <li>
-                                    Log in at
-                                    <a href="https://open.spotify.com" target="_blank" rel="noopener">open.spotify.com</a>
-                                    in a browser.
-                                </li>
-                                <li>
-                                    Open developer tools (F12), then Application or Storage, then
-                                    Cookies for <code>open.spotify.com</code>.
-                                </li>
-                                <li>
-                                    Copy the value of the cookie named <code>sp_dc</code> and paste it above
-                                    (a full Cookie header or Netscape <code>cookies.txt</code> export works too; only <code>sp_dc</code> is kept).
-                                </li>
+                                <li>Log in at <a href="https://open.spotify.com" target="_blank" rel="noopener">open.spotify.com</a>.</li>
+                                <li>Open DevTools (F12) &gt; Application &gt; Cookies for <code>open.spotify.com</code>.</li>
+                                <li>Copy <code>sp_dc</code> and paste it above (or paste a Cookie header / <code>cookies.txt</code>).</li>
                                 @if (IsAdvanced)
                                 {
                                     <li>
-                                        The cookie stops working when the browser session ends, or
-                                        when Spotify rotates its TOTP secrets. Paste a fresh value,
-                                        or point the secrets URL at a newer list, if imports stop.
+                                        The cookie stops working when the session ends or Spotify rotates TOTP secrets.
+                                        Paste a fresh cookie or update the secrets URL below.
                                     </li>
                                 }
                             </ol>
+                            <p class="account-note">
+                                Powers public page fallback when scraping is blocked, free-account imports, and optional write-back.
+                                Prefer no cookie? Use the <em>Files</em> tab for Exportify CSV imports.
+                            </p>
                             @if (IsAdvanced)
                             {
+                                <p class="account-note">
+                                    <code>sp_dc</code> is a live credential stored in plain text in the database.
+                                </p>
                                 <label>
                                     TOTP secrets URL
                                     <input @bind="spotifyWebSecretsUrl" placeholder="@SpotifyWebSession.DefaultSecretsUrl" />
@@ -325,29 +284,28 @@
                             }
                         </details>
                         <div class="flex-actions">
-                            <button class="btn-modern secondary" @onclick="SaveSpotifyFallback"
-                                    disabled="@savingSpotifyFallback">
-                                @(savingSpotifyFallback ? "Saving…" : "Save for public fallback")
-                            </button>
                             <button class="btn-modern primary" @onclick="EnableSpotifyWeb"
                                     disabled="@(!spotifyWebAcknowledged || enablingSpotifyWeb)">
                                 @(enablingSpotifyWeb
-                                    ? "Testing…"
+                                    ? "Testing..."
                                     : _spotifyWebConnected ? "Replace and test" : "Enable account imports")
+                            </button>
+                            <button class="btn-modern secondary" @onclick="SaveSpotifyFallback"
+                                    disabled="@savingSpotifyFallback">
+                                @(savingSpotifyFallback ? "Saving..." : "Save for public fallback")
                             </button>
                             @if (_spotifyWebConnected || _spotifyWebHasCookie)
                             {
                                 <button class="btn-modern ghost" @onclick="TestSpotifyWeb" disabled="@testingSpotifyWeb">
-                                    @(testingSpotifyWeb ? "Testing…" : "Test session")
+                                    @(testingSpotifyWeb ? "Testing..." : "Test session")
                                 </button>
                             }
                         </div>
                         @if (_spotifyWebHasCookie)
                         {
                             <p class="account-note">
-                                Optional push write-back is enabled on <strong>@spotifyWriteBackCount</strong>
-                                @(spotifyWriteBackCount == 1 ? "playlist" : "playlists").
-                                Configure target playlists on each playlist page.
+                                Write-back enabled on <strong>@spotifyWriteBackCount</strong>
+                                @(spotifyWriteBackCount == 1 ? "playlist" : "playlists"). Configure per playlist.
                             </p>
                         }
                         @if (!string.IsNullOrWhiteSpace(spotifyWebMessage))
@@ -377,24 +335,9 @@
                             <button class="btn-modern subtle small" @onclick="DisconnectApple">Remove cookie</button>
                         }
                     </AccountCardHead>
-                    <p class="account-note">
-                        Most Apple Music playlists need no cookie: press Share in
-                        Apple Music and paste the link on the Playlists page.
-                        Connect a web session only for playlists you have not
-                        shared, and to import your saved songs.
-                    </p>
-                    @if (IsAdvanced)
-                    {
-                        <p class="account-note">
-                            The <code>media-user-token</code> value is a live credential
-                            of your Apple Account. It is stored in this server's database
-                            in plain text, and Apple can invalidate it at any time.
-                            MelodyBridge never asks for your Apple ID or password.
-                        </p>
-                    }
                     <div class="account-connect">
                         <label>
-                            Apple Music web cookie (media-user-token value)
+                            media-user-token cookie
                             <input @bind="appleCookie" type="password"
                                    placeholder="@(_appleHasCookie ? "Saved. Paste a new value to replace it." : "media-user-token value")" />
                         </label>
@@ -409,30 +352,29 @@
                         <details class="oauth-steps">
                             <summary>Where to find the cookie</summary>
                             <ol>
-                                <li>
-                                    Log in at
-                                    <a href="https://music.apple.com" target="_blank" rel="noopener">music.apple.com</a>
-                                    in a desktop browser.
-                                </li>
-                                <li>
-                                    Open developer tools (F12), then Application or Storage,
-                                    then Cookies for <code>music.apple.com</code>.
-                                </li>
-                                <li>
-                                    Copy the value of <code>media-user-token</code> and paste
-                                    it above. A cookies.txt export works too.
-                                </li>
+                                <li>Log in at <a href="https://music.apple.com" target="_blank" rel="noopener">music.apple.com</a>.</li>
+                                <li>Open DevTools (F12) &gt; Application &gt; Cookies for <code>music.apple.com</code>.</li>
+                                <li>Copy <code>media-user-token</code> and paste it above (or paste <code>cookies.txt</code>).</li>
                             </ol>
+                            <p class="account-note">
+                                Most Apple Music playlists need no cookie: shared links work without one. Only needed for private playlists and saved songs.
+                            </p>
+                            @if (IsAdvanced)
+                            {
+                                <p class="account-note">
+                                    <code>media-user-token</code> is a live credential stored in plain text in the database.
+                                </p>
+                            }
                         </details>
                         <div class="flex-actions">
                             <button class="btn-modern primary" @onclick="SaveAndTestApple"
                                     disabled="@(!appleAcknowledged || savingApple)">
-                                @(savingApple ? "Testing…" : "Save and test")
+                                @(savingApple ? "Testing..." : "Save and test")
                             </button>
                             @if (_appleConnected)
                             {
                                 <button class="btn-modern ghost" @onclick="TestApple" disabled="@testingApple">
-                                    @(testingApple ? "Testing…" : "Test session")
+                                    @(testingApple ? "Testing..." : "Test session")
                                 </button>
                             }
                         </div>
@@ -460,32 +402,21 @@ else if (activeTab == "media-servers")
                     <h2>Media server connections</h2>
                     <HelpTip Path="guide.html#publishing" Text="These profiles hold a server connection only. A publish profile on the Sync jobs page picks one and adds the playlist name, source variant and path rules." />
                 </div>
+                <p class="panel-description">Server URLs and logins reused by <a href="/sync-jobs">publish profiles</a>.</p>
             </div>
-            <button class="btn-modern secondary small" @onclick="StartNewProfile">Add connection</button>
+            <button class="btn-modern primary small" @onclick="StartNewProfile"><Icon Name="plus" Size="14" /> Add connection</button>
         </div>
         <div class="settings-section">
-            <div class="hint-box">
-                A media server profile is one connection: URL and credentials.
-                Sync jobs publish through <a href="/sync-jobs">publish profiles</a>,
-                which pick a connection and add the playlist name, source variant
-                and path rules. Marking a connection as the app default gives
-                profiles without their own connection a fallback.
-            </div>
             @if (migratedFromOldSettings)
             {
                 <div class="hint-box">
-                    Your old single-server Jellyfin settings moved into a profile
-                    named "Default". Edit it here from now on.
+                    Your old single-server Jellyfin settings moved into a profile named "Default".
                 </div>
             }
             @if (JellyfinProfilesNeedingSetup.Count > 0)
             {
-                <div class="hint-box">
-                    <strong>Jellyfin needs a music library folder.</strong>
-                    MelodyBridge can keep the files in Artist/Album/Track order, so
-                    Jellyfin gives every album its own folder and cover. It uses
-                    hardlinks, so no extra disk space is used. Your playlist folders
-                    stay as they are.
+                <div class="hint-box connection-callout">
+                    <span><strong>Jellyfin needs a music library folder</strong> for per-album folders and covers (hardlinked, no extra space).</span>
                     <button class="btn-modern secondary small"
                             @onclick="() => EditProfile(JellyfinProfilesNeedingSetup[0])">
                         Set up Jellyfin library
@@ -494,10 +425,8 @@ else if (activeTab == "media-servers")
             }
             @if (JellyfinProfilesNeedingRepair.Count > 0)
             {
-                <div class="hint-box">
-                    <strong>Jellyfin library needs repair.</strong>
-                    The managed library does not match the folder or source in the connection.
-                    Open the connection and choose a valid folder and source, then save it again.
+                <div class="hint-box connection-callout">
+                    <span><strong>Jellyfin library needs repair.</strong> Re-save the folder and source settings.</span>
                     <button class="btn-modern secondary small"
                             @onclick="() => EditProfile(JellyfinProfilesNeedingRepair[0])">
                         Repair Jellyfin library
@@ -506,49 +435,59 @@ else if (activeTab == "media-servers")
             }
             @if (profiles.Count == 0)
             {
-                <div class="empty-state">No profiles yet. Add one to reuse a server across sync jobs.</div>
+                <div class="empty-state">No profiles yet. Add Jellyfin, Plex, or Navidrome/Subsonic.</div>
             }
             else
             {
                 <div class="profile-list">
                     @foreach (var profile in profiles)
                     {
-                        <div class="profile-row">
-                            <div class="profile-main">
-                                <strong>@profile.Name</strong>
-                                <StatusPill Variant="neutral">@profile.Kind</StatusPill>
-                                @if (IsAppDefault(profile))
-                                {
-                                    <StatusPill Variant="ok">default</StatusPill>
-                                }
-                                @if (profileTestStatus.TryGetValue(profile.Id, out var st) && st is not null)
-                                {
-                                    <StatusPill Variant="@(st == "ok" ? "ok" : "err")">@(st == "ok" ? "connected" : "not connected")</StatusPill>
-                                }
-                                @if (string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    @if (string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath))
-                                    {
-                                        <StatusPill Variant="warn">library folder needed</StatusPill>
-                                    }
-                                    else if (!JellyfinLibraryMatches(profile))
-                                    {
-                                        <StatusPill Variant="warn">library needs repair</StatusPill>
-                                    }
-                                    else
-                                    {
-                                        <StatusPill Variant="ok">Jellyfin library</StatusPill>
-                                    }
-                                }
-                                <span class="profile-url">@profile.BaseUrl</span>
+                        <div class="profile-row connection-card">
+                            <div class="connection-card-lead">
+                                <span class="account-mark" aria-hidden="true">
+                                    <BrandIcon Name="@(MediaServerKinds.IsSubsonic(profile.Kind) ? "navidrome" : profile.Kind.ToLowerInvariant())" Size="20" />
+                                </span>
+                                <div class="profile-main">
+                                    <div class="connection-card-title">
+                                        <strong>@profile.Name</strong>
+                                        <StatusPill Variant="neutral">@profile.Kind</StatusPill>
+                                        @if (IsAppDefault(profile))
+                                        {
+                                            <StatusPill Variant="ok">default</StatusPill>
+                                        }
+                                        @if (profileTestStatus.TryGetValue(profile.Id, out var st) && st is not null)
+                                        {
+                                            <StatusPill Variant="@(st == "ok" ? "ok" : "err")">@(st == "ok" ? "connected" : "not connected")</StatusPill>
+                                        }
+                                        @if (string.Equals(profile.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            @if (string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath))
+                                            {
+                                                <StatusPill Variant="warn">library folder needed</StatusPill>
+                                            }
+                                            else if (!JellyfinLibraryMatches(profile))
+                                            {
+                                                <StatusPill Variant="warn">library needs repair</StatusPill>
+                                            }
+                                            else
+                                            {
+                                                <StatusPill Variant="ok">Jellyfin library</StatusPill>
+                                            }
+                                        }
+                                    </div>
+                                    <span class="profile-url">@profile.BaseUrl</span>
+                                </div>
                             </div>
                             <div class="flex-actions">
-                                <button class="btn-modern ghost small" @onclick="() => EditProfile(profile)">Edit</button>
-                                <button class="btn-modern ghost small" @onclick="() => AskDeleteProfile(profile)">Delete</button>
-                                <button class="btn-modern secondary small" @onclick="() => MakeAppDefault(profile)">Use as app default</button>
                                 <button class="btn-modern secondary small" disabled="@(testingProfile == profile.Id)" @onclick="() => TestProfile(profile)">
                                     @(testingProfile == profile.Id ? "Testing..." : "Test")
                                 </button>
+                                <button class="btn-modern ghost small" @onclick="() => EditProfile(profile)">Edit</button>
+                                @if (!IsAppDefault(profile))
+                                {
+                                    <button class="btn-modern ghost small" @onclick="() => MakeAppDefault(profile)">Use as app default</button>
+                                }
+                                <button class="btn-modern ghost small" @onclick="() => AskDeleteProfile(profile)">Delete</button>
                             </div>
                         </div>
                     }
@@ -570,193 +509,185 @@ else if (activeTab == "media-servers")
 
     @if (editingProfile is not null)
     {
-        <section class="settings-card">
-            <div class="settings-head">
-                <div>
-                    <span class="eyebrow">Edit</span>
-                    <h2>@(editingIsNew ? "New profile" : editingProfile.Name)</h2>
+        <div class="wizard-overlay connection-editor-overlay" @onclick="CancelProfileEdit">
+            <div class="wizard-modal wide connection-editor-modal" role="dialog" aria-modal="true" aria-label="@(editingIsNew ? "Add media server" : editingProfile.Name)" @onclick:stopPropagation="true">
+                <div class="wizard-header">
+                    <div>
+                        <span class="eyebrow">@(editingIsNew ? "New connection" : "Edit connection")</span>
+                        <h2>@(editingIsNew ? "Add media server" : editingProfile.Name)</h2>
+                    </div>
+                    <button class="icon-button" aria-label="Close" title="Close" @onclick="CancelProfileEdit"><Icon Name="x" Size="18" /></button>
                 </div>
-            </div>
-            <div class="settings-section">
-                <div class="form-grid single">
-                    <label>Name (required) <input @bind="editingProfile.Name" placeholder="Living room Jellyfin" /></label>
-                    <label>Kind
-                        <select @bind="editingProfile.Kind">
-                            <option value="Jellyfin">Jellyfin</option>
-                            <option value="Plex">Plex</option>
-                            <option value="Subsonic">Subsonic (Navidrome, gonic, Airsonic, ...)</option>
-                            <option value="Navidrome">Navidrome (same API as Subsonic)</option>
-                        </select>
-                    </label>
-                    <label>Base URL (required) <input @bind="editingProfile.BaseUrl"
-                           placeholder="@(editingProfile.Kind == "Plex" ? "http://plex:32400" : MediaServerKinds.IsSubsonic(editingProfile.Kind) ? "http://navidrome:4533" : "http://jellyfin:8096")" /></label>
-                    @if (MediaServerKinds.IsSubsonic(editingProfile.Kind))
-                    {
-                        <label>Username <input @bind="editingProfile.Username" placeholder="admin" /></label>
-                        <label class="hint-text">Subsonic servers have no API key: username and password are the credentials. Navidrome, gonic, Airsonic, Ampache, Funkwhale and Nextcloud Music all speak this API.</label>
-                    }
+                <div class="wizard-body connection-editor-body">
+                    <div class="connection-section">
+                        <span class="eyebrow">Server details</span>
+                        <div class="form-grid">
+                            <label>
+                                Name
+                                <input @bind="editingProfile.Name" placeholder="Living room Jellyfin" />
+                            </label>
+                            <label>
+                                Kind
+                                <select @bind="editingProfile.Kind">
+                                    <option value="Jellyfin">Jellyfin</option>
+                                    <option value="Plex">Plex</option>
+                                    <option value="Subsonic">Subsonic (Navidrome, gonic, Airsonic...)</option>
+                                    <option value="Navidrome">Navidrome (Subsonic API)</option>
+                                </select>
+                            </label>
+                            <label class="wide">
+                                Base URL
+                                <input @bind="editingProfile.BaseUrl"
+                                       placeholder="@(editingProfile.Kind == "Plex" ? "http://plex:32400" : MediaServerKinds.IsSubsonic(editingProfile.Kind) ? "http://navidrome:4533" : "http://jellyfin:8096")" />
+                            </label>
+                        </div>
+                        @if (MediaServerKinds.IsSubsonic(editingProfile.Kind))
+                        {
+                            <div class="form-grid">
+                                <label>
+                                    Username
+                                    <input @bind="editingProfile.Username" placeholder="admin" />
+                                </label>
+                                <label>
+                                    Password
+                                    <input @bind="editingProfile.ApiKey" type="password" placeholder="password" />
+                                </label>
+                            </div>
+                        }
+                        else if (editingProfile.Kind == "Jellyfin")
+                        {
+                            <JellyfinConnect ServerUrl="@editingProfile.BaseUrl"
+                                             Username="@editingProfile.Username"
+                                             UsernameChanged="@(name => editingProfile.Username = name ?? "")"
+                                             Connected="OnProfileConnected" />
+                        }
+                        else
+                        {
+                            <label>
+                                Plex token
+                                <input @bind="editingProfile.ApiKey" type="password" placeholder="X-Plex-Token" />
+                            </label>
+                        }
+                    </div>
+
                     @if (editingProfile.Kind == "Jellyfin")
                     {
-                        <JellyfinConnect ServerUrl="@editingProfile.BaseUrl"
-                                         Username="@editingProfile.Username"
-                                         UsernameChanged="@(name => editingProfile.Username = name ?? "")"
-                                         Connected="OnProfileConnected" />
-                        <label class="hint-text">
-                            Jellyfin playlists belong to a user, so connect: the app keeps the
-                            session token and the sync uses it.
-                        </label>
-                        <div class="hint-box">
-                            <strong>Jellyfin music library</strong>
-                            <p>
-                                MelodyBridge keeps a managed archive for Jellyfin in
-                                Artist/Album/Track order. It uses hardlinks, so your
-                                playlist folders stay as they are and no extra disk
-                                space is used. This is what gives Jellyfin one folder
-                                and one cover per album.
+                        <div class="connection-section">
+                            <span class="eyebrow">Jellyfin music library</span>
+                            <p class="panel-description">
+                                Keeps a managed archive in hardlinked Artist/Album/Track folders so Jellyfin shows clean albums and covers with no extra disk space. You can leave this empty and save now.
                             </p>
-                        </div>
-                        <label>
-                            Music library folder
-                            <span class="path-field">
-                                <input @bind="editingProfile.JellyfinLibraryPath"
-                                       placeholder="/music/jellyfin" />
-                                <FolderBrowseButton Value="@(editingProfile.JellyfinLibraryPath ?? "")"
-                                                    ValueChanged="@(v => editingProfile.JellyfinLibraryPath = v)"
-                                                    Label="the Jellyfin music library folder" />
-                            </span>
-                            <small class="text-muted">
-                                You can leave this empty and save now. Add it later in
-                                Settings &gt; Media servers; until then Jellyfin groups
-                                by playlist folder.
-                            </small>
-                        </label>
-                        <label>
-                            Files for Jellyfin
-                            <select @bind="editingProfile.JellyfinLibrarySource">
-                                <option value="">Primary downloads (the downloaded file)</option>
-                                @if (!string.IsNullOrWhiteSpace(defaultArchivePath))
-                                {
-                                    <option value="@SyncSourceVariants.DefaultArchive">
-                                        Default archive (@SourceFormatLabel(defaultArchiveFormat))
-                                    </option>
-                                }
-                                else if (string.Equals(editingProfile.JellyfinLibrarySource,
-                                    SyncSourceVariants.DefaultArchive,
-                                    StringComparison.OrdinalIgnoreCase))
-                                {
-                                    <option value="@SyncSourceVariants.DefaultArchive">
-                                        Default archive (not set up)
-                                    </option>
-                                }
-                                @foreach (var archive in archiveSources)
-                                {
-                                    <option value="@archive.Id">
-                                        @archive.Name (@SourceFormatLabel(archive.Format))
-                                    </option>
-                                }
-                                @if (!string.IsNullOrWhiteSpace(editingProfile.JellyfinLibrarySource)
-                                    && !string.Equals(editingProfile.JellyfinLibrarySource,
+                            <div class="form-grid">
+                                <label class="wide">
+                                    Music library folder
+                                    <span class="path-field">
+                                        <input @bind="editingProfile.JellyfinLibraryPath"
+                                               placeholder="/music/jellyfin" />
+                                        <FolderBrowseButton Value="@(editingProfile.JellyfinLibraryPath ?? "")"
+                                                            ValueChanged="@(v => editingProfile.JellyfinLibraryPath = v)"
+                                                            Label="the Jellyfin music library folder" />
+                                    </span>
+                                </label>
+                                <label class="wide">
+                                    Files for Jellyfin
+                                    <select @bind="editingProfile.JellyfinLibrarySource">
+                                        <option value="">Primary downloads (the downloaded file)</option>
+                                        @if (!string.IsNullOrWhiteSpace(defaultArchivePath))
+                                        {
+                                            <option value="@SyncSourceVariants.DefaultArchive">
+                                                Default archive (@SourceFormatLabel(defaultArchiveFormat))
+                                            </option>
+                                        }
+                                        else if (string.Equals(editingProfile.JellyfinLibrarySource,
+                                            SyncSourceVariants.DefaultArchive,
+                                            StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <option value="@SyncSourceVariants.DefaultArchive">
+                                                Default archive (not set up)
+                                            </option>
+                                        }
+                                        @foreach (var archive in archiveSources)
+                                        {
+                                            <option value="@archive.Id">
+                                                @archive.Name (@SourceFormatLabel(archive.Format))
+                                            </option>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(editingProfile.JellyfinLibrarySource)
+                                            && !string.Equals(editingProfile.JellyfinLibrarySource,
+                                                SyncSourceVariants.DefaultArchive,
+                                                StringComparison.OrdinalIgnoreCase)
+                                            && archiveSources.All(archive =>
+                                                !string.Equals(archive.Id,
+                                                    editingProfile.JellyfinLibrarySource,
+                                                    StringComparison.Ordinal)))
+                                        {
+                                            <option value="@editingProfile.JellyfinLibrarySource">
+                                                Selected archive is unavailable
+                                            </option>
+                                        }
+                                    </select>
+                                    @if (string.Equals(editingProfile.JellyfinLibrarySource,
                                         SyncSourceVariants.DefaultArchive,
-                                        StringComparison.OrdinalIgnoreCase)
-                                    && archiveSources.All(archive =>
-                                        !string.Equals(archive.Id,
-                                            editingProfile.JellyfinLibrarySource,
-                                            StringComparison.Ordinal)))
-                                {
-                                    <option value="@editingProfile.JellyfinLibrarySource">
-                                        Selected archive is unavailable
-                                    </option>
-                                }
-                            </select>
-                            <small class="text-muted">
-                                Jellyfin gets the same files as this source. MelodyBridge
-                                only adds the Artist/Album/Track folder names.
-                            </small>
-                            @if (string.Equals(editingProfile.JellyfinLibrarySource,
-                                SyncSourceVariants.DefaultArchive,
-                                StringComparison.OrdinalIgnoreCase))
-                            {
-                                <small class="text-warn">
-                                    Tracks without a default archive copy are skipped with a
-                                    warning. Enable the default archive for their playlists and
-                                    run a download or link pass; Build missing alone does not
-                                    create the default copy. Or choose an archive destination
-                                    that already holds them.
-                                </small>
-                            }
-                        </label>
-                        <details class="hint-box">
-                            <summary>Jellyfin sees this folder under another path?</summary>
-                            <label>
-                                Jellyfin path
-                                <input @bind="editingProfile.JellyfinLibraryPathInServer"
-                                       placeholder="/media/music/jellyfin" />
-                            </label>
-                            <small class="text-muted">
-                                Only needed when MelodyBridge and Jellyfin mount the
-                                folder at different paths inside their containers.
-                            </small>
-                        </details>
-                        <details class="hint-box">
-                            <summary>Is the folder on another disk than the source?</summary>
-                            <label class="toggle-switch wide">
-                                <input type="checkbox" @bind="editingProfile.JellyfinLibraryAllowCopies" />
-                                <span class="toggle-slider"></span>
-                                <span>Allow copies on a different disk</span>
-                            </label>
-                            <small class="text-muted">
-                                Hardlinks need this folder and the selected source on the
-                                same disk. Leave this off to keep the no-extra-space
-                                promise. Turn it on only when you accept real copies and
-                                extra disk usage.
-                            </small>
-                        </details>
-                        @if (jellyfinLibraryCheck is { Ok: true } check)
-                        {
-                            @if (check.SameFileSystem)
-                            {
-                                <div class="result-box ok">
-                                    Hardlinks from @check.SourceLabel on the same disk, no extra space.
+                                        StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        <small class="text-warn">
+                                            Tracks without a default archive copy are skipped until built.
+                                        </small>
+                                    }
+                                </label>
+                            </div>
+                            <details class="oauth-steps">
+                                <summary>Advanced path and disk options</summary>
+                                <div class="form-grid single">
+                                    <label>
+                                        Jellyfin container path (if different from MelodyBridge)
+                                        <input @bind="editingProfile.JellyfinLibraryPathInServer"
+                                               placeholder="/media/music/jellyfin" />
+                                    </label>
+                                    <label class="toggle-switch wide">
+                                        <input type="checkbox" @bind="editingProfile.JellyfinLibraryAllowCopies" />
+                                        <span class="toggle-slider"></span>
+                                        <span>Allow real copies when on a different disk</span>
+                                    </label>
                                 </div>
-                            }
-                            else
+                            </details>
+                            @if (jellyfinLibraryCheck is { Ok: true } check)
                             {
-                                <div class="result-box error">@check.Warning</div>
+                                @if (check.SameFileSystem)
+                                {
+                                    <div class="result-box ok">
+                                        Hardlinks from @check.SourceLabel on the same disk, no extra space.
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="result-box error">@check.Warning</div>
+                                }
                             }
-                        }
-                        @if (!string.IsNullOrWhiteSpace(jellyfinLibraryError))
-                        {
-                            <div class="result-box error">@jellyfinLibraryError</div>
-                        }
-                        <div class="hint-box">
-                            <strong>After saving</strong>
-                            <p>
-                                Add this folder as a Music library in Jellyfin:
-                                Dashboard &gt; Libraries &gt; Add media library &gt; Music.
-                                If you already have a Music library, point it at this folder
-                                instead of adding a second one.
-                            </p>
+                            @if (!string.IsNullOrWhiteSpace(jellyfinLibraryError))
+                            {
+                                <div class="result-box error">@jellyfinLibraryError</div>
+                            }
+                            <small class="text-muted">After saving: Add this folder as a Music library in Jellyfin (Dashboard &gt; Libraries &gt; Add media library &gt; Music).</small>
                         </div>
-                    }
-                    else
-                    {
-                        <label>@(MediaServerKinds.IsSubsonic(editingProfile.Kind) ? "Password" : "Plex token")
-                            <input @bind="editingProfile.ApiKey" type="password" placeholder="@(MediaServerKinds.IsSubsonic(editingProfile.Kind) ? "password" : "X-Plex-Token")" />
-                        </label>
                     }
                 </div>
-                <div class="flex-actions">
-                    <button class="btn-modern ghost" @onclick="CancelProfileEdit">Cancel</button>
-                    <button class="btn-modern primary" @onclick="SaveProfile" disabled="@savingProfile">
-                        @(savingProfile ? "Saving..." : "Save profile")
-                    </button>
-                    @if (profileError is { Length: > 0 })
-                    {
-                        <span class="validation-message">@profileError</span>
-                    }
+                <div class="wizard-footer">
+                    <div class="flex-actions">
+                        <button class="btn-modern ghost" @onclick="CancelProfileEdit">Cancel</button>
+                        @if (profileError is { Length: > 0 })
+                        {
+                            <span class="validation-message">@profileError</span>
+                        }
+                    </div>
+                    <div class="wizard-actions">
+                        <button class="btn-modern primary" @onclick="SaveProfile" disabled="@savingProfile">
+                            @(savingProfile ? "Saving..." : "Save profile")
+                        </button>
+                    </div>
                 </div>
             </div>
-        </section>
+        </div>
     }
     <TwoWaySyncSettingsCard />
 }
@@ -1661,6 +1592,7 @@ else if (activeTab == "about")
             await SaveSpotifyFallbackCookieAsync(cookie);
 
             await SpotifyWeb.SaveSettingAsync("cookie", cookie);
+            Services.GetService<SpotifyWebWriteClient>()?.ForgetSession();
             var secretsUrl = spotifyWebSecretsUrl.Trim();
             if (secretsUrl.Length > 0)
                 await SpotifyWeb.SaveSettingAsync("secrets_url", secretsUrl);
@@ -1711,6 +1643,7 @@ else if (activeTab == "about")
     {
         await SpotifyWeb.LogoutAsync();
         await ClearSpotifyFallbackCookieAsync();
+        Services.GetService<SpotifyWebWriteClient>()?.ForgetSession();
         _spotifyWebConnected = false;
         _spotifyWebHasCookie = false;
         spotifyWebAcknowledged = false;
@@ -1826,6 +1759,9 @@ else if (activeTab == "about")
                 throw new InvalidOperationException("Paste the sp_dc cookie value first.");
 
             await SaveSpotifyFallbackCookieAsync(cookie);
+            if (!string.IsNullOrWhiteSpace(await SpotifyWeb.GetSettingAsync("cookie")))
+                await SpotifyWeb.SaveSettingAsync("cookie", cookie);
+            Services.GetService<SpotifyWebWriteClient>()?.ForgetSession();
             _spotifyWebHasCookie = true;
             spotifyWebCookie = string.Empty;
             spotifyWebMessage = "Cookie saved for the public Spotify fallback.";
