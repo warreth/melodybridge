@@ -25,7 +25,8 @@ public sealed record HygieneAuditReport(
     int UnknownMetadataFiles,
     int StalePlaylistFiles,
     int EmptyFolders,
-    IReadOnlyList<HygieneIssueItem> Items)
+    IReadOnlyList<HygieneIssueItem> Items,
+    int StaleTempFiles = 0)
 {
     public int TotalIssues => Items.Count;
 }
@@ -45,6 +46,17 @@ public sealed class LibraryHygieneAuditService
     private static readonly Regex DuplicateNameSuffixRegex = new(
         @" \(\d+\)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex MbOldBackupRegex = new(
+        @"\.mb-old-[a-z0-9]{6,}$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly TimeSpan StaleTempAge = TimeSpan.FromHours(24);
+
+    private static readonly HashSet<string> TempExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".part", ".ytdl", ".tmp",
+    };
 
     private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -77,7 +89,14 @@ public sealed class LibraryHygieneAuditService
         var managedProfiles = await db.ArchiveProfiles.AsNoTracking()
             .Where(p => p.Enabled && p.ManagedBy != null && p.RootPath != "")
             .ToListAsync(ct);
+        var allArchiveRoots = await db.ArchiveProfiles.AsNoTracking()
+            .Where(p => p.Enabled && p.RootPath != "")
+            .Select(p => p.RootPath)
+            .ToListAsync(ct);
         var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+        var hasActiveDownload = await db.Tracks.AsNoTracking()
+            .AnyAsync(t => t.DownloadStatus == "in_progress", ct);
+        var tempCutoffUtc = DateTime.UtcNow - StaleTempAge;
 
         var referencedPaths = new HashSet<string>(FileRelocator.PathComparer);
         foreach (var p in await db.Tracks.AsNoTracking()
@@ -222,7 +241,38 @@ public sealed class LibraryHygieneAuditService
             }
         }
 
-        // 3. Stale .m3u/.m3u8 files & empty folders under music_path
+        // 3. Stale .m3u/.m3u8 files, stale partial/temp files & empty folders under music_path and enabled archive roots
+        var seenTempFiles = new HashSet<string>(FileRelocator.PathComparer);
+        var tempScanRoots = new HashSet<string>(FileRelocator.PathComparer);
+        if (!string.IsNullOrWhiteSpace(musicPath) && Directory.Exists(musicPath))
+            tempScanRoots.Add(musicPath);
+        foreach (var root in allArchiveRoots)
+        {
+            if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
+                tempScanRoots.Add(root);
+        }
+
+        foreach (var scanRoot in tempScanRoots)
+        {
+            foreach (var file in SafeEnumerateFiles(scanRoot))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!seenTempFiles.Add(file)) continue;
+                if (!IsStaleTempFileName(file)) continue;
+                if (referencedPaths.Contains(file)) continue;
+                if (!IsOlderThan(file, tempCutoffUtc)) continue;
+
+                items.Add(new HygieneIssueItem(
+                    "stale_temp",
+                    file,
+                    hasActiveDownload
+                        ? "Temporary or partial download older than 24 hours (review while a download is running)."
+                        : "Temporary or partial download older than 24 hours with no database reference.",
+                    SafeFileSize(file),
+                    SafeToDelete: !hasActiveDownload));
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(musicPath) && Directory.Exists(musicPath))
         {
             var playlistNames = playlists
@@ -282,13 +332,14 @@ public sealed class LibraryHygieneAuditService
             items.Count(i => i.Category == "unknown_metadata"),
             items.Count(i => i.Category == "stale_m3u"),
             items.Count(i => i.Category == "empty_folder"),
-            items);
+            items,
+            items.Count(i => i.Category == "stale_temp"));
 
         _logger.LogInformation(
-            "Library hygiene audit completed: {Total} findings ({Missing} missing scan folders, {Dual} dual-format, {Dup} duplicate suffixes, {Unknown} unknown metadata, {M3u} stale m3u, {Empty} empty folders)",
+            "Library hygiene audit completed: {Total} findings ({Missing} missing scan folders, {Dual} dual-format, {Dup} duplicate suffixes, {Unknown} unknown metadata, {M3u} stale m3u, {Temp} stale temp, {Empty} empty folders)",
             report.TotalIssues, report.MissingScanLocations, report.DualFormatManagedFiles,
             report.DuplicateSuffixFiles, report.UnknownMetadataFiles, report.StalePlaylistFiles,
-            report.EmptyFolders);
+            report.StaleTempFiles, report.EmptyFolders);
 
         return report;
     }
@@ -335,6 +386,20 @@ public sealed class LibraryHygieneAuditService
             .Where(p => p.Enabled && p.ManagedBy != null && p.RootPath != "")
             .Select(p => p.RootPath)
             .ToListAsync(ct);
+        var protectedRoots = new HashSet<string>(FileRelocator.PathComparer);
+        var musicPath = await _settings.GetAsync("music_path", "/music", ct);
+        if (!string.IsNullOrWhiteSpace(musicPath)) protectedRoots.Add(NormalizePath(musicPath));
+        foreach (var loc in await db.ScanLocations.AsNoTracking().Select(l => l.Path).ToListAsync(ct))
+        {
+            if (!string.IsNullOrWhiteSpace(loc)) protectedRoots.Add(NormalizePath(loc));
+        }
+        foreach (var root in await db.ArchiveProfiles.AsNoTracking().Where(p => p.RootPath != "").Select(p => p.RootPath).ToListAsync(ct))
+        {
+            if (!string.IsNullOrWhiteSpace(root)) protectedRoots.Add(NormalizePath(root));
+        }
+        var hasActiveDownload = await db.Tracks.AsNoTracking()
+            .AnyAsync(t => t.DownloadStatus == "in_progress", ct);
+        var tempCutoffUtc = DateTime.UtcNow - StaleTempAge;
 
         var deleted = 0;
         var skipped = 0;
@@ -344,7 +409,7 @@ public sealed class LibraryHygieneAuditService
             ct.ThrowIfCancellationRequested();
             try
             {
-                if (string.IsNullOrWhiteSpace(raw) || referencedPaths.Contains(raw))
+                if (string.IsNullOrWhiteSpace(raw) || referencedPaths.Contains(raw) || IsReparsePoint(raw))
                 {
                     skipped++;
                     continue;
@@ -352,7 +417,7 @@ public sealed class LibraryHygieneAuditService
 
                 if (Directory.Exists(raw))
                 {
-                    if (Directory.EnumerateFileSystemEntries(raw).Any())
+                    if (protectedRoots.Contains(NormalizePath(raw)) || Directory.EnumerateFileSystemEntries(raw).Any())
                     {
                         skipped++;
                         continue;
@@ -369,6 +434,17 @@ public sealed class LibraryHygieneAuditService
                 }
 
                 var ext = Path.GetExtension(raw);
+                if (IsStaleTempFileName(raw))
+                {
+                    if (hasActiveDownload || !IsOlderThan(raw, tempCutoffUtc))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    File.Delete(raw);
+                    deleted++;
+                    continue;
+                }
                 if ((ext.Equals(".m3u", StringComparison.OrdinalIgnoreCase)
                      || ext.Equals(".m3u8", StringComparison.OrdinalIgnoreCase))
                     && configuredM3uFolders.Length > 0
@@ -377,6 +453,9 @@ public sealed class LibraryHygieneAuditService
                     skipped++;
                     continue;
                 }
+                // Re-read the link count right before deleting each file so selecting
+                // multiple hardlinks of the same recording in one batch never removes
+                // the last copy on disk.
                 if (AudioExtensions.Contains(ext) && HardLinks.LinkCount(raw) is not > 1)
                 {
                     var inManagedRoot = managedRoots.Count > 0 && PlaylistRules.PathIsUnder(raw, managedRoots);
@@ -428,28 +507,85 @@ public sealed class LibraryHygieneAuditService
         return match.Success ? name[..match.Index].Trim() : name.Trim();
     }
 
+    internal static bool IsStaleTempFileName(string path)
+    {
+        var name = Path.GetFileName(path);
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        var ext = Path.GetExtension(name);
+        if (TempExtensions.Contains(ext)) return true;
+        return MbOldBackupRegex.IsMatch(name);
+    }
+
+    private static bool IsOlderThan(string path, DateTime cutoffUtc)
+    {
+        try { return File.GetLastWriteTimeUtc(path) < cutoffUtc; }
+        catch { return false; }
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch { return false; }
+    }
+
+    private static string NormalizePath(string path)
+    {
+        try { return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+        catch { return path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+    }
+
     private static IEnumerable<string> SafeEnumerateFiles(string root)
     {
-        try
+        var results = new List<string>();
+        var pending = new Stack<string>();
+        if (!IsReparsePoint(root))
+            pending.Push(root);
+
+        while (pending.Count > 0)
         {
-            return Directory.EnumerateFiles(root, "*.*", SearchOption.AllDirectories).ToList();
+            var current = pending.Pop();
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(current); }
+            catch { continue; }
+            foreach (var file in files)
+            {
+                if (!IsReparsePoint(file))
+                    results.Add(file);
+            }
+
+            IEnumerable<string> dirs;
+            try { dirs = Directory.EnumerateDirectories(current); }
+            catch { continue; }
+            foreach (var dir in dirs)
+            {
+                if (!IsReparsePoint(dir))
+                    pending.Push(dir);
+            }
         }
-        catch
-        {
-            return Array.Empty<string>();
-        }
+        return results;
     }
 
     private static IEnumerable<string> SafeEnumerateDirs(string root)
     {
-        try
+        var results = new List<string>();
+        var pending = new Stack<string>();
+        if (!IsReparsePoint(root))
+            pending.Push(root);
+
+        while (pending.Count > 0)
         {
-            return Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories).ToList();
+            var current = pending.Pop();
+            IEnumerable<string> dirs;
+            try { dirs = Directory.EnumerateDirectories(current); }
+            catch { continue; }
+            foreach (var dir in dirs)
+            {
+                if (IsReparsePoint(dir)) continue;
+                results.Add(dir);
+                pending.Push(dir);
+            }
         }
-        catch
-        {
-            return Array.Empty<string>();
-        }
+        return results;
     }
 
     private static long SafeFileSize(string path)

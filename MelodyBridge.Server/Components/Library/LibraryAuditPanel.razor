@@ -9,7 +9,8 @@
             <p>
                 Read-only scan for missing folders, duplicate <code>(2)</code> files,
                 dual FLAC/Opus copies in managed Jellyfin folders, missing metadata,
-                stale playlist files, and empty folders. Nothing is ever deleted automatically.
+                stale playlist files, stale temporary downloads, and empty folders.
+                Nothing is ever deleted automatically.
             </p>
         </div>
         <div class="flex-actions">
@@ -34,6 +35,7 @@
             <span class="text-muted">Duplicate suffixes: @report.DuplicateSuffixFiles</span>
             <span class="text-muted">Unknown artist/album: @report.UnknownMetadataFiles</span>
             <span class="text-muted">Stale M3U: @report.StalePlaylistFiles</span>
+            <span class="text-muted">Stale temp: @report.StaleTempFiles</span>
             <span class="text-muted">Empty folders: @report.EmptyFolders</span>
         </div>
 
@@ -158,6 +160,7 @@
         "duplicate_suffix" => "Duplicate suffix file",
         "unknown_metadata" => "Missing artist/album metadata",
         "stale_m3u" => "Stale M3U file",
+        "stale_temp" => "Stale temporary file",
         "empty_folder" => "Empty folder",
         _ => category,
     };
