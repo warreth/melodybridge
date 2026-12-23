@@ -290,6 +290,7 @@ public class ReleasePipelineLiveTests
         var rows = DownloadedTracks();
         Assert.That(rows, Has.Count.GreaterThanOrEqualTo(2),
             "the M3U needs the downloaded files; " + FailureSummary());
+        var publishable = PublishableTracks();
 
         var m3uPath = Path.Combine(_playlistDir, "release-e2e.m3u");
         var runner = new SyncJobRunner(_factory,
@@ -308,15 +309,17 @@ public class ReleasePipelineLiveTests
         var log = await runner.RunJobAsync(job);
 
         Assert.That(log.Status, Is.EqualTo(SyncStatus.Completed), log.Message);
-        Assert.That(log.ResolvedTracks, Is.EqualTo(rows.Count),
+        Assert.That(log.ResolvedTracks, Is.EqualTo(publishable.Count),
             "exactly the downloaded tracks are publishable; the rest has no file yet");
 
         var lines = await File.ReadAllLinesAsync(m3uPath);
         Assert.That(lines[0], Is.EqualTo("#EXTM3U"));
         var entries = lines.Where(l => l.Trim().Length > 0 && !l.StartsWith('#')).ToList();
-        Assert.That(entries, Has.Count.EqualTo(rows.Count), "one entry per downloaded track");
+        Assert.That(entries, Has.Count.EqualTo(publishable.Count), "one entry per downloaded track");
         Assert.That(entries.All(File.Exists), Is.True,
             "every M3U entry points at a real file");
+        Assert.That(entries, Is.SupersetOf(rows.Select(r => r.CurrentPath!).ToList()),
+            "every evidence track appears in the M3U");
     }
 
     // ── 6: Jellyfin ──────────────────────────────────────────────────
@@ -327,9 +330,10 @@ public class ReleasePipelineLiveTests
         var rows = DownloadedTracks();
         Assert.That(rows, Has.Count.GreaterThanOrEqualTo(2),
             "Jellyfin needs the downloaded files; " + FailureSummary());
+        var publishable = PublishableTracks();
 
-        _jellyfin = await JellyfinLiveServer.StartAsync(_musicDir, expectedTracks: rows.Count);
-        foreach (var track in rows)
+        _jellyfin = await JellyfinLiveServer.StartAsync(_musicDir, expectedTracks: publishable.Count);
+        foreach (var track in publishable)
             await JellyfinLiveServer.WaitUntilResolvableAsync(_jellyfin.Api, track.Title!);
 
         // Sign in the way the wizard does: Jellyfin playlists belong to a
@@ -362,7 +366,7 @@ public class ReleasePipelineLiveTests
 
         var log = await runner.RunJobAsync(job);
         Assert.That(log.Status, Is.EqualTo(SyncStatus.Completed), log.Message);
-        Assert.That(jellyfinSync.LastReport!.ResolvedCount, Is.EqualTo(rows.Count),
+        Assert.That(jellyfinSync.LastReport!.ResolvedCount, Is.EqualTo(publishable.Count),
             "the sync must resolve every downloaded file by its remapped path; unresolved: "
             + string.Join(", ", jellyfinSync.LastReport.UnresolvedPaths ?? Array.Empty<string>()));
 
@@ -370,7 +374,7 @@ public class ReleasePipelineLiveTests
         Assert.That(mixes, Has.Count.EqualTo(1), "the playlist exists on the real server");
         var playlistId = mixes[0].GetProperty("Id").GetString()!;
         var names = await _jellyfin.PlaylistItemNamesAsync(playlistId);
-        Assert.That(names, Is.EquivalentTo(rows.Select(r => r.Title!).ToList()),
+        Assert.That(names, Is.EquivalentTo(publishable.Select(r => r.Title!).ToList()),
             "the server playlist holds the downloaded tracks");
 
         // Playable: Jellyfin streams the actual bytes of every entry.
@@ -378,7 +382,7 @@ public class ReleasePipelineLiveTests
             JellyfinLiveServer.BaseUrl + "/Playlists/" + playlistId + "/Items");
         var itemIds = items.GetProperty("Items").EnumerateArray()
             .Select(i => i.GetProperty("Id").GetString()!).ToList();
-        Assert.That(itemIds, Has.Count.EqualTo(rows.Count));
+        Assert.That(itemIds, Has.Count.EqualTo(publishable.Count));
         foreach (var itemId in itemIds)
         {
             var bytes = await _jellyfin.StreamFirstBytesAsync(itemId);
@@ -397,8 +401,9 @@ public class ReleasePipelineLiveTests
         var rows = DownloadedTracks();
         Assert.That(rows, Has.Count.GreaterThanOrEqualTo(2),
             "Navidrome needs the downloaded files; " + FailureSummary());
+        var publishable = PublishableTracks();
 
-        _navidrome = await NavidromeLiveServer.StartAsync(_musicDir, expectedTracks: rows.Count);
+        _navidrome = await NavidromeLiveServer.StartAsync(_musicDir, expectedTracks: publishable.Count);
 
         var runner = new SyncJobRunner(_factory,
             new M3uGenerator(NullLogger<M3uGenerator>.Instance),
@@ -431,7 +436,7 @@ public class ReleasePipelineLiveTests
             "getPlaylist", "&id=" + mix.GetProperty("id").GetString());
         var songs = detail.GetProperty("playlist").GetProperty("entry").EnumerateArray().ToList();
         Assert.That(songs.Select(s => s.GetProperty("title").GetString()),
-            Is.EquivalentTo(rows.Select(r => r.Title!).ToList()),
+            Is.EquivalentTo(publishable.Select(r => r.Title!).ToList()),
             "the server playlist holds the downloaded tracks");
 
         // Playable: Subsonic streams the actual bytes of every entry.
@@ -501,6 +506,24 @@ public class ReleasePipelineLiveTests
             .Where(t => t.CurrentPath is { Length: > 0 }
                 && File.Exists(t.CurrentPath)
                 && new FileInfo(t.CurrentPath).Length > MinimumAudioBytes)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Every downloaded track in the playlist that has a real file on disk
+    /// (matching what <see cref="SyncJobRunner"/> publishes to M3U and media
+    /// servers, even if a live source delivered a track smaller than
+    /// <see cref="MinimumAudioBytes"/>).
+    /// </summary>
+    private List<TrackEntity> PublishableTracks()
+    {
+        using var db = _factory.CreateDbContext();
+        return db.Tracks.AsNoTracking()
+            .Where(t => t.PlaylistEntityId == _playlistId
+                && (t.DownloadStatus == "downloaded" || t.DownloadStatus == "upgradeable"))
+            .OrderBy(t => t.Position)
+            .ToList()
+            .Where(t => t.CurrentPath is { Length: > 0 } && File.Exists(t.CurrentPath))
             .ToList();
     }
 
