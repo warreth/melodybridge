@@ -492,15 +492,25 @@ else
         }
     </details>
 
-    @if (playlist is { IsSystem: false, IsManualImport: false })
+    @if (playlist is { IsSystemDownloads: false })
     {
-        <PlaylistSourcesPanel @ref="sourcesPanel"
-                              PlaylistId="@playlist.Id"
-                              PlaylistName="@playlist.Name"
-                              SyncMode="@editSyncMode"
-                              SyncModeChanged="OnPanelSyncModeChanged"
-                              Busy="@busy"
-                              OnTracksChanged="OnMultiSourceChanged" />
+        <section class="playlist-sync-hub" aria-label="Playlist sources and sync-back">
+            @if (playlist is { IsSystem: false, IsManualImport: false })
+            {
+                <PlaylistSourcesPanel @ref="sourcesPanel"
+                                      PlaylistId="@playlist.Id"
+                                      PlaylistName="@playlist.Name"
+                                      SyncMode="@editSyncMode"
+                                      SyncModeChanged="OnPanelSyncModeChanged"
+                                      Busy="@busy"
+                                      OnTracksChanged="OnMultiSourceChanged" />
+            }
+
+            <SpotifyWriteBackPanel PlaylistId="@playlist.Id"
+                                   PlaylistName="@playlist.Name"
+                                   IsSystemLiked="@playlist.IsSystemLiked"
+                                   ShowAdvanced="Mode.IsAdvanced" />
+        </section>
     }
 
     @if (playlist?.IsSystemLiked == true)
@@ -566,16 +576,6 @@ else
 
     <LikedSongsMigrationCard PlaylistId="@playlist!.Id"
                              ShowAdvanced="Mode.IsAdvanced" />
-
-    @if (playlist is { IsSystemDownloads: false })
-    {
-        <SpotifyWriteBackPanel PlaylistId="@playlist.Id"
-                               PlaylistName="@playlist.Name"
-                               IsSystemLiked="@playlist.IsSystemLiked"
-                               ShowAdvanced="Mode.IsAdvanced" />
-    }
-
-
 
     <SourcePicker Request="pickerRequest" OnClose="CloseSourcePicker" />
 

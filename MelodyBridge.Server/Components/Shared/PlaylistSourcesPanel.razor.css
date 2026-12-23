@@ -1,31 +1,100 @@
 .playlist-sources-panel {
-    margin-top: 1.15rem;
-    margin-bottom: 1rem;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+}
+
+.sync-drawer-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem .65rem;
+    min-height: 48px;
+    padding: .7rem 1rem;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    color: var(--text);
+}
+.sync-drawer-summary::-webkit-details-marker { display: none; }
+.sync-drawer-summary::after {
+    content: "+";
+    flex: 0 0 auto;
+    margin-left: auto;
+    font-weight: 700;
+    color: var(--muted);
+}
+.sync-drawer[open] > .sync-drawer-summary::after { content: "-"; }
+.sync-drawer[open] > .sync-drawer-summary {
+    border-bottom: 1px solid var(--border);
+}
+.sync-drawer-summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.direction-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: .12rem .5rem;
+    border-radius: 999px;
+    font-size: .7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    flex-shrink: 0;
+}
+.direction-pill.in {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
+    color: var(--accent-text);
+}
+
+.sync-drawer-title {
+    font-size: .92rem;
+    font-weight: 700;
+}
+
+.sync-drawer-pills {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .35rem;
+}
+
+.sync-mode-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: .12rem .48rem;
+    border-radius: 999px;
+    font-size: .72rem;
+    font-weight: 600;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+}
+
+.sync-drawer-body {
+    padding: .95rem 1rem 1rem;
 }
 
 .sources-head {
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 1.25rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.75rem;
-}
-
-.sources-title-row {
-    display: flex;
     align-items: center;
-    gap: 0.5rem;
+    justify-content: space-between;
+    gap: 1rem;
     flex-wrap: wrap;
+    margin-bottom: 0.7rem;
 }
 
-.sources-head-copy h2 {
-    margin: 0.25rem 0 0.25rem;
+.sources-head-copy {
+    flex: 1 1 280px;
 }
 
 .sources-head-copy p {
     margin: 0;
-    font-size: 0.9rem;
+    font-size: 0.85rem;
+    line-height: 1.45;
 }
 
 .source-count-pill,

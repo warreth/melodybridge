@@ -617,7 +617,7 @@ a:focus-visible {
 .status-dot.online { background: var(--success); }
 .status-dot.warning { background: var(--warning); }
 
-input,
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
 select {
     width: 100%;
     min-height: 40px;
@@ -628,7 +628,7 @@ select {
     color: var(--text);
     outline: none;
 }
-input:focus,
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
 select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
 /* ── Fields ───────────────────────────────────────────────────────── */
@@ -2369,22 +2369,35 @@ td.file-path {
     background: var(--surface);
 }
 
-/* InputFile renders a plain file input; let it sit next to buttons. */
+/* InputFile renders a plain file input; let it sit cleanly inside file import cards. */
 input[type="file"].btn-modern {
     display: inline-flex;
     align-items: center;
-    font-size: .85rem;
-    color: var(--muted);
-}
-input[type="file"].btn-modern::file-selector-button {
+    max-width: 100%;
+    padding: .3rem .65rem .3rem .35rem;
     border: 1px solid var(--border);
-    border-radius: 99px;
+    border-radius: 10px;
     background: var(--surface-2);
+    font-size: .82rem;
+    color: var(--muted);
+    cursor: pointer;
+}
+input[type="file"].btn-modern:hover { border-color: var(--border-strong); color: var(--text); }
+input[type="file"].btn-modern::file-selector-button {
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    background: var(--surface-raised);
     color: var(--text);
-    padding: .45rem .95rem;
+    padding: .38rem .75rem;
     margin-right: .6rem;
     cursor: pointer;
     font: inherit;
+    font-weight: 600;
+    transition: border-color .15s ease, background-color .15s ease;
+}
+input[type="file"].btn-modern::file-selector-button:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
 }
 
 /* ── Radio choice rows (dialogs with a keep-or-delete pick) ───────── */

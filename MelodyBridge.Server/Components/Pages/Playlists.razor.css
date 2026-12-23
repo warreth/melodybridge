@@ -121,21 +121,223 @@
     .playlist-verdict { white-space: normal; }
 }
 
-/* The quick publish dialog uses two columns on desktop: playlists on
-   the left, targets and schedule on the right. Everything stays visible
-   without scrolling, and the M3U rule profile sits with its target. */
+/* Modal subtitles and collapsible secondary option drawers shared across
+   Add playlist, Import, and Publish dialogs. */
+.modal-subtitle {
+    margin: .22rem 0 0;
+    color: var(--muted);
+    font-size: .84rem;
+    line-height: 1.45;
+}
+.add-url-block {
+    display: grid;
+    gap: .65rem;
+}
+.add-quick-settings {
+    display: grid;
+    gap: .75rem;
+    padding-top: .25rem;
+}
+.source-picker-label {
+    color: var(--muted);
+    font-size: .76rem;
+    font-weight: 600;
+}
+.modal-disclosure {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-2);
+    overflow: hidden;
+}
+.modal-disclosure-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: .7rem .85rem;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+}
+.modal-disclosure-summary::-webkit-details-marker { display: none; }
+.modal-disclosure-summary::after {
+    content: "+";
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-weight: 700;
+    font-size: .95rem;
+}
+.modal-disclosure[open] > .modal-disclosure-summary::after { content: "-"; }
+.modal-disclosure[open] > .modal-disclosure-summary {
+    border-bottom: 1px solid var(--border);
+}
+.modal-disclosure-title {
+    font-size: .86rem;
+    font-weight: 650;
+    color: var(--text);
+}
+.modal-disclosure-meta {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: .78rem;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.modal-disclosure-body {
+    display: grid;
+    gap: .9rem;
+    padding: .9rem;
+    background: var(--surface);
+}
+.disclosure-sub-group {
+    display: grid;
+    gap: .5rem;
+    padding-top: .25rem;
+}
+
+/* Quick publish modal: properly styled selectable cards with real 16px
+   checkboxes, clean count pills, and scrollable columns. */
 .publish-columns {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 1.25rem;
     align-items: start;
 }
-.publish-column { display: grid; gap: .6rem; align-content: start; min-width: 0; }
-.publish-column .section-title-row { margin: 0; }
-.publish-column .publish-schedule { margin-top: .35rem; }
+.publish-column {
+    display: grid;
+    gap: .65rem;
+    align-content: start;
+    min-width: 0;
+}
+.publish-col-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+}
+.publish-col-title {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    min-width: 0;
+}
+.publish-col-title h3 { margin: 0; }
+.publish-count-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: .12rem .48rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: .72rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.publish-search {
+    min-height: 36px;
+    padding: .42rem .65rem;
+    font-size: .84rem;
+}
+.publish-list {
+    display: grid;
+    gap: .4rem;
+    max-height: 290px;
+    overflow-y: auto;
+    padding-right: .15rem;
+}
+.publish-option {
+    display: flex;
+    align-items: flex-start;
+    gap: .65rem;
+    padding: .62rem .75rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-2);
+    cursor: pointer;
+    transition: border-color .15s ease, background-color .15s ease;
+}
+.publish-option:hover { border-color: var(--border-strong); }
+.publish-option.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+.publish-option input[type="checkbox"] {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    min-height: 0;
+    padding: 0;
+    margin: .18rem 0 0;
+    accent-color: var(--accent-strong);
+}
+.publish-option-body {
+    flex: 1;
+    display: grid;
+    gap: .15rem;
+    min-width: 0;
+}
+.publish-option-top {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    flex-wrap: wrap;
+}
+.publish-option-body strong {
+    font-size: .88rem;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+.publish-option-body small {
+    color: var(--muted);
+    font-size: .76rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+.publish-kind-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: .08rem .42rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: .68rem;
+    font-weight: 650;
+}
+.publish-option-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: .78rem;
+    line-height: 1.45;
+}
+.publish-option-note a { color: var(--accent-text); font-weight: 600; text-decoration: none; }
+.publish-option-note a:hover { text-decoration: underline; }
+.publish-column .publish-schedule {
+    margin-top: .25rem;
+    padding-top: .75rem;
+    border-top: 1px solid var(--border);
+}
+.publish-footer-left {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    flex-wrap: wrap;
+}
+.publish-footer-summary {
+    color: var(--muted);
+    font-size: .82rem;
+    font-weight: 500;
+}
 
 @media (max-width: 720px) {
     .publish-columns { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+    .modal-disclosure-meta { display: none; }
+    .publish-footer-left { flex: 1 1 100%; justify-content: space-between; }
+    .publish-footer-summary { flex: 1 1 100%; order: -1; }
+    .publish-modal .wizard-actions { flex: 1 1 100%; display: flex; justify-content: flex-end; }
 }
 
 /* Source chips above the URL field: the user can see which services are
@@ -194,12 +396,18 @@
 }
 .import-dest-head {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
-    gap: .75rem;
+    flex-wrap: wrap;
+    gap: .35rem .75rem;
 }
-.import-dest-head .eyebrow { margin: 0; }
-.import-dest-hint { color: var(--muted-2); font-size: .72rem; }
+.import-dest-label {
+    color: var(--muted);
+    font-size: .76rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+}
 
 .import-dest-grid {
     display: grid;
@@ -336,7 +544,7 @@
     display: flex;
     align-items: flex-start;
     gap: .45rem;
-    margin: .05rem 0 0;
+    margin: .45rem 0 0;
     color: var(--muted-2);
     font-size: .72rem;
     line-height: 1.45;

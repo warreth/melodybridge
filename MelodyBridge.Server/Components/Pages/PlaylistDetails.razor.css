@@ -113,17 +113,41 @@
 /* Playlist setup: two-column fields behind the collapsed disclosure bar
    above the tracks. The bar carries the title and the current values, so
    the folded state still reads as settings, not as a mystery row. */
-.playlist-settings-card { margin-top: 1rem; }
-.playlist-settings-card .settings-head { align-items: flex-start; }
+.playlist-settings-card {
+    margin-top: .85rem;
+    padding: 0;
+    box-shadow: none;
+}
+.playlist-settings-card[open] {
+    padding-bottom: 1.15rem;
+}
+.playlist-settings-card .settings-head {
+    align-items: flex-start;
+    padding: .9rem 1rem 0;
+}
+.playlist-settings-card .playlist-settings-columns,
+.playlist-settings-card .playlist-danger-zone {
+    padding-left: 1rem;
+    padding-right: 1rem;
+}
+.playlist-sync-hub {
+    display: grid;
+    gap: .55rem;
+    margin: .55rem 0 1rem;
+}
 .playlist-setup-summary {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: .5rem .75rem;
-    min-height: 44px;
+    min-height: 48px;
+    padding: .65rem 1rem;
     cursor: pointer;
     list-style: none;
     color: var(--text);
+}
+.playlist-setup-details[open] > .playlist-setup-summary {
+    border-bottom: 1px solid var(--border);
 }
 .playlist-setup-summary::-webkit-details-marker { display: none; }
 .playlist-setup-summary::after {

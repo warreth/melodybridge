@@ -1488,6 +1488,43 @@ public class PlaylistsPageTests
         }, TimeSpan.FromSeconds(5));
     }
 
+    [Test]
+    public void Playlists_PublishWizard_DoesNotCountSystemDownloadsAsAlreadyPublished()
+    {
+        using (var db = new SqliteFactory(_dbPath).CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.DownloadsId,
+                Name = "Downloads",
+                SourceUrl = "melodybridge://system/downloads",
+                SourcePlatform = Platform.Unknown,
+                IsSystemDownloads = true,
+            });
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.LikedId,
+                Name = "Liked Songs",
+                SourceUrl = "melodybridge://system/liked",
+                SourcePlatform = Platform.Unknown,
+                IsSystemLiked = true,
+            });
+            db.SaveChanges();
+        }
+
+        var cut = _ctx.Render<Playlists>();
+        cut.WaitForAssertion(() => Assert.That(cut.Markup, Does.Contain("Liked Songs")), TimeSpan.FromSeconds(3));
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("Publish")).Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Send playlists to your servers"));
+            Assert.That(cut.Markup, Does.Contain("Built-in"));
+            Assert.That(cut.Markup, Does.Not.Contain("already has a sync job"),
+                "System Downloads is excluded from publishing and must not be counted as already published.");
+        }, TimeSpan.FromSeconds(3));
+    }
+
     /// <summary>Holds the first pending-work check open so a second click
     /// arrives while the first is still in flight.</summary>
     private sealed class YieldingCoordinator : IDownloadCoordinator

@@ -3,247 +3,275 @@
 @using MelodyBridge.Infrastructure.Services
 @inject SpotifyWriteBackService WriteBack
 
-<section class="settings-card spotify-writeback-panel" aria-label="Spotify sync-back">
-    <div class="writeback-head">
-        <div>
-            <div class="writeback-title-row">
-                <span class="eyebrow">Spotify Sync-Back (Push to Spotify)</span>
-                <span class="direction-badge">MelodyBridge -> Spotify</span>
-                <StatusPill Variant="@(hasCookie ? "warn" : "neutral")">sp_dc · unofficial</StatusPill>
-            </div>
-            <h2>@(IsSystemLiked ? "Push Liked Songs back to Spotify" : "Push this playlist back to Spotify")</h2>
-            <p class="text-muted">
-                Optional write-back using your saved Spotify session cookie. Completely separate from pull Sources
-                and never modifies local audio files or tracks.
-            </p>
-        </div>
-
-        @if (hasCookie)
-        {
-            <label class="toggle-switch wide">
-                <input type="checkbox" checked="@enabled" @onchange="OnEnabledToggled" />
-                <span class="toggle-slider"></span>
-                <span>@(IsSystemLiked ? "Push hearts to Spotify" : "Enable push to Spotify")</span>
-            </label>
-        }
-    </div>
-
-    @if (!hasCookie)
-    {
-        <div class="hint-box">
-            Add your Spotify <code>sp_dc</code> cookie in <a href="/settings#accounts">Settings, Accounts</a>
-            before configuring optional write-back.
-        </div>
-    }
-    else
-    {
-        @if (!IsSystemLiked)
-        {
-            <div class="writeback-grid">
-                <div class="target-mode-cards" role="radiogroup" aria-label="Spotify target destination">
-                    <label class="target-mode-card @(targetMode == SpotifyWriteBackModes.CreatePrivate ? "selected" : "")">
-                        <input type="radio" name="wb-target-@PlaylistId"
-                               checked="@(targetMode == SpotifyWriteBackModes.CreatePrivate)"
-                               @onchange="() => ChangeTargetMode(SpotifyWriteBackModes.CreatePrivate)" />
-                        <div>
-                            <strong>Create new private Spotify playlist</strong>
-                            <span>Automatically creates a private playlist on your first push and binds to it cleanly.</span>
-                        </div>
-                    </label>
-                    <label class="target-mode-card @(targetMode == SpotifyWriteBackModes.ExistingPlaylist ? "selected" : "")">
-                        <input type="radio" name="wb-target-@PlaylistId"
-                               checked="@(targetMode == SpotifyWriteBackModes.ExistingPlaylist)"
-                               @onchange="() => ChangeTargetMode(SpotifyWriteBackModes.ExistingPlaylist)" />
-                        <div>
-                            <strong>Push to existing owned Spotify playlist</strong>
-                            <span>Target a specific playlist you already own in Spotify.</span>
-                        </div>
-                    </label>
-                </div>
-
-                @if (targetMode == SpotifyWriteBackModes.CreatePrivate)
+<details class="panel-card sync-drawer spotify-writeback-panel" aria-label="Spotify sync-back">
+    <summary class="sync-drawer-summary">
+        <span class="direction-pill out">Push out</span>
+        <span class="sync-drawer-title">Spotify Sync-Back (Push to Spotify)</span>
+        <span class="direction-badge">MelodyBridge -> Spotify</span>
+        <span class="sync-drawer-pills">
+            @if (!hasCookie)
+            {
+                <StatusPill Variant="neutral">Needs cookie</StatusPill>
+            }
+            else if (enabled)
+            {
+                <StatusPill Variant="ok">On · @pushMode</StatusPill>
+                @if (!IsSystemLiked && !string.IsNullOrWhiteSpace(targetPlaylistName))
                 {
-                    <div class="form-grid">
-                        <label>
-                            Target Spotify playlist name
-                            <input type="text" @bind="targetPlaylistName" @bind:event="oninput"
-                                   placeholder="@PlaylistName" />
-                        </label>
-                        @if (!string.IsNullOrWhiteSpace(boundPlaylistId))
-                        {
-                            <div class="bound-id-box">
-                                <span>Bound Spotify playlist</span>
-                                <a href="@($"https://open.spotify.com/playlist/{boundPlaylistId}")" target="_blank" rel="noopener">
-                                    Open on Spotify (@boundPlaylistId) <Icon Name="external" Size="12" />
-                                </a>
-                            </div>
-                        }
-                    </div>
+                    <span class="sync-target-pill">@targetPlaylistName</span>
                 }
-                else
-                {
-                    <div class="form-grid single">
-                        <div class="owned-picker-block">
-                            <span class="owned-picker-label">Choose from your owned Spotify playlists</span>
-                            <div class="owned-picker-row">
-                                <button type="button" class="btn-modern secondary small"
-                                        disabled="@(busy || loadingOwned)"
-                                        @onclick="LoadOwnedPlaylistsAsync">
-                                    @(loadingOwned ? "Loading playlists..." : ownedPlaylists.Count > 0 ? "Refresh my playlists" : "Load my Spotify playlists")
-                                </button>
-                                @if (ownedPlaylists.Count > 0)
-                                {
-                                    <select value="@SelectedOwnedId" @onchange="OnOwnedPlaylistSelected" aria-label="Owned Spotify playlists">
-                                        <option value="">Choose an owned playlist...</option>
-                                        @foreach (var pl in ownedPlaylists)
-                                        {
-                                            <option value="@pl.Id">@(pl.TrackCount > 0 ? $"{pl.Name} ({pl.TrackCount} tracks)" : pl.Name)</option>
-                                        }
-                                    </select>
-                                    <span class="owned-count-hint">@ownedPlaylists.Count owned loaded</span>
-                                }
-                            </div>
-                        </div>
-                        <label>
-                            Or paste owned Spotify playlist URL or ID
-                            <input type="text" @bind="targetPlaylistInput" @bind:event="oninput"
-                                   placeholder="https://open.spotify.com/playlist/..." />
-                        </label>
-                    </div>
-                }
-            </div>
-        }
+            }
+            else
+            {
+                <StatusPill Variant="neutral">Off</StatusPill>
+            }
+            @if (savedTarget?.LastError is { Length: > 0 } && string.IsNullOrWhiteSpace(error))
+            {
+                <StatusPill Variant="warn">Last push failed</StatusPill>
+            }
+        </span>
+    </summary>
 
-        <div class="push-mode-bar">
+    <div class="sync-drawer-body">
+        <div class="writeback-head">
             <div>
-                <strong>Push mode</strong>
-                <small class="text-muted">
-                    Additive adds missing tracks only. Mirror also removes remote Spotify tracks missing locally
-                    (protected by the 25% / 50-track safety threshold).
-                </small>
+                <div class="writeback-title-row">
+                    <strong>@(IsSystemLiked ? "Push Liked Songs back to Spotify" : "Push this playlist back to Spotify")</strong>
+                    <StatusPill Variant="@(hasCookie ? "warn" : "neutral")">sp_dc · unofficial</StatusPill>
+                </div>
+                <p class="text-muted">
+                    Optional write-back using your saved Spotify session cookie. Separate from pull Sources
+                    and never modifies local audio files.
+                </p>
             </div>
-            <div class="push-mode-segmented" role="group" aria-label="Spotify push mode">
-                <button type="button" class="mode-btn @(pushMode == "Additive" ? "active" : "")"
-                        @onclick='() => ChangePushModeAsync("Additive")'>
-                    Additive
-                </button>
-                <button type="button" class="mode-btn @(pushMode == "Mirror" ? "active" : "")"
-                        @onclick='() => ChangePushModeAsync("Mirror")'>
-                    Mirror
-                </button>
-            </div>
+
+            @if (hasCookie)
+            {
+                <label class="toggle-switch wide">
+                    <input type="checkbox" checked="@enabled" @onchange="OnEnabledToggled" />
+                    <span class="toggle-slider"></span>
+                    <span>@(IsSystemLiked ? "Push hearts to Spotify" : "Enable push to Spotify")</span>
+                </label>
+            }
         </div>
 
-        @if (enabled)
+        @if (!hasCookie)
         {
-            <div class="push-schedule-bar">
-                <label class="toggle-switch wide">
-                    <input type="checkbox" checked="@autoPushEnabled" @onchange="OnAutoPushToggled" />
-                    <span class="toggle-slider"></span>
-                    <span>Auto-push on schedule</span>
-                </label>
-                @if (autoPushEnabled)
-                {
-                    <label class="schedule-interval-select">
-                        <span>Every</span>
-                        <select value="@pushIntervalMinutes" @onchange="OnPushIntervalChanged" aria-label="Spotify push frequency">
-                            <option value="15">15 minutes</option>
-                            <option value="60">1 hour</option>
-                            <option value="360">6 hours</option>
-                            <option value="1440">24 hours</option>
-                        </select>
-                    </label>
-                }
+            <div class="hint-box">
+                Add your Spotify <code>sp_dc</code> cookie in <a href="/settings#accounts">Settings, Accounts</a>
+                before configuring optional write-back.
             </div>
         }
-
-        <div class="writeback-actions">
+        else
+        {
             @if (!IsSystemLiked)
             {
-                <button type="button" class="btn-modern secondary" disabled="@busy" @onclick="SaveConfigAsync">
-                    Save target settings
+                <div class="writeback-grid">
+                    <div class="target-mode-cards" role="radiogroup" aria-label="Spotify target destination">
+                        <label class="target-mode-card @(targetMode == SpotifyWriteBackModes.CreatePrivate ? "selected" : "")">
+                            <input type="radio" name="wb-target-@PlaylistId"
+                                   checked="@(targetMode == SpotifyWriteBackModes.CreatePrivate)"
+                                   @onchange="() => ChangeTargetMode(SpotifyWriteBackModes.CreatePrivate)" />
+                            <div>
+                                <strong>Create new private Spotify playlist</strong>
+                                <span>Creates a private playlist on first push and stays bound to it.</span>
+                            </div>
+                        </label>
+                        <label class="target-mode-card @(targetMode == SpotifyWriteBackModes.ExistingPlaylist ? "selected" : "")">
+                            <input type="radio" name="wb-target-@PlaylistId"
+                                   checked="@(targetMode == SpotifyWriteBackModes.ExistingPlaylist)"
+                                   @onchange="() => ChangeTargetMode(SpotifyWriteBackModes.ExistingPlaylist)" />
+                            <div>
+                                <strong>Push to existing owned Spotify playlist</strong>
+                                <span>Target a specific playlist you already own in Spotify.</span>
+                            </div>
+                        </label>
+                    </div>
+
+                    @if (targetMode == SpotifyWriteBackModes.CreatePrivate)
+                    {
+                        <div class="form-grid">
+                            <label>
+                                Target Spotify playlist name
+                                <input type="text" @bind="targetPlaylistName" @bind:event="oninput"
+                                       placeholder="@PlaylistName" />
+                            </label>
+                            @if (!string.IsNullOrWhiteSpace(boundPlaylistId))
+                            {
+                                <div class="bound-id-box">
+                                    <span>Bound Spotify playlist</span>
+                                    <a href="@($"https://open.spotify.com/playlist/{boundPlaylistId}")" target="_blank" rel="noopener">
+                                        Open on Spotify (@boundPlaylistId) <Icon Name="external" Size="12" />
+                                    </a>
+                                </div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="form-grid single">
+                            <div class="owned-picker-block">
+                                <span class="owned-picker-label">Choose from your owned Spotify playlists</span>
+                                <div class="owned-picker-row">
+                                    <button type="button" class="btn-modern secondary small"
+                                            disabled="@(busy || loadingOwned)"
+                                            @onclick="LoadOwnedPlaylistsAsync">
+                                        @(loadingOwned ? "Loading playlists..." : ownedPlaylists.Count > 0 ? "Refresh my playlists" : "Load my Spotify playlists")
+                                    </button>
+                                    @if (ownedPlaylists.Count > 0)
+                                    {
+                                        <select value="@SelectedOwnedId" @onchange="OnOwnedPlaylistSelected" aria-label="Owned Spotify playlists">
+                                            <option value="">Choose an owned playlist...</option>
+                                            @foreach (var pl in ownedPlaylists)
+                                            {
+                                                <option value="@pl.Id">@(pl.TrackCount > 0 ? $"{pl.Name} ({pl.TrackCount} tracks)" : pl.Name)</option>
+                                            }
+                                        </select>
+                                        <span class="owned-count-hint">@ownedPlaylists.Count owned loaded</span>
+                                    }
+                                </div>
+                            </div>
+                            <label>
+                                Or paste owned Spotify playlist URL or ID
+                                <input type="text" @bind="targetPlaylistInput" @bind:event="oninput"
+                                       placeholder="https://open.spotify.com/playlist/..." />
+                            </label>
+                        </div>
+                    }
+                </div>
+            }
+
+            <div class="push-mode-bar">
+                <div>
+                    <strong>Push mode</strong>
+                    <small class="text-muted">
+                        Additive adds missing tracks only. Mirror also removes remote Spotify tracks missing locally
+                        (protected by the 25% / 50-track safety threshold).
+                    </small>
+                </div>
+                <div class="push-mode-segmented" role="group" aria-label="Spotify push mode">
+                    <button type="button" class="mode-btn @(pushMode == "Additive" ? "active" : "")"
+                            @onclick='() => ChangePushModeAsync("Additive")'>
+                        Additive
+                    </button>
+                    <button type="button" class="mode-btn @(pushMode == "Mirror" ? "active" : "")"
+                            @onclick='() => ChangePushModeAsync("Mirror")'>
+                        Mirror
+                    </button>
+                </div>
+            </div>
+
+            @if (enabled)
+            {
+                <div class="push-schedule-bar">
+                    <label class="toggle-switch wide">
+                        <input type="checkbox" checked="@autoPushEnabled" @onchange="OnAutoPushToggled" />
+                        <span class="toggle-slider"></span>
+                        <span>Auto-push on schedule</span>
+                    </label>
+                    @if (autoPushEnabled)
+                    {
+                        <label class="schedule-interval-select">
+                            <span>Every</span>
+                            <select value="@pushIntervalMinutes" @onchange="OnPushIntervalChanged" aria-label="Spotify push frequency">
+                                <option value="15">15 minutes</option>
+                                <option value="60">1 hour</option>
+                                <option value="360">6 hours</option>
+                                <option value="1440">24 hours</option>
+                            </select>
+                        </label>
+                    }
+                </div>
+            }
+
+            <div class="writeback-actions">
+                @if (!IsSystemLiked)
+                {
+                    <button type="button" class="btn-modern secondary" disabled="@busy" @onclick="SaveConfigAsync">
+                        Save target settings
+                    </button>
+                }
+                <button type="button" class="btn-modern secondary" disabled="@busy" @onclick="PreviewAsync">
+                    @(actionKind == "preview" ? "Checking..." : "Preview changes")
                 </button>
-            }
-            <button type="button" class="btn-modern secondary" disabled="@busy" @onclick="PreviewAsync">
-                @(actionKind == "preview" ? "Checking..." : "Preview changes")
-            </button>
-            <button type="button" class="btn-modern primary" disabled="@(busy || !enabled)" @onclick="() => PushAsync(false)">
-                @(actionKind == "push"
-                    ? "Pushing..."
-                    : IsSystemLiked ? "Push Liked Songs now" : "Push to Spotify now")
-            </button>
-            @if (!string.IsNullOrWhiteSpace(saveStatusText))
-            {
-                <span class="writeback-save-status" role="status">@saveStatusText</span>
-            }
-        </div>
+                <button type="button" class="btn-modern primary" disabled="@(busy || !enabled)" @onclick="() => PushAsync(false)">
+                    @(actionKind == "push"
+                        ? "Pushing..."
+                        : IsSystemLiked ? "Push Liked Songs now" : "Push to Spotify now")
+                </button>
+                @if (!string.IsNullOrWhiteSpace(saveStatusText))
+                {
+                    <span class="writeback-save-status" role="status">@saveStatusText</span>
+                }
+            </div>
 
-        @if (!string.IsNullOrWhiteSpace(error) && (lastResult is null || !lastResult.RequiresBulkDeleteConfirm))
-        {
-            <div class="hint-box danger" role="alert">@error</div>
-        }
-
-        @if (lastResult is { } res)
-        {
-            if (res.RequiresBulkDeleteConfirm)
+            @if (!string.IsNullOrWhiteSpace(error) && (lastResult is null || !lastResult.RequiresBulkDeleteConfirm))
             {
-                <div class="safety-guard-box" role="alert">
-                    <div class="safety-guard-head">
-                        <Icon Name="alert" Size="18" />
-                        <strong>Bulk deletion blocked by safety guard</strong>
+                <div class="hint-box danger" role="alert">@error</div>
+            }
+
+            @if (lastResult is { } res)
+            {
+                if (res.RequiresBulkDeleteConfirm)
+                {
+                    <div class="safety-guard-box" role="alert">
+                        <div class="safety-guard-head">
+                            <Icon Name="alert" Size="18" />
+                            <strong>Bulk deletion blocked by safety guard</strong>
+                        </div>
+                        <p>@res.Error</p>
+                        <div class="flex-actions">
+                            <button type="button" class="btn-modern danger" disabled="@busy"
+                                    @onclick="() => PushAsync(allowLargeRemovalsOnce: true)">
+                                Confirm and push removals once
+                            </button>
+                        </div>
                     </div>
-                    <p>@res.Error</p>
-                    <div class="flex-actions">
-                        <button type="button" class="btn-modern danger" disabled="@busy"
-                                @onclick="() => PushAsync(allowLargeRemovalsOnce: true)">
-                            Confirm and push removals once
-                        </button>
+                }
+                else if (res.Succeeded)
+                {
+                    <div class="writeback-result ok">
+                        <strong>@res.Summary</strong>
+                        <span>
+                            (@res.ResolvedCount of @res.LocalTotal local tracks matched Spotify ·
+                            Remote total: @res.RemoteTotal)
+                        </span>
                     </div>
-                </div>
-            }
-            else if (res.Succeeded)
-            {
-                <div class="writeback-result ok">
-                    <strong>@res.Summary</strong>
-                    <span>
-                        (@res.ResolvedCount of @res.LocalTotal local tracks matched Spotify ·
-                        Remote total: @res.RemoteTotal)
-                    </span>
-                </div>
-            }
+                }
 
-            @if (res.UnresolvedTracks.Count > 0)
+                @if (res.UnresolvedTracks.Count > 0)
+                {
+                    <details class="unmatched-details">
+                        <summary>@res.UnresolvedTracks.Count track(s) could not be matched on Spotify</summary>
+                        <ul>
+                            @foreach (var label in res.UnresolvedTracks.Take(25))
+                            {
+                                <li>@label</li>
+                            }
+                            @if (res.UnresolvedTracks.Count > 25)
+                            {
+                                <li>...and @(res.UnresolvedTracks.Count - 25) more.</li>
+                            }
+                        </ul>
+                    </details>
+                }
+            }
+            else if (savedTarget is not null)
             {
-                <details class="unmatched-details">
-                    <summary>@res.UnresolvedTracks.Count track(s) could not be matched on Spotify</summary>
-                    <ul>
-                        @foreach (var label in res.UnresolvedTracks.Take(25))
-                        {
-                            <li>@label</li>
-                        }
-                        @if (res.UnresolvedTracks.Count > 25)
-                        {
-                            <li>...and @(res.UnresolvedTracks.Count - 25) more.</li>
-                        }
-                    </ul>
-                </details>
+                @if (savedTarget.LastPushedAt is { } pushedAt)
+                {
+                    <p class="text-muted last-push-line">
+                        Last push @pushedAt.ToLocalTime().ToString("g"): @savedTarget.LastSummary
+                    </p>
+                }
+                @if (!string.IsNullOrWhiteSpace(savedTarget.LastError) && string.IsNullOrWhiteSpace(error))
+                {
+                    <div class="hint-box danger" role="alert">@savedTarget.LastError</div>
+                }
             }
         }
-        else if (savedTarget is not null)
-        {
-            @if (savedTarget.LastPushedAt is { } pushedAt)
-            {
-                <p class="text-muted last-push-line">
-                    Last push @pushedAt.ToLocalTime().ToString("g"): @savedTarget.LastSummary
-                </p>
-            }
-            @if (!string.IsNullOrWhiteSpace(savedTarget.LastError) && string.IsNullOrWhiteSpace(error))
-            {
-                <div class="hint-box danger" role="alert">@savedTarget.LastError</div>
-            }
-        }
-    }
-</section>
+    </div>
+</details>
 
 @code {
     [Parameter, EditorRequired] public string PlaylistId { get; set; } = string.Empty;

@@ -249,24 +249,23 @@ else
 @if (showAddForm)
 {
     <div class="wizard-overlay" @onclick="CloseAddForm">
-        <div class="wizard-modal" @onclick:stopPropagation="true">
+        <div class="wizard-modal add-playlist-modal" @onclick:stopPropagation="true">
             <div class="wizard-header">
                 <div>
-                    <span class="eyebrow">New source</span>
                     <h2>Add playlist</h2>
+                    <p class="modal-subtitle">Paste any public playlist link. The service is detected automatically; quality defaults to <strong>@savedDefaultQualityLabel</strong>.</p>
                 </div>
                 <button class="icon-button" title="Close" aria-label="Close" @onclick="HideAddForm"><Icon Name="x" Size="18" /></button>
             </div>
             <div class="wizard-body">
-                <div class="hint-box">
-                    Paste a public playlist link from Spotify, YouTube, Apple Music,
-                    Tidal, Qobuz, Deezer, SoundCloud or ListenBrainz. Most need no
-                    account; Qobuz uses the token on its Plugins card. Quality defaults
-                    to <strong>@savedDefaultQualityLabel</strong>.
-                </div>
-                <div class="form-grid sync-split">
-                    <div class="wide source-picker">
-                        <span class="field-label">Source examples</span>
+                <div class="add-url-block">
+                    <label class="field">
+                        <span>Playlist link</span>
+                        <input @ref="newUrlInput" @bind="newUrl" @bind:event="oninput"
+                               @bind:after="ClearSourceHint" placeholder="@newUrlPlaceholder" />
+                    </label>
+                    <div class="source-picker">
+                        <span class="source-picker-label">Source examples</span>
                         <div class="source-strip" role="group" aria-label="Supported playlist sources">
                             @foreach (var source in SourceHints)
                             {
@@ -280,13 +279,28 @@ else
                             }
                         </div>
                     </div>
-                    <label class="wide">
-                        Playlist link
-                        <input @ref="newUrlInput" @bind="newUrl" @bind:event="oninput"
-                               @bind:after="ClearSourceHint" placeholder="@newUrlPlaceholder" />
-                        <small class="text-muted">Pick an example, or paste any supported link. The source is detected from the link.</small>
-                    </label>
-                    <div class="wide">
+                </div>
+
+                <div class="add-quick-settings">
+                    <div class="quality-field">
+                        <QualityPicker @bind-Value="newQuality" @bind-Value:after="OnNewQualityChanged" />
+                    </div>
+                    <div class="toggle-with-help">
+                        <label class="toggle-switch wide">
+                            <input type="checkbox" @bind="newPublishToMediaServer" />
+                            <span class="toggle-slider"></span>
+                            <span>Publish this playlist to connected media servers</span>
+                        </label>
+                        <HelpTip Path="guide.html#sync" Text="Includes this playlist in the managed Jellyfin library and sync jobs regardless of whether it lives in the main library, an archive folder, or a custom folder." />
+                    </div>
+                </div>
+
+                <details class="modal-disclosure add-more-options" open="@(!addScheduleValid)">
+                    <summary class="modal-disclosure-summary">
+                        <span class="modal-disclosure-title">Folder, schedule &amp; sync options</span>
+                        <span class="modal-disclosure-meta">@AddMoreOptionsSummary</span>
+                    </summary>
+                    <div class="modal-disclosure-body">
                         <PlaylistStorageEditor @bind-Value="newTargetDirectory"
                                                UsePlaylistSubfolder="@newUsePlaylistSubfolder"
                                                UsePlaylistSubfolderChanged="v => newUsePlaylistSubfolder = v"
@@ -298,79 +312,72 @@ else
                                                Quality="@newQuality"
                                                QualityWarning="@NewStorageQualityWarning"
                                                ArchiveRoots="@archiveRootOptions" />
-                    </div>
-                    <div class="quality-field wide">
-                        <QualityPicker @bind-Value="newQuality" @bind-Value:after="OnNewQualityChanged" />
-                    </div>
-                    @if (newQuality != "auto")
-                    {
-                        <div class="toggle-with-help wide">
-                            <label class="toggle-switch wide">
-                                <input type="checkbox" @bind="newStrictQuality" />
-                                <span class="toggle-slider"></span>
-                                <span>Fail instead of stepping down if exact quality is unavailable</span>
-                            </label>
-                            <HelpTip Path="guide.html#quality" Text="On: only the exact quality above is accepted. Off: the download steps down to the best lower quality an enabled plugin can deliver." />
-                        </div>
-                        @if (!newStrictQuality)
+
+                        @if (newQuality != "auto")
                         {
-                            <div class="toggle-with-help wide">
-                                <label class="toggle-switch wide">
-                                    <input type="checkbox" @bind="newAllowContainerChange" />
-                                    <span class="toggle-slider"></span>
-                                    <span>Allow container changes while stepping down</span>
-                                </label>
-                                <HelpTip Path="guide.html#quality" Text="Off: a fallback must stay in the chosen container. On: it may switch to the best lossy format." />
+                            <div class="disclosure-sub-group">
+                                <div class="toggle-with-help">
+                                    <label class="toggle-switch wide">
+                                        <input type="checkbox" @bind="newStrictQuality" />
+                                        <span class="toggle-slider"></span>
+                                        <span>Fail instead of stepping down if exact quality is unavailable</span>
+                                    </label>
+                                    <HelpTip Path="guide.html#quality" Text="On: only the exact quality above is accepted. Off: the download steps down to the best lower quality an enabled plugin can deliver." />
+                                </div>
+                                @if (!newStrictQuality)
+                                {
+                                    <div class="toggle-with-help">
+                                        <label class="toggle-switch wide">
+                                            <input type="checkbox" @bind="newAllowContainerChange" />
+                                            <span class="toggle-slider"></span>
+                                            <span>Allow container changes while stepping down</span>
+                                        </label>
+                                        <HelpTip Path="guide.html#quality" Text="Off: a fallback must stay in the chosen container. On: it may switch to the best lossy format." />
+                                    </div>
+                                }
                             </div>
                         }
-                    }
-                    <SchedulePicker Label="Auto-sync schedule" @bind-Value="newSchedule"
-                                    @bind-Value:after="OnNewScheduleChanged"
-                                    LiveValidation="true"
-                                    ValidityChanged="valid => addScheduleValid = valid" />
-                    @if (!addScheduleValid)
-                    {
-                        <p class="wide sync-warn" role="alert">Enter a valid five-field cron expression before saving.</p>
-                    }
-                    @if (newSchedule.Mode != ScanScheduleMode.Manual)
-                    {
-                        <div class="toggle-with-help wide">
-                            <label class="toggle-switch wide">
-                                <input type="checkbox" @bind="newAutoDownload" />
-                                <span class="toggle-slider"></span>
-                                <span>Download new tracks after auto-sync</span>
+
+                        <div class="form-grid sync-split">
+                            <SchedulePicker Label="Auto-sync schedule" @bind-Value="newSchedule"
+                                            @bind-Value:after="OnNewScheduleChanged"
+                                            LiveValidation="true"
+                                            ValidityChanged="valid => addScheduleValid = valid" />
+                            <label>
+                                Sync mode
+                                <select @bind="newSyncMode">
+                                    <option value="@PlaylistSyncMode.Additive">Additive: keep removed tracks as history</option>
+                                    <option value="@PlaylistSyncMode.Mirror">Mirror: remove tracks deleted from source</option>
+                                </select>
                             </label>
-                            <HelpTip Path="guide.html#downloads" Text="When a scheduled refresh finds new tracks, start downloading them automatically." />
                         </div>
-                    }
-                    <div class="toggle-with-help wide">
-                        <label class="toggle-switch wide">
-                            <input type="checkbox" @bind="newPublishToMediaServer" />
-                            <span class="toggle-slider"></span>
-                            <span>Publish this playlist to connected media servers</span>
-                        </label>
-                        <HelpTip Path="guide.html#sync" Text="Includes this playlist in the managed Jellyfin library and sync jobs regardless of whether it lives in the main library, an archive folder, or a custom folder." />
+                        @if (!addScheduleValid)
+                        {
+                            <p class="sync-warn" role="alert">Enter a valid five-field cron expression before saving.</p>
+                        }
+                        @if (newSchedule.Mode != ScanScheduleMode.Manual)
+                        {
+                            <div class="toggle-with-help">
+                                <label class="toggle-switch wide">
+                                    <input type="checkbox" @bind="newAutoDownload" />
+                                    <span class="toggle-slider"></span>
+                                    <span>Download new tracks after auto-sync</span>
+                                </label>
+                                <HelpTip Path="guide.html#downloads" Text="When a scheduled refresh finds new tracks, start downloading them automatically." />
+                            </div>
+                        }
                     </div>
-                    <label>
-                        Sync mode
-                        <select @bind="newSyncMode">
-                            <option value="@PlaylistSyncMode.Additive">Additive: keep removed tracks as history</option>
-                            <option value="@PlaylistSyncMode.Mirror">Mirror: remove tracks deleted from source</option>
-                        </select>
-                    </label>
-                </div>
+                </details>
             </div>
             <div class="wizard-footer">
                 @if (!string.IsNullOrEmpty(addError))
                 {
-                    @* Full-width first row of the footer: the error must be
-                       visible where the button that caused it lives. *@
                     <div class="wizard-error result-box error">@addError</div>
                 }
                 <button class="btn-modern secondary" @onclick="HideAddForm">Cancel</button>
                 <span></span>
                 <button class="btn-modern primary" @onclick="Add"
-                        disabled="@(busy || !addScheduleValid)">@(busy ? "Fetching…" : "Fetch & save")</button>
+                        disabled="@(busy || !addScheduleValid)">@(busy ? "Fetching..." : "Fetch & save")</button>
             </div>
         </div>
     </div>
@@ -382,11 +389,11 @@ else
         <div class="wizard-modal wide import-modal" @onclick:stopPropagation="true">
             <div class="wizard-header">
                 <div>
-                    <span class="eyebrow">Import</span>
                     <div class="title-with-help">
                         <h2>Import your music</h2>
-                        <HelpTip Path="guide.html#accounts" Text="Spotify needs a developer app and Premium. The web sessions for Spotify and Apple Music are unofficial cookies. Public and shared links need neither." />
+                        <HelpTip Path="guide.html#accounts" Text="Pull private playlists and liked songs from a connected account, or upload an Exportify CSV or Spotify data export." />
                     </div>
+                    <p class="modal-subtitle">Bring in playlists or liked songs from connected accounts or export files.</p>
                 </div>
                 <button class="icon-button" title="Close" aria-label="Close"
                         disabled="@(importingService is not null)" @onclick="HideAccountPanel">
@@ -422,140 +429,14 @@ else
                         </div>
                     </div>
                 }
+
                 <TabStrip Tabs="ImportTabs" ActiveId="@importTab"
                            OnSelect="id => importTab = id" AriaLabel="Where the music comes from" />
-
-                @if (!(importTab == "accounts" && importingService is null && accountPlaylists is null && likedImportMerge))
-                {
-                <div class="hint-box import-storage-notice">
-                    <strong>These choices apply to new playlists only.</strong>
-                    Re-importing a saved playlist keeps its current folder and archive destinations.
-                </div>
-                <PlaylistStorageEditor @bind-Value="newTargetDirectory"
-                                       UsePlaylistSubfolder="@newUsePlaylistSubfolder"
-                                       UsePlaylistSubfolderChanged="v => newUsePlaylistSubfolder = v"
-                                       AllowSubfolderToggle="true"
-                                       PlaylistName="Imported Playlist Name"
-                                       MusicPath="@resolvedDefaultMusicPath"
-                                       ArchiveRoot="@StorageArchiveRoot"
-                                       PlaylistFolders="@playlistFolders"
-                                       Quality="@newQuality"
-                                       QualityWarning="@NewStorageQualityWarning"
-                                       ArchiveRoots="@archiveRootOptions" />
-                <div class="toggle-with-help">
-                    <label class="toggle-switch wide">
-                        <input type="checkbox" @bind="newPublishToMediaServer" />
-                        <span class="toggle-slider"></span>
-                        <span>Publish new playlists to connected media servers</span>
-                    </label>
-                    <HelpTip Path="guide.html#sync" Text="Includes imported playlists in the managed Jellyfin library and sync jobs regardless of folder location." />
-                </div>
-
-                <div class="import-archive">
-                    <div class="import-archive-head">
-                        <span class="eyebrow">Archive copies</span>
-                        <a href="/library#archives">Manage profiles</a>
-                    </div>
-                    <p class="settings-hint">
-                        Every destination starts unchecked. Choose extra libraries that should receive a copy.
-                    </p>
-                    @if (importProfiles.Count == 0)
-                    {
-                        <div class="archive-empty">
-                            No archive destinations yet. <a href="/library#archives">Create one in Library</a>.
-                        </div>
-                    }
-                    else
-                    {
-                        <div class="archive-choice-list">
-                            @foreach (var profile in importProfiles)
-                            {
-                                var isPrimaryProfile = IsNewPrimaryRoot(profile.RootPath);
-                                <label class="archive-choice @(isPrimaryProfile ? "disabled" : null)">
-                                    <input type="checkbox"
-                                           disabled="@isPrimaryProfile"
-                                           checked="@(!isPrimaryProfile && importArchiveIds.Contains(profile.Id))"
-                                           @onchange="e => ToggleImportArchive(profile.Id, (bool)e.Value!)" />
-                                    <span class="archive-choice-copy">
-                                        <strong>@profile.Name</strong>
-                                        <small>@(isPrimaryProfile ? "Primary destination above; skipped as duplicate." : profile.RootPath)</small>
-                                    </span>
-                                    @if (profile.HardLink)
-                                    {
-                                        <span class="archive-badge">Hardlink</span>
-                                    }
-                                    <span class="archive-choice-format">@ArchiveFormatLabel(profile.Format)</span>
-                                </label>
-                            }
-                        </div>
-                    }
-                    @if (ImportLowerQualityArchiveWarning is { } importArchiveWarning)
-                    {
-                        <div class="hint-box warning">@importArchiveWarning</div>
-                    }
-                    @if (!importArchiveIds.Any(id => !IsNewPrimaryArchiveId(id)))
-                    {
-                        <div class="hint-box">
-                            <strong>None selected.</strong> No secondary archive copies will be written for these new
-                            playlists. You can change this on each playlist later.
-                        </div>
-                    }
-                    else
-                    {
-                        var selectedCount = importArchiveIds.Count(id => !IsNewPrimaryArchiveId(id));
-                        <div class="hint-box">
-                            <strong>@selectedCount @(selectedCount == 1 ? "destination" : "destinations") selected.</strong>
-                            Each new playlist gets these copies. You can change this on each playlist later.
-                        </div>
-                    }
-                    @if (archiveRootOptions.Any(root => root.Managed))
-                    {
-                        <div class="hint-box">
-                            @(newPublishToMediaServer
-                                ? "The managed Jellyfin library is controlled by the Publishing toggle, separate from archive copies."
-                                : "Publishing is off, so the managed Jellyfin library will skip these playlists.")
-                        </div>
-                    }
-                </div>
-                }
 
                 @if (importTab == "accounts")
                 {
                     @if (importingService is null)
                     {
-
-                        <div class="import-dest">
-                            <div class="import-dest-head">
-                                <span class="eyebrow">Destination</span>
-                                <span class="import-dest-hint">For liked songs</span>
-                            </div>
-                            <div class="import-dest-grid" role="radiogroup" aria-label="Where liked songs land">
-                                <label class="import-dest-option @(likedImportMerge ? "is-on" : null)">
-                                    <input type="radio" name="likedImport" checked="@likedImportMerge"
-                                           @onchange="() => likedImportMerge = true" />
-                                    <span class="import-radio" aria-hidden="true"></span>
-                                    <span class="import-dest-copy">
-                                        <span class="import-dest-title">Liked Songs</span>
-                                        <span class="import-dest-sub">Recommended. One shared playlist.</span>
-                                    </span>
-                                </label>
-                                <label class="import-dest-option @(!likedImportMerge ? "is-on" : null)">
-                                    <input type="radio" name="likedImport" checked="@(!likedImportMerge)"
-                                           @onchange="() => likedImportMerge = false" />
-                                    <span class="import-radio" aria-hidden="true"></span>
-                                    <span class="import-dest-copy">
-                                        <span class="import-dest-title">New playlist</span>
-                                        <span class="import-dest-sub">One per service, hearts untouched.</span>
-                                    </span>
-                                </label>
-                            </div>
-                            <p class="import-dest-summary">
-                                @(likedImportMerge
-                                    ? "Liked songs add to Liked Songs. Duplicate songs become one row."
-                                    : "Each service's liked songs become a new playlist. Hearts stay untouched.")
-                            </p>
-                        </div>
-
                         <div class="import-service-list" aria-label="Connected services">
                             @foreach (var service in importServices)
                             {
@@ -604,17 +485,36 @@ else
                             }
                         </div>
 
-                        <p class="import-cookie-note">
-                            <Icon Name="info" Size="14" />
-                            <span>
-                                <strong>Unofficial Spotify and Apple routes</strong> use a browser cookie
-                                that can break; a burner account is safest.
-                                <span class="import-cookie-more">
-                                    The web sessions are unofficial. Spotify's official login
-                                    needs Spotify Premium; a shared playlist link needs neither.
-                                </span>
-                            </span>
-                        </p>
+                        <div class="import-dest">
+                            <div class="import-dest-head">
+                                <span class="import-dest-label">For liked songs</span>
+                                <p class="import-dest-summary">
+                                    @(likedImportMerge
+                                        ? "Liked songs add to Liked Songs. Duplicate songs become one row."
+                                        : "Each service's liked songs become a new playlist. Hearts stay untouched.")
+                                </p>
+                            </div>
+                            <div class="import-dest-grid" role="radiogroup" aria-label="Where liked songs land">
+                                <label class="import-dest-option @(likedImportMerge ? "is-on" : null)">
+                                    <input type="radio" name="likedImport" checked="@likedImportMerge"
+                                           @onchange="() => likedImportMerge = true" />
+                                    <span class="import-radio" aria-hidden="true"></span>
+                                    <span class="import-dest-copy">
+                                        <span class="import-dest-title">Liked Songs</span>
+                                        <span class="import-dest-sub">Recommended. One shared playlist.</span>
+                                    </span>
+                                </label>
+                                <label class="import-dest-option @(!likedImportMerge ? "is-on" : null)">
+                                    <input type="radio" name="likedImport" checked="@(!likedImportMerge)"
+                                           @onchange="() => likedImportMerge = false" />
+                                    <span class="import-radio" aria-hidden="true"></span>
+                                    <span class="import-dest-copy">
+                                        <span class="import-dest-title">New playlist</span>
+                                        <span class="import-dest-sub">One per service, hearts untouched.</span>
+                                    </span>
+                                </label>
+                            </div>
+                        </div>
 
                         @if (accountListLoading)
                         {
@@ -633,7 +533,7 @@ else
                                     <span>Select all</span>
                                 </label>
                                 <span class="text-muted">@accountSelection.Count selected</span>
-                                <button class="btn-modern secondary small" @onclick="ImportSelectedAccountPlaylists"
+                                <button class="btn-modern primary small" @onclick="ImportSelectedAccountPlaylists"
                                         disabled="@(busy || accountSelection.Count == 0)">
                                     @(busy ? "Importing..." : accountSelection.Count == 0
                                         ? "Import selected"
@@ -687,6 +587,14 @@ else
                         {
                             <div class="result-box error">@accountError</div>
                         }
+
+                        <p class="import-cookie-note">
+                            <Icon Name="info" Size="14" />
+                            <span>
+                                Web sessions for Spotify and Apple Music are unofficial and use a browser cookie.
+                                Spotify's official login needs Spotify Premium; a shared playlist link needs neither.
+                            </span>
+                        </p>
                     }
                 }
                 else
@@ -697,16 +605,15 @@ else
                                 <strong>Exportify CSV</strong>
                                 <StatusPill Variant="ok">recommended</StatusPill>
                                 <p>
-                                    Liked songs or any playlist, exported at
+                                    Export liked songs or playlists at
                                     <a href="https://exportify.net" target="_blank" rel="noopener">exportify.net</a>.
-                                    Log in there and click <em>Export Liked Songs</em> (or a playlist).
-                                    The <em>Export All</em> zip works too.
+                                    Upload a single CSV or the Export All zip.
                                 </p>
                             </div>
                             <div class="import-option-action">
                                 @if (busy && uploadingRoute == "exportify")
                                 {
-                                    <StatusPill Variant="warn">reading file…</StatusPill>
+                                    <StatusPill Variant="warn">reading file...</StatusPill>
                                 }
                                 else
                                 {
@@ -719,16 +626,15 @@ else
                                 <strong>Spotify data export</strong>
                                 <StatusPill Variant="neutral">manual</StatusPill>
                                 <p>
-                                    Request <em>Download your data</em> at
-                                    <a href="https://www.spotify.com/account/privacy" target="_blank" rel="noopener">spotify.com/account/privacy</a>.
-                                    Spotify emails the package within a few days. It holds
-                                    <code>YourLibrary.json</code> and <code>Playlist1.json</code>; upload the zip as it comes.
+                                    Request your archive at
+                                    <a href="https://www.spotify.com/account/privacy" target="_blank" rel="noopener">spotify.com/account/privacy</a>
+                                    and upload <code>YourLibrary.json</code>, <code>Playlist1.json</code>, or the full zip.
                                 </p>
                             </div>
                             <div class="import-option-action">
                                 @if (busy && uploadingRoute == "takeout")
                                 {
-                                    <StatusPill Variant="warn">reading file…</StatusPill>
+                                    <StatusPill Variant="warn">reading file...</StatusPill>
                                 }
                                 else
                                 {
@@ -737,14 +643,112 @@ else
                             </div>
                         </div>
                     </div>
-                    <div class="hint-box">
-                        Upload the CSV, the JSON or the whole zip: archives are read entry by entry.
-                        Uploaded files are read once; re-uploading the same file updates instead of duplicating.
-                    </div>
+                    <p class="import-cookie-note">
+                        <Icon Name="info" Size="14" />
+                        <span>Upload a CSV, JSON, or zip: archives are read entry by entry. Re-uploading updates tracks instead of creating duplicates.</span>
+                    </p>
                     @if (fileImportError is not null)
                     {
                         <div class="result-box error">@fileImportError</div>
                     }
+                }
+
+                @if (!(importTab == "accounts" && importingService is null && accountPlaylists is null && likedImportMerge))
+                {
+                    <details class="modal-disclosure import-save-options">
+                        <summary class="modal-disclosure-summary">
+                            <span class="modal-disclosure-title">Save options for new playlists</span>
+                            <span class="modal-disclosure-meta">@ImportSaveOptionsSummary</span>
+                        </summary>
+                        <div class="modal-disclosure-body">
+                            <p class="settings-hint">
+                                <strong>These choices apply to new playlists only.</strong>
+                                Re-importing a saved playlist keeps its current folder and archive destinations.
+                            </p>
+                            <PlaylistStorageEditor @bind-Value="newTargetDirectory"
+                                                   UsePlaylistSubfolder="@newUsePlaylistSubfolder"
+                                                   UsePlaylistSubfolderChanged="v => newUsePlaylistSubfolder = v"
+                                                   AllowSubfolderToggle="true"
+                                                   PlaylistName="Imported Playlist Name"
+                                                   MusicPath="@resolvedDefaultMusicPath"
+                                                   ArchiveRoot="@StorageArchiveRoot"
+                                                   PlaylistFolders="@playlistFolders"
+                                                   Quality="@newQuality"
+                                                   QualityWarning="@NewStorageQualityWarning"
+                                                   ArchiveRoots="@archiveRootOptions" />
+                            <div class="toggle-with-help">
+                                <label class="toggle-switch wide">
+                                    <input type="checkbox" @bind="newPublishToMediaServer" />
+                                    <span class="toggle-slider"></span>
+                                    <span>Publish new playlists to connected media servers</span>
+                                </label>
+                                <HelpTip Path="guide.html#sync" Text="Includes imported playlists in the managed Jellyfin library and sync jobs regardless of folder location." />
+                            </div>
+
+                            <div class="import-archive">
+                                <div class="import-archive-head">
+                                    <span class="eyebrow">Archive copies</span>
+                                    <a href="/library#archives">Manage profiles</a>
+                                </div>
+                                <p class="settings-hint">
+                                    Optional extra libraries that receive a copy after download.
+                                </p>
+                                @if (importProfiles.Count == 0)
+                                {
+                                    <div class="archive-empty">
+                                        No archive destinations yet. <a href="/library#archives">Create one in Library</a>.
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="archive-choice-list">
+                                        @foreach (var profile in importProfiles)
+                                        {
+                                            var isPrimaryProfile = IsNewPrimaryRoot(profile.RootPath);
+                                            <label class="archive-choice @(isPrimaryProfile ? "disabled" : null)">
+                                                <input type="checkbox"
+                                                       disabled="@isPrimaryProfile"
+                                                       checked="@(!isPrimaryProfile && importArchiveIds.Contains(profile.Id))"
+                                                       @onchange="e => ToggleImportArchive(profile.Id, (bool)e.Value!)" />
+                                                <span class="archive-choice-copy">
+                                                    <strong>@profile.Name</strong>
+                                                    <small>@(isPrimaryProfile ? "Primary destination above; skipped as duplicate." : profile.RootPath)</small>
+                                                </span>
+                                                @if (profile.HardLink)
+                                                {
+                                                    <span class="archive-badge">Hardlink</span>
+                                                }
+                                                <span class="archive-choice-format">@ArchiveFormatLabel(profile.Format)</span>
+                                            </label>
+                                        }
+                                    </div>
+                                }
+                                @if (ImportLowerQualityArchiveWarning is { } importArchiveWarning)
+                                {
+                                    <div class="hint-box warning">@importArchiveWarning</div>
+                                }
+                                <p class="settings-hint">
+                                    @if (!importArchiveIds.Any(id => !IsNewPrimaryArchiveId(id)))
+                                    {
+                                        <span><strong>None selected.</strong> No secondary archive copies will be written.</span>
+                                    }
+                                    else
+                                    {
+                                        var selectedCount = importArchiveIds.Count(id => !IsNewPrimaryArchiveId(id));
+                                        <span><strong>@selectedCount @(selectedCount == 1 ? "destination" : "destinations") selected.</strong> Applied to each new playlist.</span>
+                                    }
+                                    @if (archiveRootOptions.Any(root => root.Managed))
+                                    {
+                                        <span>
+                                            @(newPublishToMediaServer
+                                                ? " Managed Jellyfin library follows the publishing toggle above."
+                                                : " Publishing is off, so the managed Jellyfin library skips these.")
+                                        </span>
+                                    }
+                                </p>
+                            </div>
+                        </div>
+                    </details>
                 }
             </div>
         </div>
@@ -765,13 +769,8 @@ else
         <div class="wizard-modal wide publish-modal" @onclick:stopPropagation="true">
             <div class="wizard-header">
                 <div>
-                    <span class="eyebrow">Quick publish</span>
                     <h2>Send playlists to your servers</h2>
-                    <p class="text-muted">
-                        The quick path: each playlist gets its own sync job with the same
-                        name, schedule, publish profiles and targets. Open a job afterwards
-                        for different rules or targets per playlist.
-                    </p>
+                    <p class="modal-subtitle">Pick playlists, choose where to send them, and set a schedule. Open a job afterwards for per-playlist rules.</p>
                 </div>
                 <button class="icon-button" aria-label="Close" title="Close" @onclick="ClosePublishPanel"><Icon Name="x" Size="18" /></button>
             </div>
@@ -797,14 +796,23 @@ else
                 {
                     <div class="publish-columns">
                         <section class="publish-column" aria-label="Playlists to publish">
-                            <div class="section-title-row">
-                                <h3>Playlists</h3>
-                                <button class="link-button" @onclick="ToggleAllPublishPlaylists">
+                            <div class="publish-col-head">
+                                <div class="publish-col-title">
+                                    <h3>Playlists</h3>
+                                    <span class="publish-count-pill">@publishPlaylistIds.Count of @publishablePlaylists.Count</span>
+                                </div>
+                                <button type="button" class="link-button" @onclick="ToggleAllPublishPlaylists">
                                     @(AllPublishPlaylistsSelected ? "Clear" : "Select all")
                                 </button>
                             </div>
+                            @if (publishablePlaylists.Count > 6)
+                            {
+                                <input type="search" class="publish-search" placeholder="Filter playlists..."
+                                       value="@publishSearch"
+                                       @oninput="e => publishSearch = e.Value?.ToString() ?? string.Empty" />
+                            }
                             <div class="publish-list">
-                                @foreach (var playlist in publishablePlaylists)
+                                @foreach (var playlist in FilteredPublishablePlaylists)
                                 {
                                     var on = publishPlaylistIds.Contains(playlist.Id);
                                     <label class="publish-option @(on ? "on" : null)">
@@ -813,7 +821,7 @@ else
                                         <span class="publish-option-body">
                                             <strong>@playlist.Name</strong>
                                             <small>
-                                                @(playlist.IsMigratedCopy ? "Copy" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
+                                                @(playlist.IsSystem ? "Built-in" : playlist.IsMigratedCopy ? "Copy" : playlist.IsManualImport ? "Imported" : PlatformNames.Display(playlist.SourcePlatform))
                                                 · @playlist.TrackCount track@(playlist.TrackCount == 1 ? "" : "s")
                                                 @if (!string.IsNullOrEmpty(playlist.Owner))
                                                 {
@@ -827,16 +835,20 @@ else
                             @if (alreadyPublishedCount > 0)
                             {
                                 <p class="publish-option-note">
-                                    @alreadyPublishedCount playlist@(alreadyPublishedCount == 1 ? "" : "s")
-                                    already @(alreadyPublishedCount == 1 ? "has" : "have") a sync job and
-                                    @(alreadyPublishedCount == 1 ? "is" : "are") not listed again.
+                                    @alreadyPublishedCount playlist@(alreadyPublishedCount == 1 ? "" : "s") already @(alreadyPublishedCount == 1 ? "has" : "have") a sync job (edit on <a href="/sync-jobs">Sync jobs</a>).
                                 </p>
                             }
                         </section>
 
                         <section class="publish-column" aria-label="Targets and schedule">
-                            <div class="section-title-row">
-                                <h3>Send to</h3>
+                            <div class="publish-col-head">
+                                <div class="publish-col-title">
+                                    <h3>Send to</h3>
+                                    @if (publishProfiles.Count > 0)
+                                    {
+                                        <span class="publish-count-pill">@publishProfileIds.Count selected</span>
+                                    }
+                                </div>
                                 <a class="link-button" href="/sync-jobs">
                                     <Icon Name="plus" Size="13" /> Manage profiles
                                 </a>
@@ -849,8 +861,11 @@ else
                                         <input type="checkbox" checked="@on"
                                                @onchange="e => TogglePublishProfile(profile.Id, e)" />
                                         <span class="publish-option-body">
-                                            <strong>@profile.Name</strong>
-                                            <small>@PublishKindLabel(profile.Kind) <span class="text-muted">@PublishProfileDescription(profile)</span></small>
+                                            <span class="publish-option-top">
+                                                <strong>@profile.Name</strong>
+                                                <span class="publish-kind-tag">@PublishKindLabel(profile.Kind)</span>
+                                            </span>
+                                            <small>@PublishProfileDescription(profile)</small>
                                         </span>
                                     </label>
                                 }
@@ -862,15 +877,6 @@ else
                                     <a href="/sync-jobs">Sync jobs</a> page.
                                 </div>
                             }
-                            else
-                            {
-                                <p class="publish-option-note">
-                                    One sync job per playlist, with one target per ticked
-                                    profile. A profile can publish an M3U file or a media
-                                    server, and can read the primary library or an archive
-                                    copy.
-                                </p>
-                            }
                             <div class="publish-schedule">
                                 <SchedulePicker Label="Schedule for every job" @bind-Value="publishSchedule"
                                                 LiveValidation="true"
@@ -881,23 +887,23 @@ else
                                         Enter a valid five-field cron expression before creating jobs.
                                     </p>
                                 }
-                                <p class="publish-option-note">
-                                    Applies to every job created here. Change one later on the
-                                    <a href="/sync-jobs">Sync jobs</a> page.
-                                </p>
                             </div>
                         </section>
                     </div>
                 }
             </div>
             <div class="wizard-footer">
-                <div class="flex-actions">
+                <div class="publish-footer-left">
                     <button class="btn-modern ghost" @onclick="ClosePublishPanel">Cancel</button>
+                    @if (publishablePlaylists.Count > 0)
+                    {
+                        <span class="publish-footer-summary">@PublishFooterSummary</span>
+                    }
                 </div>
                 <div class="wizard-actions">
                     <button class="btn-modern primary" @onclick="CreatePublishJobs"
                             disabled="@(publishing || !CanPublish)">
-                        @(publishing ? "Creating…" : PublishButtonLabel)
+                        @(publishing ? "Creating..." : PublishButtonLabel)
                     </button>
                 </div>
             </div>
@@ -1091,11 +1097,66 @@ else
     private HashSet<string> jobPlaylistIds = new(StringComparer.Ordinal);
     private ScanSchedule publishSchedule = ScanSchedule.Manual;
     private bool publishScheduleValid = true;
+    private string publishSearch = string.Empty;
 
     private List<PlaylistEntity> publishablePlaylists
         => playlists.Where(p => !p.IsSystemDownloads && !jobPlaylistIds.Contains(p.Id)).ToList();
 
-    private int alreadyPublishedCount => playlists.Count - publishablePlaylists.Count;
+    private List<PlaylistEntity> FilteredPublishablePlaylists =>
+        string.IsNullOrWhiteSpace(publishSearch)
+            ? publishablePlaylists
+            : publishablePlaylists
+                .Where(p => p.Name.Contains(publishSearch.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || (p.Owner?.Contains(publishSearch.Trim(), StringComparison.OrdinalIgnoreCase) ?? false))
+                .ToList();
+
+    private string PublishFooterSummary
+    {
+        get
+        {
+            if (publishPlaylistIds.Count == 0 && publishProfileIds.Count == 0)
+                return "Select playlists and at least one destination.";
+            if (publishPlaylistIds.Count == 0)
+                return "Select at least one playlist.";
+            if (publishProfileIds.Count == 0)
+                return "Select at least one destination.";
+            var pl = publishPlaylistIds.Count == 1 ? "1 playlist" : $"{publishPlaylistIds.Count} playlists";
+            var dest = publishProfileIds.Count == 1 ? "1 destination" : $"{publishProfileIds.Count} destinations";
+            return $"{pl} to {dest}";
+        }
+    }
+
+    private string AddMoreOptionsSummary
+    {
+        get
+        {
+            var dest = string.IsNullOrWhiteSpace(newTargetDirectory) || PlaylistStore.PathsEqual(newTargetDirectory, resolvedDefaultMusicPath)
+                ? "Main library"
+                : Path.GetFileName(PlaylistStore.TrimTrailingSeparators(newTargetDirectory));
+            if (string.IsNullOrWhiteSpace(dest)) dest = newTargetDirectory;
+            var sched = newSchedule.Mode == ScanScheduleMode.Manual ? "Manual" : newSchedule.Mode.ToString();
+            var mode = newSyncMode == PlaylistSyncMode.Mirror ? "Mirror" : "Additive";
+            return $"{dest} · {sched} · {mode}";
+        }
+    }
+
+    private string ImportSaveOptionsSummary
+    {
+        get
+        {
+            var dest = string.IsNullOrWhiteSpace(newTargetDirectory) || PlaylistStore.PathsEqual(newTargetDirectory, resolvedDefaultMusicPath)
+                ? "Main library"
+                : Path.GetFileName(PlaylistStore.TrimTrailingSeparators(newTargetDirectory));
+            if (string.IsNullOrWhiteSpace(dest)) dest = newTargetDirectory;
+            var pub = newPublishToMediaServer ? "Publish on" : "Publish off";
+            var archCount = importArchiveIds.Count(id => !IsNewPrimaryArchiveId(id));
+            var arch = archCount == 0 ? "No extra archives" : $"{archCount} archive{(archCount == 1 ? "" : "s")}";
+            return $"{dest} · {pub} · {arch}";
+        }
+    }
+
+    private int alreadyPublishedCount
+        => playlists.Count(p => !p.IsSystemDownloads && jobPlaylistIds.Contains(p.Id));
 
     private bool AllPublishPlaylistsSelected =>
         publishablePlaylists.Count > 0
@@ -1152,6 +1213,7 @@ else
         publishing = false;
         publishSchedule = ScanSchedule.Manual;
         publishScheduleValid = true;
+        publishSearch = string.Empty;
         publishServerProfiles = (await ServerProfiles.GetAllAsync()).ToList();
         var defaultFolder = await Settings.GetAsync("playlist_path", "/app/playlists");
         publishProfiles = await RuleProfiles.EnsureDefaultsAsync(
