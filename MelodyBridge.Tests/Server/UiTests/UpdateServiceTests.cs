@@ -251,6 +251,30 @@ public class UpdateServiceTests
             "closing the entry removes it from the bell");
     }
 
+    [Test]
+    public async Task CompanionIntro_ShowsOnceOnExistingInstall_AndHiddenOnFreshInstall()
+    {
+        var fresh = Build(new ThrowingHandler(), databaseExisted: false);
+        await fresh.EnsureReleaseNotesAsync();
+        Assert.That(fresh.ShowMelodyBrainCompanionIntro, Is.False);
+        Assert.That(await _settings.GetAsync(UpdateService.MelodyBrainIntroSeenKey, ""), Is.EqualTo("1"));
+
+        // Clear marker to simulate an upgraded existing database.
+        await _settings.SetAsync(UpdateService.MelodyBrainIntroSeenKey, "");
+        await SeedSeenAsync(AppInfo.Version);
+        var upgraded = Build(new ThrowingHandler(), databaseExisted: true);
+        await upgraded.EnsureReleaseNotesAsync();
+        Assert.That(upgraded.ShowMelodyBrainCompanionIntro, Is.True);
+
+        await upgraded.DismissCompanionIntroAsync();
+        Assert.That(upgraded.ShowMelodyBrainCompanionIntro, Is.False);
+        Assert.That(await _settings.GetAsync(UpdateService.MelodyBrainIntroSeenKey, ""), Is.EqualTo("1"));
+
+        var nextStart = Build(new ThrowingHandler(), databaseExisted: true);
+        await nextStart.EnsureReleaseNotesAsync();
+        Assert.That(nextStart.ShowMelodyBrainCompanionIntro, Is.False);
+    }
+
     private sealed class LatestReleaseHandler(string version) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(

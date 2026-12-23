@@ -30,15 +30,20 @@ public sealed class UpdateService(
 {
     public const string EnabledKey = "update_check_enabled";
     public const string SeenVersionKey = "update_seen_version";
+    public const string MelodyBrainIntroSeenKey = "melodybrain_companion_intro_seen";
     /// <summary>The newer version whose notice the user closed. The same
     /// version stays quiet until an even newer one appears.</summary>
     public const string DismissedVersionKey = "update_dismissed_version";
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _releaseNotesChecked;
+    private bool _companionIntroChecked;
 
     /// <summary>The pending what's-new copy, or null when there is none.</summary>
     public ReleaseNotesInfo? PendingReleaseNotes { get; private set; }
+
+    /// <summary>True once on an existing upgraded install until dismissed.</summary>
+    public bool ShowMelodyBrainCompanionIntro { get; private set; }
 
     /// <summary>The latest release from the last successful check.</summary>
     public UpdateCheckResult? Available { get; private set; }
@@ -51,8 +56,46 @@ public sealed class UpdateService(
     /// the running version after an upgrade, with the release body when
     /// GitHub answers.
     /// </summary>
+    public async Task EnsureCompanionIntroAsync(CancellationToken ct = default)
+    {
+        if (_companionIntroChecked) return;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_companionIntroChecked) return;
+            var seen = await settings.GetAsync(MelodyBrainIntroSeenKey, "", ct);
+            if (string.Equals(seen, "1", StringComparison.Ordinal))
+            {
+                _companionIntroChecked = true;
+                return;
+            }
+            if (!install.DatabaseExistedAtStartup)
+            {
+                await settings.SetAsync(MelodyBrainIntroSeenKey, "1", ct);
+                _companionIntroChecked = true;
+                return;
+            }
+            ShowMelodyBrainCompanionIntro = true;
+            _companionIntroChecked = true;
+            Changed?.Invoke();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Shutdown: try again on the next start.
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Companion intro check failed");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task EnsureReleaseNotesAsync(CancellationToken ct = default)
     {
+        await EnsureCompanionIntroAsync(ct);
         if (_releaseNotesChecked || PendingReleaseNotes is not null) return;
         await _gate.WaitAsync(ct);
         try
@@ -154,6 +197,14 @@ public sealed class UpdateService(
     {
         PendingReleaseNotes = null;
         await settings.SetAsync(SeenVersionKey, AppInfo.Version, ct);
+        Changed?.Invoke();
+    }
+
+    /// <summary>Dismisses the one-time MelodyBrain companion screen.</summary>
+    public async Task DismissCompanionIntroAsync(CancellationToken ct = default)
+    {
+        ShowMelodyBrainCompanionIntro = false;
+        await settings.SetAsync(MelodyBrainIntroSeenKey, "1", ct);
         Changed?.Invoke();
     }
 

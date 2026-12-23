@@ -18,7 +18,7 @@
 
 @* The tour runs before the checklist: it spotlights the tabs a new user
    needs, and its last stop points at the checklist right below. *@
-@if (!showModeChoice && !_introRestarted && _updates?.PendingReleaseNotes is null)
+@if (!showModeChoice && !_introRestarted && _updates?.PendingReleaseNotes is null && _updates?.ShowMelodyBrainCompanionIntro != true)
 {
     <GuidedTour Steps="TourSteps" PersistenceKey="tour_dismissed" />
 }

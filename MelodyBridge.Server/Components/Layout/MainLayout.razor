@@ -99,6 +99,10 @@
 {
     <ReleaseNotesDialog Notes="releaseNotes" OnDismiss="DismissReleaseNotes" />
 }
+else if (Updates.ShowMelodyBrainCompanionIntro)
+{
+    <MelodyBrainCompanionDialog OnDismiss="DismissCompanionIntro" />
+}
 
 @if (_toasts.Count > 0)
 {
@@ -207,6 +211,8 @@
     private void RefreshUpdate() => _ = InvokeAsync(StateHasChanged);
 
     private async Task DismissReleaseNotes() => await Updates.DismissReleaseNotesAsync();
+
+    private async Task DismissCompanionIntro() => await Updates.DismissCompanionIntroAsync();
 
     private void ToggleHistory()
     {
