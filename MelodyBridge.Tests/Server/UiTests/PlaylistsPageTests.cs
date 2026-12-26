@@ -1525,6 +1525,67 @@ public class PlaylistsPageTests
         }, TimeSpan.FromSeconds(3));
     }
 
+    [Test]
+    public void Playlists_PublishWizard_WithOnlySystemDownloads_ShowsNoPlaylistsSavedYet()
+    {
+        using (var db = new SqliteFactory(_dbPath).CreateDbContext())
+        {
+            db.Playlists.Add(new PlaylistEntity
+            {
+                Id = SystemPlaylists.DownloadsId,
+                Name = "Downloads",
+                SourceUrl = "melodybridge://system/downloads",
+                SourcePlatform = Platform.Unknown,
+                IsSystemDownloads = true,
+            });
+            db.SaveChanges();
+        }
+
+        var cut = _ctx.Render<Playlists>();
+        cut.WaitForAssertion(() => Assert.That(cut.Markup, Does.Contain("Downloads")), TimeSpan.FromSeconds(3));
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("Publish")).Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("No playlists saved yet"));
+            Assert.That(cut.Markup, Does.Not.Contain("Every playlist already has a sync job"));
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    [Test]
+    public void Playlists_PublishWizard_SearchFiltersAndSelectAllTargetsShownOnly()
+    {
+        for (var i = 1; i <= 7; i++)
+        {
+            SeedOnePlaylist(i <= 2 ? $"Ambient Mix {i}" : $"Workout {i}", 10, Platform.Spotify);
+        }
+
+        var cut = _ctx.Render<Playlists>();
+        cut.WaitForAssertion(() => Assert.That(cut.Markup, Does.Contain("Ambient Mix 1")), TimeSpan.FromSeconds(3));
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("Publish")).Click();
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Find("input.publish-search"), Is.Not.Null), TimeSpan.FromSeconds(3));
+
+        cut.Find("input.publish-search").Input("Ambient");
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("Select 2 shown"));
+            Assert.That(cut.FindAll(".publish-column[aria-label='Playlists to publish'] .publish-option"), Has.Count.EqualTo(2));
+        }, TimeSpan.FromSeconds(3));
+
+        cut.FindAll(".publish-column[aria-label='Playlists to publish'] .link-button").Single().Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.That(cut.Markup, Does.Contain("2 of 7"));
+            Assert.That(cut.Markup, Does.Contain("Clear shown"));
+        }, TimeSpan.FromSeconds(3));
+
+        cut.Find("input.publish-search").Input("DoesNotExistXYZ");
+        cut.WaitForAssertion(() =>
+            Assert.That(cut.Markup, Does.Contain("No playlists match \"DoesNotExistXYZ\"")), TimeSpan.FromSeconds(3));
+    }
+
     /// <summary>Holds the first pending-work check open so a second click
     /// arrives while the first is still in flight.</summary>
     private sealed class YieldingCoordinator : IDownloadCoordinator

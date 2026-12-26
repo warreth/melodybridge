@@ -7,7 +7,6 @@
     <summary class="sync-drawer-summary">
         <span class="direction-pill out">Push out</span>
         <span class="sync-drawer-title">Spotify Sync-Back (Push to Spotify)</span>
-        <span class="direction-badge">MelodyBridge -> Spotify</span>
         <span class="sync-drawer-pills">
             @if (!hasCookie)
             {
@@ -37,6 +36,7 @@
             <div>
                 <div class="writeback-title-row">
                     <strong>@(IsSystemLiked ? "Push Liked Songs back to Spotify" : "Push this playlist back to Spotify")</strong>
+                    <span class="direction-badge">MelodyBridge -> Spotify</span>
                     <StatusPill Variant="@(hasCookie ? "warn" : "neutral")">sp_dc · unofficial</StatusPill>
                 </div>
                 <p class="text-muted">

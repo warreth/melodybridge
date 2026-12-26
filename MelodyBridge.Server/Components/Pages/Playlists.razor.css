@@ -313,6 +313,15 @@
     font-size: .78rem;
     line-height: 1.45;
 }
+.publish-empty-match {
+    margin: 0;
+    padding: .85rem .9rem;
+    border: 1px dashed var(--border);
+    border-radius: 10px;
+    color: var(--muted);
+    font-size: .82rem;
+    text-align: center;
+}
 .publish-option-note a { color: var(--accent-text); font-weight: 600; text-decoration: none; }
 .publish-option-note a:hover { text-decoration: underline; }
 .publish-column .publish-schedule {

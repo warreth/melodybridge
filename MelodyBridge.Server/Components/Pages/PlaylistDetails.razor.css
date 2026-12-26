@@ -132,8 +132,21 @@
 }
 .playlist-sync-hub {
     display: grid;
-    gap: .55rem;
-    margin: .55rem 0 1rem;
+    gap: 0;
+    margin: .65rem 0 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    overflow: hidden;
+}
+.playlist-sync-hub ::deep > .sync-drawer {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+}
+.playlist-sync-hub ::deep > .sync-drawer + .sync-drawer {
+    border-top: 1px solid var(--border);
 }
 .playlist-setup-summary {
     display: flex;

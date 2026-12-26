@@ -485,37 +485,6 @@ else
                             }
                         </div>
 
-                        <div class="import-dest">
-                            <div class="import-dest-head">
-                                <span class="import-dest-label">For liked songs</span>
-                                <p class="import-dest-summary">
-                                    @(likedImportMerge
-                                        ? "Liked songs add to Liked Songs. Duplicate songs become one row."
-                                        : "Each service's liked songs become a new playlist. Hearts stay untouched.")
-                                </p>
-                            </div>
-                            <div class="import-dest-grid" role="radiogroup" aria-label="Where liked songs land">
-                                <label class="import-dest-option @(likedImportMerge ? "is-on" : null)">
-                                    <input type="radio" name="likedImport" checked="@likedImportMerge"
-                                           @onchange="() => likedImportMerge = true" />
-                                    <span class="import-radio" aria-hidden="true"></span>
-                                    <span class="import-dest-copy">
-                                        <span class="import-dest-title">Liked Songs</span>
-                                        <span class="import-dest-sub">Recommended. One shared playlist.</span>
-                                    </span>
-                                </label>
-                                <label class="import-dest-option @(!likedImportMerge ? "is-on" : null)">
-                                    <input type="radio" name="likedImport" checked="@(!likedImportMerge)"
-                                           @onchange="() => likedImportMerge = false" />
-                                    <span class="import-radio" aria-hidden="true"></span>
-                                    <span class="import-dest-copy">
-                                        <span class="import-dest-title">New playlist</span>
-                                        <span class="import-dest-sub">One per service, hearts untouched.</span>
-                                    </span>
-                                </label>
-                            </div>
-                        </div>
-
                         @if (accountListLoading)
                         {
                             <div class="import-list-loading" role="status">
@@ -588,6 +557,37 @@ else
                             <div class="result-box error">@accountError</div>
                         }
 
+                        <div class="import-dest">
+                            <div class="import-dest-head">
+                                <span class="import-dest-label">For liked songs</span>
+                                <p class="import-dest-summary">
+                                    @(likedImportMerge
+                                        ? "Liked songs add to Liked Songs. Duplicate songs become one row."
+                                        : "Each service's liked songs become a new playlist. Hearts stay untouched.")
+                                </p>
+                            </div>
+                            <div class="import-dest-grid" role="radiogroup" aria-label="Where liked songs land">
+                                <label class="import-dest-option @(likedImportMerge ? "is-on" : null)">
+                                    <input type="radio" name="likedImport" checked="@likedImportMerge"
+                                           @onchange="() => likedImportMerge = true" />
+                                    <span class="import-radio" aria-hidden="true"></span>
+                                    <span class="import-dest-copy">
+                                        <span class="import-dest-title">Liked Songs</span>
+                                        <span class="import-dest-sub">Recommended. One shared playlist.</span>
+                                    </span>
+                                </label>
+                                <label class="import-dest-option @(!likedImportMerge ? "is-on" : null)">
+                                    <input type="radio" name="likedImport" checked="@(!likedImportMerge)"
+                                           @onchange="() => likedImportMerge = false" />
+                                    <span class="import-radio" aria-hidden="true"></span>
+                                    <span class="import-dest-copy">
+                                        <span class="import-dest-title">New playlist</span>
+                                        <span class="import-dest-sub">One per service, hearts untouched.</span>
+                                    </span>
+                                </label>
+                            </div>
+                        </div>
+
                         <p class="import-cookie-note">
                             <Icon Name="info" Size="14" />
                             <span>
@@ -653,7 +653,7 @@ else
                     }
                 }
 
-                @if (!(importTab == "accounts" && importingService is null && accountPlaylists is null && likedImportMerge))
+                @if (importingService is null && (importTab != "accounts" || accountPlaylists is not null || !likedImportMerge))
                 {
                     <details class="modal-disclosure import-save-options">
                         <summary class="modal-disclosure-summary">
@@ -779,7 +779,7 @@ else
                 {
                     <div class="result-box error">@publishError</div>
                 }
-                @if (playlists.Count == 0)
+                @if (!playlists.Any(p => !p.IsSystemDownloads))
                 {
                     <div class="hint-box">
                         No playlists saved yet. Add one first, then come back to publish it.
@@ -801,8 +801,10 @@ else
                                     <h3>Playlists</h3>
                                     <span class="publish-count-pill">@publishPlaylistIds.Count of @publishablePlaylists.Count</span>
                                 </div>
-                                <button type="button" class="link-button" @onclick="ToggleAllPublishPlaylists">
-                                    @(AllPublishPlaylistsSelected ? "Clear" : "Select all")
+                                <button type="button" class="link-button"
+                                        disabled="@(FilteredPublishablePlaylists.Count == 0)"
+                                        @onclick="ToggleAllPublishPlaylists">
+                                    @PublishSelectAllLabel
                                 </button>
                             </div>
                             @if (publishablePlaylists.Count > 6)
@@ -812,6 +814,10 @@ else
                                        @oninput="e => publishSearch = e.Value?.ToString() ?? string.Empty" />
                             }
                             <div class="publish-list">
+                                @if (FilteredPublishablePlaylists.Count == 0)
+                                {
+                                    <p class="publish-empty-match">No playlists match "@publishSearch.Trim()".</p>
+                                }
                                 @foreach (var playlist in FilteredPublishablePlaylists)
                                 {
                                     var on = publishPlaylistIds.Contains(playlist.Id);
@@ -1158,9 +1164,25 @@ else
     private int alreadyPublishedCount
         => playlists.Count(p => !p.IsSystemDownloads && jobPlaylistIds.Contains(p.Id));
 
-    private bool AllPublishPlaylistsSelected =>
-        publishablePlaylists.Count > 0
-        && publishablePlaylists.All(p => publishPlaylistIds.Contains(p.Id));
+    private bool AllPublishPlaylistsSelected
+    {
+        get
+        {
+            var visible = FilteredPublishablePlaylists;
+            return visible.Count > 0 && visible.All(p => publishPlaylistIds.Contains(p.Id));
+        }
+    }
+
+    private string PublishSelectAllLabel
+    {
+        get
+        {
+            var filtered = !string.IsNullOrWhiteSpace(publishSearch);
+            if (AllPublishPlaylistsSelected)
+                return filtered ? "Clear shown" : "Clear";
+            return filtered ? $"Select {FilteredPublishablePlaylists.Count} shown" : "Select all";
+        }
+    }
 
     private bool AllAccountPlaylistsSelected =>
         accountPlaylists is { Count: > 0 }
@@ -1242,12 +1264,15 @@ else
 
     private void ToggleAllPublishPlaylists()
     {
+        var visible = FilteredPublishablePlaylists;
+        if (visible.Count == 0) return;
         if (AllPublishPlaylistsSelected)
         {
-            publishPlaylistIds.Clear();
+            foreach (var playlist in visible)
+                publishPlaylistIds.Remove(playlist.Id);
             return;
         }
-        foreach (var playlist in publishablePlaylists)
+        foreach (var playlist in visible)
             publishPlaylistIds.Add(playlist.Id);
     }
 

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 
+using System.Globalization;
+
 namespace MelodyBridge.Core;
 
 /// <summary>
@@ -177,7 +179,10 @@ public static class ProgressEtaText
         if (seconds < 600)
         {
             var halfMinutes = Math.Round(seconds / 30.0) * 30;
-            return $"about {halfMinutes / 60.0:0.#} min left";
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "about {0:0.#} min left",
+                halfMinutes / 60.0);
         }
 
         var minutes = (int)Math.Round(seconds / 60.0);
