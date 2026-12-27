@@ -1,0 +1,85 @@
+.bulk-wb-section {
+    display: grid;
+    gap: var(--space-3, 12px);
+}
+
+.bulk-wb-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4, 16px);
+    flex-wrap: wrap;
+}
+
+.bulk-wb-head h2 {
+    margin: 0.15rem 0 0.25rem;
+}
+
+.bulk-wb-head p {
+    margin: 0;
+    font-size: 0.88rem;
+}
+
+.bulk-wb-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2, 8px);
+    flex-wrap: wrap;
+}
+
+.bulk-wb-safety-note {
+    margin: 0;
+    font-size: 0.82rem;
+}
+
+.bulk-wb-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.bulk-wb-table th,
+.bulk-wb-table td {
+    padding: var(--space-2, 8px) var(--space-3, 12px);
+    border-bottom: 1px solid var(--border-hairline, var(--border));
+    text-align: left;
+    vertical-align: middle;
+    font-size: 0.86rem;
+}
+
+.bulk-wb-table th {
+    font-size: 0.76rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted, var(--muted));
+}
+
+.bulk-playlist-link {
+    font-weight: 600;
+    color: var(--text-primary, var(--text));
+    text-decoration: none;
+    margin-right: 0.4rem;
+}
+
+.bulk-playlist-link:hover {
+    color: var(--accent);
+}
+
+.bulk-target-cell {
+    min-width: 13rem;
+}
+
+.bulk-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2, 8px);
+    white-space: nowrap;
+}
+
+.bulk-status-cell {
+    max-width: 14rem;
+    font-size: 0.8rem;
+}
+
+.text-danger {
+    color: var(--status-red-ink, var(--status-red));
+}

@@ -80,6 +80,10 @@ public class SyncJobsPageTests
             new MelodyBridge.Infrastructure.Services.SettingsStore(dbFactory)));
         _ctx.Services.AddSingleton<MelodyBridge.Infrastructure.MediaServers.JellyfinLoginService>(
             new TestServices.StubJellyfinLogin());
+        _ctx.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IManualOperationRunner>(sp =>
+            new MelodyBridge.Application.Services.Tasks.ManualOperationRunner(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<MelodyBridge.Application.Services.Tasks.ManualOperationRunner>.Instance));
     }
 
     [TearDown]
@@ -229,9 +233,8 @@ public class SyncJobsPageTests
 
         cut.FindAll("button").Single(b => b.TextContent.Trim() == "Run all now").Click();
 
-        cut.WaitForAssertion(() =>
-            Assert.That(order, Has.Count.EqualTo(2), "both stored jobs ran"),
-            TimeSpan.FromSeconds(5));
+        cut.WaitForState(() => order.Count == 2, TimeSpan.FromSeconds(5));
+        Assert.That(order, Has.Count.EqualTo(2), "both stored jobs ran");
         Assert.That(order, Is.EquivalentTo(new[] { "j1", "j2" }));
     }
 
@@ -251,9 +254,8 @@ public class SyncJobsPageTests
             Assert.That(cut.Markup, Does.Contain("Run all now")), TimeSpan.FromSeconds(3));
         cut.FindAll("button").Single(b => b.TextContent.Trim() == "Run all now").Click();
 
-        cut.WaitForAssertion(() =>
-            Assert.That(ran, Has.Count.EqualTo(2), "a failed job does not stop the sweep"),
-            TimeSpan.FromSeconds(5));
+        cut.WaitForState(() => ran.Count == 2, TimeSpan.FromSeconds(5));
+        Assert.That(ran, Has.Count.EqualTo(2), "a failed job does not stop the sweep");
     }
 
     [Test]
@@ -449,8 +451,8 @@ public class SyncJobsPageTests
             cut.FindAll("button").Single(b => b.TextContent.Trim() == "Run now").Click();
 
             // The card's status pill flips to Completed after a real run.
-            cut.WaitForAssertion(() =>
-                Assert.That(cut.Markup, Does.Contain("Completed")), TimeSpan.FromSeconds(5));
+            cut.WaitForState(() => cut.Markup.Contains("Completed"), TimeSpan.FromSeconds(5));
+            Assert.That(cut.Markup, Does.Contain("Completed"));
 
             using (var db = sqliteFactory.CreateDbContext())
             {
@@ -547,8 +549,8 @@ public class SyncJobsPageTests
             cut.WaitForAssertion(() =>
                 Assert.That(cut.Markup, Does.Contain("Weekly Sync")), TimeSpan.FromSeconds(3));
             cut.FindAll("button").Single(b => b.TextContent.Trim() == "Run now").Click();
-            cut.WaitForAssertion(() =>
-                Assert.That(cut.Markup, Does.Contain("Completed")), TimeSpan.FromSeconds(5));
+            cut.WaitForState(() => cut.Markup.Contains("Completed"), TimeSpan.FromSeconds(5));
+            Assert.That(cut.Markup, Does.Contain("Completed"));
 
             var expected = Path.Combine(profileDir, "Weekly Sync.m3u8");
             Assert.Multiple(() =>

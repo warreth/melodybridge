@@ -70,6 +70,10 @@ public class SyncJobsLayoutUiTests
             NullLogger<MelodyBridge.Infrastructure.Services.LibraryPathMover>.Instance));
         _ctx.Services.AddSingleton<MelodyBridge.Infrastructure.MediaServers.JellyfinLoginService>(
             new TestServices.StubJellyfinLogin());
+        _ctx.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IManualOperationRunner>(sp =>
+            new MelodyBridge.Application.Services.Tasks.ManualOperationRunner(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<MelodyBridge.Application.Services.Tasks.ManualOperationRunner>.Instance));
     }
 
     [TearDown]

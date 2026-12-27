@@ -32,11 +32,17 @@
     white-space: nowrap;
 }
 @media (min-width: 721px) {
-    ::deep .track-table { min-width: 62rem; }
-    ::deep .track-table .col-size { width: 4.75rem; }
-    ::deep .track-table .col-bitrate { width: 5.25rem; }
-    ::deep .track-table .col-rate { width: 5rem; }
-    ::deep .track-table .col-actions { width: 11.5rem; }
+    ::deep .track-table { min-width: 56rem; }
+    ::deep .track-table .col-size { width: 4.25rem; }
+    ::deep .track-table .col-bitrate { width: 4.75rem; }
+    ::deep .track-table .col-rate { width: 4.5rem; }
+    ::deep .track-table .col-status { width: 6.5rem; }
+    ::deep .track-table .col-actions { width: 13.5rem; }
+}
+@media (min-width: 721px) and (max-width: 1360px) {
+    ::deep .track-table .col-rate { display: none; }
+    ::deep .track-table .col-title { width: auto; }
+    ::deep .track-table .col-artist { width: 18%; }
 }
 
 /* Tracks header: the filter input plus the needs-attention chip. */

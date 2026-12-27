@@ -140,15 +140,15 @@ public class PlaylistAutoSaveTests
     public void SyncModeSelect_SavesImmediately()
     {
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(x => x.PlaylistId, "pl-1"));
-        cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Auto save test")), TimeSpan.FromSeconds(3));
+        cut.WaitForState(() => cut.Markup.Contains("Auto save test"), TimeSpan.FromSeconds(3));
 
-        cut.FindAll("select").Last(s => s.TextContent.Contains("Additive"))
-            .Change(PlaylistSyncMode.Mirror.ToString());
+        cut.FindAll(".playlist-sources-panel .sync-mode-segmented button")
+            .Single(b => b.TextContent.Trim() == "Mirror")
+            .Click();
 
-        cut.WaitForAssertion(() =>
-            Assert.That(DbSyncMode(), Is.EqualTo(PlaylistSyncMode.Mirror.ToString())),
+        cut.WaitForState(() => DbSyncMode() == PlaylistSyncMode.Mirror.ToString(),
             TimeSpan.FromSeconds(3));
+        Assert.That(DbSyncMode(), Is.EqualTo(PlaylistSyncMode.Mirror.ToString()));
     }
 
     [Test]
@@ -363,15 +363,15 @@ public class PlaylistAutoSaveTests
     public void SuccessfulSave_ShowsTheSavedPill()
     {
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(x => x.PlaylistId, "pl-1"));
-        cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Auto save test")), TimeSpan.FromSeconds(3));
+        cut.WaitForState(() => cut.Markup.Contains("Auto save test"), TimeSpan.FromSeconds(3));
 
-        cut.FindAll("select").Last(s => s.TextContent.Contains("Additive"))
-            .Change(PlaylistSyncMode.Mirror.ToString());
+        cut.FindAll(".playlist-sources-panel .sync-mode-segmented button")
+            .Single(b => b.TextContent.Trim() == "Mirror")
+            .Click();
 
-        cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("save-state saved"),
-                "the pill reaches the Saved state"), TimeSpan.FromSeconds(3));
+        cut.WaitForState(() => cut.Markup.Contains("save-state saved"), TimeSpan.FromSeconds(3));
+        Assert.That(cut.Markup, Does.Contain("save-state saved"),
+            "the pill reaches the Saved state");
     }
 
     [Test]

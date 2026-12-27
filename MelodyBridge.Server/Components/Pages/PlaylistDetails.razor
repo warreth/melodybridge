@@ -12,9 +12,11 @@
 @inject PlaylistCoverStore CoverStore
 @inject MediaServerProfileStore ServerProfiles
 @inject DownloadsPlaylistService Downloads
+@inject IDownloaderRegistry Downloaders
 @inject PlaylistFileMover FileMover
 @inject LocalScanService LocalScan
 @inject PlaylistSourcesService PlaylistSources
+@inject IManualOperationRunner Operations
 @inject MelodyBridge.Server.Services.NotificationService Notifications
 @inject MelodyBridge.Server.Services.UiModeService Mode
 @inject IJSRuntime JS
@@ -214,6 +216,23 @@ else
                 <div class="quality-field">
                     <QualityPicker @bind-Value="editQuality" @bind-Value:after="OnQualityChangedAsync" />
                 </div>
+                @if (playlist?.IsSystemDownloads == true)
+                {
+                    <label>
+                        Preferred downloader
+                        <select value="@editPreferredDownloaderId" @onchange="OnPreferredDownloaderChanged">
+                            <option value="">Auto (use full waterfall)</option>
+                            @foreach (var dl in availableDownloaders)
+                            {
+                                <option value="@dl.Id">@dl.Name</option>
+                            }
+                        </select>
+                        <small class="text-muted">
+                            Opus via yt-dlp is recommended for Downloads. YouTube has the largest catalog
+                            and does not strain community resources like other providers.
+                        </small>
+                    </label>
+                }
                 @if (editQuality != "auto")
                 {
                     <div class="toggle-stack">
@@ -269,9 +288,13 @@ else
                 <p class="settings-hint">
                     @(editPublishToMediaServer
                         ? (hasManagedJellyfin
-                            ? "Published playlists are synced into the managed Jellyfin library and enabled sync jobs even when stored in an archive or custom folder."
+                            ? "Published playlists appear in the structured media library (Artist/Album layout) and enabled sync jobs even when stored in an archive or custom folder."
                             : "Enabled sync jobs include this playlist even when stored in an archive or custom folder.")
-                        : "Publishing is off. Tracks stay on disk for MelodyBridge only and are excluded from the managed Jellyfin library and sync jobs.")
+                        : "Publishing is off. Tracks stay on disk for MelodyBridge only and are excluded from the structured media library and sync jobs.")
+                    @if (hasManagedJellyfin)
+                    {
+                        <text> <a href="/library#jellyfin-playlists">Choose archive source in Library</a>.</text>
+                    }
                 </p>
             </div>
         }
@@ -418,8 +441,8 @@ else
             {
                 <div class="hint-box">
                     @(editPublishToMediaServer
-                        ? "The managed Jellyfin library is controlled by the Publishing toggle, separate from these archive copies."
-                        : "Publishing to connected media servers is off for this playlist, so the managed Jellyfin library skips it.")
+                        ? "The structured media library is controlled by the Publishing toggle, separate from these archive copies."
+                        : "Publishing to connected media servers is off for this playlist, so the structured media library skips it.")
                 </div>
             }
         </div>
@@ -428,23 +451,13 @@ else
         @if (playlist?.IsSystem != true)
         {
             <details class="settings-section playlist-sync-section" open>
-                <summary>Sync schedule, sync mode and two-way sync</summary>
+                <summary>@(playlist?.IsManualImport == true ? "Import settings" : "Auto-sync schedule")</summary>
                 <div class="sync-section-body">
-                <div class="form-grid single">
-                    @if (playlist?.IsManualImport != true)
-                    {
-                        <SchedulePicker Label="Auto-sync schedule" @bind-Value="editSchedule" @bind-Value:after="SaveNow" />
-                    }
-                    <label>
-                        Sync mode
-                        <select value="@editSyncMode" @onchange="OnSyncModeChanged">
-                            <option value="@PlaylistSyncMode.Additive">Additive: keep removed tracks as history</option>
-                            <option value="@PlaylistSyncMode.Mirror">Mirror: remove tracks deleted from source</option>
-                        </select>
-                    </label>
-                </div>
                 @if (playlist?.IsManualImport != true)
                 {
+                    <div class="form-grid single">
+                        <SchedulePicker Label="Auto-sync schedule" @bind-Value="editSchedule" @bind-Value:after="SaveNow" />
+                    </div>
                     <div class="toggle-with-help">
                         <label class="toggle-switch wide">
                             <input type="checkbox" @bind="editAutoDownload" @bind:after="SaveNow" />
@@ -453,16 +466,21 @@ else
                         </label>
                         <HelpTip Path="guide.html#downloads" Text="After the scheduled refresh, start a download run when there is pending work; failed tracks are retried every interval." />
                     </div>
+                    <p class="settings-hint">
+                        Sync mode (Additive or Mirror) lives in the <strong>Pull in</strong> panel below.
+                        Media server read-back lives in the <strong>Read back</strong> panel below.
+                    </p>
                 }
-                @if (playlist?.IsManualImport != true)
+                else
                 {
-                    <div class="toggle-with-help">
-                        <label class="toggle-switch wide">
-                            <input type="checkbox" @bind="editTwoWaySync" @bind:after="SaveNow" />
-                            <span class="toggle-slider"></span>
-                            <span>Read new likes and playlist additions back from the media server</span>
+                    <div class="form-grid single">
+                        <label>
+                            Sync mode
+                            <select value="@editSyncMode" @onchange="OnSyncModeChanged">
+                                <option value="@PlaylistSyncMode.Additive">Additive: keep removed tracks as history</option>
+                                <option value="@PlaylistSyncMode.Mirror">Mirror: remove tracks deleted from source</option>
+                            </select>
                         </label>
-                        <HelpTip Path="guide.html#two-way-sync" Text="Polls the connected server for this playlist. A new item is linked when its file fits, or upgraded once when it does not." />
                     </div>
                 }
                 @if (playlist?.IsMigratedCopy == true)
@@ -506,9 +524,21 @@ else
                                       OnTracksChanged="OnMultiSourceChanged" />
             }
 
+            @if (playlist is { IsManualImport: false })
+            {
+                <MediaServerReadBackPanel PlaylistId="@playlist.Id"
+                                          PlaylistName="@playlist.Name"
+                                          IsSystemLiked="@playlist.IsSystemLiked"
+                                          Enabled="@editTwoWaySync"
+                                          EnabledChanged="OnReadBackEnabledChanged"
+                                          OnTracksChanged="OnMultiSourceChanged" />
+            }
+
             <SpotifyWriteBackPanel PlaylistId="@playlist.Id"
                                    PlaylistName="@playlist.Name"
                                    IsSystemLiked="@playlist.IsSystemLiked"
+                                   ReadBackEnabled="@editTwoWaySync"
+                                   ReadBackEnabledChanged="OnReadBackEnabledChanged"
                                    ShowAdvanced="Mode.IsAdvanced" />
         </section>
     }
@@ -764,6 +794,8 @@ else
     /// <summary>Media connection profiles a Downloads playlist may target.</summary>
     private List<MediaServerProfile> mediaConnections = new();
     private string editManagedConnectionId = string.Empty;
+    private string editPreferredDownloaderId = SystemPlaylists.DownloadsPreferredDownloaderId;
+    private List<IDownloader> availableDownloaders = new();
     private int editRetentionDays = SystemPlaylists.DownloadsRetentionDays;
     private double editMaxGigabytes = SystemPlaylists.DownloadsMaxGigabytes;
     private bool editTwoWaySync = true;
@@ -872,6 +904,8 @@ else
     {
         await Mode.EnsureLoadedAsync();
         Mode.Changed += OnModeChanged;
+        Operations.Changed += OnOperationsChanged;
+        RestoreRetryFailedState();
         await Load();
 
         // Poll the coordinator for the progress bar and the store's write
@@ -1051,6 +1085,11 @@ else
                     .OrderBy(profile => profile.Name, StringComparer.CurrentCultureIgnoreCase)
                     .ToList();
                 editManagedConnectionId = playlist.DownloadsManagedConnectionId ?? string.Empty;
+                editPreferredDownloaderId = playlist.PreferredDownloaderId ?? string.Empty;
+                availableDownloaders = Downloaders.GetEnabled()
+                    .OrderBy(d => string.Equals(d.Id, SystemPlaylists.DownloadsPreferredDownloaderId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
                 editRetentionDays = DownloadsPlaylistService.EffectiveRetentionDays(playlist);
                 editMaxGigabytes = Math.Round(
                     DownloadsPlaylistService.EffectiveMaxBytes(playlist) / 1024d / 1024d / 1024d, 2);
@@ -1243,6 +1282,14 @@ else
     {
         editSyncMode = mode;
         await SaveNow();
+    }
+
+    private void OnReadBackEnabledChanged(bool enabled)
+    {
+        editTwoWaySync = enabled;
+        if (playlist is not null) playlist.TwoWaySyncEnabled = enabled;
+        persisted = persisted with { twoWaySync = enabled };
+        StateHasChanged();
     }
 
     private async Task OnMultiSourceChanged()
@@ -1584,6 +1631,13 @@ else
     private Task OnManagedConnectionChanged(ChangeEventArgs args)
     {
         editManagedConnectionId = args.Value?.ToString() ?? string.Empty;
+        editPublishToMediaServer = !string.IsNullOrWhiteSpace(editManagedConnectionId);
+        return SaveNow();
+    }
+
+    private Task OnPreferredDownloaderChanged(ChangeEventArgs args)
+    {
+        editPreferredDownloaderId = args.Value?.ToString() ?? string.Empty;
         return SaveNow();
     }
 
@@ -1692,11 +1746,15 @@ else
                     editRetentionDays,
                     (long)(Math.Max(0, editMaxGigabytes) * 1024 * 1024 * 1024),
                     editManagedConnectionId,
-                    editTwoWaySync);
+                    editTwoWaySync,
+                    preferredDownloaderId: editPreferredDownloaderId);
+                playlist.PreferredDownloaderId = editPreferredDownloaderId.Length == 0
+                    ? null : editPreferredDownloaderId;
                 playlist.DownloadsRetentionDays = editRetentionDays;
                 playlist.DownloadsMaxSizeBytes = (long)(Math.Max(0, editMaxGigabytes) * 1024 * 1024 * 1024);
                 playlist.DownloadsManagedConnectionId = editManagedConnectionId.Length == 0
                     ? null : editManagedConnectionId;
+                playlist.PublishToMediaServer = editManagedConnectionId.Length > 0;
                 playlist.TwoWaySyncEnabled = editTwoWaySync;
             }
             else
@@ -2008,68 +2066,55 @@ else
     /// provider that failed the track last time, so one dead source does
     /// not fail the whole batch again.
     /// </summary>
-    private async Task RetryAllFailedAsync(bool avoidLastProvider)
+    private string RetryFailedKey => $"playlist-retry-failed:{PlaylistId}";
+
+    private Task RetryAllFailedAsync(bool avoidLastProvider)
     {
-        if (playlist is null || retryingFailed) return;
-        var failed = (playlist.Tracks ?? new List<TrackEntity>())
+        if (playlist is null || retryingFailed) return Task.CompletedTask;
+        var failedIds = (playlist.Tracks ?? new List<TrackEntity>())
             .Where(track => track.DownloadStatus == "failed")
+            .Select(track => track.Id)
             .ToList();
-        if (failed.Count == 0) return;
+        if (failedIds.Count == 0) return Task.CompletedTask;
 
+        var playlistId = PlaylistId;
+        var playlistName = playlist.Name;
         retryingFailed = true;
-        bulkRetryTotal = failed.Count;
+        bulkRetryTotal = failedIds.Count;
         bulkRetryDone = 0;
-        busy = true;
-        StateHasChanged();
-
-        var downloaded = 0;
-        var unresolved = new Dictionary<string, int>(StringComparer.Ordinal);
-        try
-        {
-            foreach (var track in failed)
+        Operations.TryStart(
+            RetryFailedKey,
+            $"Retry {failedIds.Count} failed track(s) in {playlistName}",
+            async (sp, progress, ct) =>
             {
-                // The highlight says "working on this one"; the counter
-                // says how many finished. Counting before the await read
-                // like "n of n" while the last track was still running.
-                retryingTrackIds.Add(track.Id);
-                StateHasChanged();
-                try
+                var store = sp.GetRequiredService<PlaylistStore>();
+                var notifications = sp.GetService<NotificationService>();
+                var downloaded = 0;
+                var unresolved = new Dictionary<string, int>(StringComparer.Ordinal);
+                for (var i = 0; i < failedIds.Count; i++)
                 {
-                    var result = await Store.DownloadTrackAsync(
-                        track.Id, avoidLastProvider: avoidLastProvider);
-                    if (result == "downloaded")
-                    {
-                        downloaded++;
-                    }
-                    else
-                    {
-                        unresolved[result] = unresolved.GetValueOrDefault(result) + 1;
-                    }
-                    bulkRetryDone++;
-                    StateHasChanged();
+                    ct.ThrowIfCancellationRequested();
+                    progress.Report(new ManualOperationProgress(i, failedIds.Count));
+                    var result = await store.DownloadTrackAsync(
+                        failedIds[i], ct, avoidLastProvider: avoidLastProvider);
+                    if (result == "downloaded") downloaded++;
+                    else unresolved[result] = unresolved.GetValueOrDefault(result) + 1;
+                    progress.Report(new ManualOperationProgress(i + 1, failedIds.Count));
                 }
-                finally
+                if (failedIds.Count - downloaded == 0)
                 {
-                    retryingTrackIds.Remove(track.Id);
+                    var okSummary = $"Retried {failedIds.Count} failed track(s): all downloaded.";
+                    notifications?.Success(okSummary);
+                    return okSummary;
                 }
-            }
-
-            await Load();
-            var unresolvedCount = failed.Count - downloaded;
-            if (unresolvedCount == 0)
-                Notifications.Success(
-                    $"Retried {failed.Count} failed track{(failed.Count == 1 ? "" : "s")}: all downloaded.");
-            else
-                Notifications.Warn(
-                    BulkRetrySummary(failed.Count, downloaded, unresolved),
-                    "Open playlist", $"/playlists/{PlaylistId}");
-        }
-        finally
-        {
-            retryingFailed = false;
-            busy = false;
-            StateHasChanged();
-        }
+                var summary = BulkRetrySummary(failedIds.Count, downloaded, unresolved);
+                notifications?.Warn(summary);
+                return summary;
+            },
+            summary => summary);
+        RestoreRetryFailedState();
+        StateHasChanged();
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -2593,10 +2638,39 @@ else
         if (!disposed) StateHasChanged();
     });
 
+    private bool _retryWasRunning;
+
+    private void OnOperationsChanged()
+    {
+        if (disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            var wasRunning = _retryWasRunning;
+            RestoreRetryFailedState();
+            if (wasRunning && !retryingFailed)
+                await Load();
+            StateHasChanged();
+        });
+    }
+
+    private void RestoreRetryFailedState()
+    {
+        var op = Operations.Get(RetryFailedKey);
+        retryingFailed = op?.IsRunning == true;
+        _retryWasRunning = retryingFailed;
+        if (op?.Progress is { } p)
+        {
+            bulkRetryDone = p.Done;
+            bulkRetryTotal = p.Total;
+        }
+    }
+
     public void Dispose()
     {
         disposed = true;
         Mode.Changed -= OnModeChanged;
+        Operations.Changed -= OnOperationsChanged;
         refreshTimer?.Dispose();
         // Cancel only: a debounced save or pill reset may still hold the
         // token, and Cancel after Dispose throws out of its continuation.

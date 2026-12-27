@@ -305,7 +305,8 @@
                         {
                             <p class="account-note">
                                 Write-back enabled on <strong>@spotifyWriteBackCount</strong>
-                                @(spotifyWriteBackCount == 1 ? "playlist" : "playlists"). Configure per playlist.
+                                @(spotifyWriteBackCount == 1 ? "playlist" : "playlists").
+                                <a href="/sync-jobs?tab=spotify-writeback">Manage all in Sync jobs</a>.
                             </p>
                         }
                         @if (!string.IsNullOrWhiteSpace(spotifyWebMessage))

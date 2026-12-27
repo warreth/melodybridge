@@ -4,6 +4,7 @@
 @using MelodyBridge.Infrastructure.Data
 @using MelodyBridge.Infrastructure.Services
 @inject PlaylistSourcesService SourcesService
+@inject IManualOperationRunner Operations
 @inject IEnumerable<IAccountSourceProvider> Accounts
 @implements IDisposable
 
@@ -411,36 +412,33 @@
         }
     }
 
-    private async Task SyncOneAsync(string sourceId)
+    private Task SyncOneAsync(string sourceId)
     {
         error = null;
         message = null;
-        busy = true;
+        var displayName = sources.FirstOrDefault(s => s.Source.Id == sourceId)?.Source.DisplayName ?? "source";
         syncing = true;
         syncComplete = false;
         progressTitle = "Syncing playlist source";
-        progressSubtitle = sources.FirstOrDefault(s => s.Source.Id == sourceId)?.Source.DisplayName ?? "";
+        progressSubtitle = displayName;
         progressDone = 0;
         progressTotal = 0;
         progressCurrent = null;
-        try
-        {
-            var progress = new Progress<LikedImportProgress>(UpdateProgress);
-            var res = await SourcesService.SyncSourceAsync(PlaylistId, sourceId, progress);
-            syncComplete = true;
-            message = $"Synced '{res.DisplayName}': {res.Added} added, {res.Merged} existing, {res.Removed} removed.";
-            await LoadAsync();
-            await OnTracksChanged.InvokeAsync();
-        }
-        catch (Exception ex)
-        {
-            error = ex.Message;
-        }
-        finally
-        {
-            syncing = false;
-            busy = false;
-        }
+        var playlistId = PlaylistId;
+        Operations.TryStart(
+            $"playlist-source-sync:{playlistId}:{sourceId}",
+            $"Sync source {displayName}",
+            async (sp, progress, ct) =>
+            {
+                var svc = sp.GetRequiredService<PlaylistSourcesService>();
+                var p = new Progress<LikedImportProgress>(rep =>
+                    progress.Report(new ManualOperationProgress(rep.Done, rep.Total, rep.Current, rep.Phase, rep.Failed)));
+                var res = await svc.SyncSourceAsync(playlistId, sourceId, p, ct);
+                return $"Synced '{res.DisplayName}': {res.Added} added, {res.Merged} existing, {res.Removed} removed.";
+            },
+            summary => summary);
+        busy = Operations.IsAnyRunning($"playlist-source-sync:{playlistId}:");
+        return Task.CompletedTask;
     }
 
     private async Task ToggleAccountPickerAsync()
@@ -569,8 +567,62 @@
     }
 
     private bool _disposed;
+    private bool _sourceSyncSubscribed;
+    private bool _sourceSyncWasRunning;
 
-    public void Dispose() => _disposed = true;
+    protected override void OnInitialized()
+    {
+        if (!_sourceSyncSubscribed)
+        {
+            _sourceSyncSubscribed = true;
+            Operations.Changed += OnSourceOperationsChanged;
+        }
+    }
+
+    private void OnSourceOperationsChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            var active = Operations.GetByPrefix($"playlist-source-sync:{PlaylistId}:").FirstOrDefault(o => o.IsRunning);
+            var wasRunning = _sourceSyncWasRunning;
+            _sourceSyncWasRunning = active is not null;
+            syncing = active is not null;
+            busy = syncing;
+            if (active?.Progress is { } p)
+            {
+                progressDone = p.Done;
+                progressTotal = p.Total;
+                progressCurrent = p.Current;
+                progressPhase = p.Phase;
+            }
+            if (wasRunning && active is null)
+            {
+                var latest = Operations.GetByPrefix($"playlist-source-sync:{PlaylistId}:").FirstOrDefault();
+                if (latest is { State: ManualOperationState.Succeeded } ok)
+                {
+                    syncComplete = true;
+                    message = ok.Summary;
+                    await LoadAsync();
+                    if (OnTracksChanged.HasDelegate)
+                        await OnTracksChanged.InvokeAsync();
+                }
+                else if (latest is { State: ManualOperationState.Failed } fail)
+                {
+                    error = fail.Error;
+                }
+            }
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_sourceSyncSubscribed)
+            Operations.Changed -= OnSourceOperationsChanged;
+    }
 
     private void UpdateProgress(LikedImportProgress report)
     {

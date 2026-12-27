@@ -495,19 +495,24 @@ public class PlaylistDetailsQualityTests
     public void SyncSection_IsExpandedByDefaultAndKeepsItsControls()
     {
         var cut = _ctx.Render<PlaylistDetails>(p => p.Add(p => p.PlaylistId, "pl-1"));
-        cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Sync schedule, sync mode and two-way sync")),
-            TimeSpan.FromSeconds(3));
+        cut.WaitForState(() => cut.Markup.Contains("Auto-sync schedule"), TimeSpan.FromSeconds(3));
 
         var section = cut.Find("details.playlist-sync-section");
-        Assert.That(section.HasAttribute("open"), Is.True,
-            "the sync controls start expanded and visible");
-        Assert.That(section.QuerySelector("summary")!.TextContent,
-            Does.Contain("Sync schedule, sync mode and two-way sync"));
-        Assert.That(section.QuerySelectorAll("select"), Is.Not.Empty,
-            "the schedule and sync mode controls keep their shapes inside");
-        Assert.That(section.TextContent, Does.Contain("Download new tracks after auto-sync"),
-            "the auto-download toggle stays in the sync section");
+        Assert.Multiple(() =>
+        {
+            Assert.That(section.HasAttribute("open"), Is.True,
+                "the sync schedule section starts expanded and visible");
+            Assert.That(section.QuerySelector("summary")!.TextContent,
+                Does.Contain("Auto-sync schedule"));
+            Assert.That(section.QuerySelectorAll("select"), Is.Not.Empty,
+                "the schedule control stays inside the section");
+            Assert.That(section.TextContent, Does.Contain("Download new tracks after auto-sync"),
+                "the auto-download toggle stays in the sync section");
+            Assert.That(cut.Markup, Does.Contain("Sources (Pull from)"),
+                "sync mode lives in the Pull in drawer");
+            Assert.That(cut.Markup, Does.Contain("Media Server Read-Back"),
+                "read-back lives in its dedicated Read back drawer");
+        });
     }
 
     [Test]

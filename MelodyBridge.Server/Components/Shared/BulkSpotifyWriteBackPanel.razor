@@ -1,0 +1,538 @@
+@using MelodyBridge.Application.Services.Tasks
+@using MelodyBridge.Infrastructure.Accounts
+@using MelodyBridge.Infrastructure.Services
+@inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
+@inject SpotifyWriteBackService WriteBack
+@inject IManualOperationRunner Operations
+@inject NotificationService Notifications
+@implements IDisposable
+
+<section class="panel-card bulk-wb-section" aria-label="Bulk Spotify write-back settings">
+    <div class="bulk-wb-head">
+        <div>
+            <span class="eyebrow">Single source of truth</span>
+            <h2>Spotify write-back</h2>
+            <p class="text-muted">
+                Configure optional push targets back to Spotify via your <code>sp_dc</code> cookie.
+                Changes here update the exact same target settings shown on each playlist page.
+            </p>
+        </div>
+        @if (hasCookie)
+        {
+            <div class="bulk-wb-actions">
+                <button type="button" class="btn-modern secondary small"
+                        disabled="@loadingOwned"
+                        @onclick="() => LoadOwnedAsync(forceRefresh: ownedPlaylists.Count > 0)">
+                    @(loadingOwned ? "Loading playlists..." : ownedPlaylists.Count > 0 ? "Refresh Spotify playlists" : "Load my Spotify playlists")
+                </button>
+                <button type="button" class="btn-modern secondary small" disabled="@bulkBusy" @onclick="PreviewAllEnabled">
+                    @(bulkPreviewRunning ? "Checking..." : "Preview enabled")
+                </button>
+                <button type="button" class="btn-modern primary small" disabled="@bulkBusy" @onclick="SyncAllEnabled">
+                    @(bulkSyncRunning ? "Pushing..." : "Sync enabled now")
+                </button>
+            </div>
+        }
+    </div>
+
+    @if (!hasCookie)
+    {
+        <div class="hint-box">
+            Add your Spotify <code>sp_dc</code> cookie in <a href="/settings#accounts">Settings, Accounts</a>
+            to configure Spotify write-back targets.
+        </div>
+    }
+    else
+    {
+        <p class="text-muted bulk-wb-safety-note">
+            Daily or weekly schedules are recommended to reduce Spotify rate-limit and account-flag risk.
+            Playlists whose sole source is a Spotify playlist default automatically without calling the Spotify API.
+        </p>
+
+        @if (!string.IsNullOrWhiteSpace(loadError))
+        {
+            <div class="hint-box danger">@loadError</div>
+        }
+
+        @if (bulkSyncOp is { State: ManualOperationState.Succeeded } okBulk
+            && okBulk.ResultAs<SpotifyWriteBackCycleResult>() is { } cycle)
+        {
+            <div class="hint-box ok">
+                Sweep finished: @cycle.Pushed pushed, @cycle.SkippedUnchanged unchanged, @cycle.Blocked blocked, @cycle.Failed failed@(cycle.RateLimited ? " (stopped early due to HTTP 429 rate limit)." : ".")
+            </div>
+        }
+        else if (bulkSyncOp is { State: ManualOperationState.Failed } failBulk)
+        {
+            <div class="hint-box danger">@failBulk.Error</div>
+        }
+
+        @if (bulkPreviewOp is { State: ManualOperationState.Succeeded } okPrev)
+        {
+            <div class="hint-box ok">@okPrev.Summary</div>
+        }
+        else if (bulkPreviewOp is { State: ManualOperationState.Failed } failPrev)
+        {
+            <div class="hint-box danger">@failPrev.Error</div>
+        }
+
+        @if (loading)
+        {
+            <p class="text-muted">Loading playlists...</p>
+        }
+        else if (rows.Count == 0)
+        {
+            <EmptyState IconName="upload" Title="No eligible playlists">
+                Add or import a playlist to configure Spotify write-back.
+            </EmptyState>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="bulk-wb-table">
+                    <thead>
+                        <tr>
+                            <th>Playlist</th>
+                            <th>Enabled</th>
+                            <th>Spotify target</th>
+                            <th>Mode</th>
+                            <th>Schedule</th>
+                            <th>Status / preview</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in rows)
+                        {
+                            var rowPreview = Operations.Get($"spotify-preview:{row.Id}");
+                            var rowPush = Operations.Get($"spotify-push:{row.Id}");
+                            var rowBusy = rowPreview?.IsRunning == true || rowPush?.IsRunning == true || bulkBusy;
+                            <tr>
+                                <td>
+                                    <a class="bulk-playlist-link" href="@($"/playlists/{row.Id}")">@row.Name</a>
+                                    @if (row.IsSystemLiked)
+                                    {
+                                        <StatusPill Variant="info">liked</StatusPill>
+                                    }
+                                    else if (row.AutoMatchedSoleSource)
+                                    {
+                                        <StatusPill Variant="neutral">auto-matched</StatusPill>
+                                    }
+                                </td>
+                                <td>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox"
+                                               checked="@row.Enabled"
+                                               disabled="@savingIds.Contains(row.Id)"
+                                               aria-label="Enable Spotify write-back for @row.Name"
+                                               @onchange="e => ToggleEnabledAsync(row, e.Value is true)" />
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </td>
+                                <td>
+                                    @if (row.IsSystemLiked)
+                                    {
+                                        <span class="text-muted">Spotify Liked Songs</span>
+                                    }
+                                    else
+                                    {
+                                        <div class="bulk-target-cell">
+                                            <select class="compact-select"
+                                                    value="@TargetSelectValue(row)"
+                                                    disabled="@savingIds.Contains(row.Id)"
+                                                    aria-label="Spotify target for @row.Name"
+                                                    @onchange="e => OnTargetChangedAsync(row, e.Value?.ToString())">
+                                                <option value="@CreatePrivateOption">Create new private playlist</option>
+                                                @if (!string.IsNullOrWhiteSpace(row.SpotifyPlaylistId)
+                                                    && ownedPlaylists.All(p => !string.Equals(p.Id, row.SpotifyPlaylistId, StringComparison.Ordinal)))
+                                                {
+                                                    <option value="@row.SpotifyPlaylistId">
+                                                        @(string.IsNullOrWhiteSpace(row.SpotifyPlaylistName) ? row.SpotifyPlaylistId : row.SpotifyPlaylistName) (@row.SpotifyPlaylistId)
+                                                    </option>
+                                                }
+                                                @foreach (var pl in ownedPlaylists)
+                                                {
+                                                    <option value="@pl.Id">@(pl.TrackCount > 0 ? $"{pl.Name} ({pl.TrackCount})" : pl.Name)</option>
+                                                }
+                                            </select>
+                                        </div>
+                                    }
+                                </td>
+                                <td>
+                                    <select class="compact-select"
+                                            value="@row.PushMode"
+                                            disabled="@savingIds.Contains(row.Id)"
+                                            aria-label="Push mode for @row.Name"
+                                            @onchange="e => OnPushModeChangedAsync(row, e.Value?.ToString())">
+                                        <option value="Additive">Additive</option>
+                                        <option value="Mirror">Mirror</option>
+                                    </select>
+                                </td>
+                                <td>
+                                    <select class="compact-select"
+                                            value="@row.PushIntervalMinutes"
+                                            disabled="@savingIds.Contains(row.Id)"
+                                            aria-label="Schedule for @row.Name"
+                                            @onchange="e => OnIntervalChangedAsync(row, e.Value?.ToString())">
+                                        <option value="60">1 hour</option>
+                                        <option value="360">6 hours</option>
+                                        <option value="1440">Daily</option>
+                                        <option value="10080">Weekly</option>
+                                    </select>
+                                </td>
+                                <td class="bulk-status-cell">
+                                    @if (rowPush?.IsRunning == true)
+                                    {
+                                        <StatusPill Variant="info" Pulse>Pushing</StatusPill>
+                                    }
+                                    else if (rowPreview?.IsRunning == true)
+                                    {
+                                        <StatusPill Variant="info" Pulse>Checking</StatusPill>
+                                    }
+                                    else if (rowPreview is { State: ManualOperationState.Succeeded } okP)
+                                    {
+                                        <span>@okP.Summary</span>
+                                    }
+                                    else if (rowPush is { State: ManualOperationState.Succeeded } okS)
+                                    {
+                                        <span>@okS.Summary</span>
+                                    }
+                                    else if (!string.IsNullOrWhiteSpace(row.LastError))
+                                    {
+                                        <span class="text-danger">@row.LastError</span>
+                                    }
+                                    else if (!string.IsNullOrWhiteSpace(row.LastSummary))
+                                    {
+                                        <span>@row.LastSummary</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">@(row.Enabled ? "Ready" : "Off")</span>
+                                    }
+                                </td>
+                                <td>
+                                    <div class="bulk-row-actions">
+                                        <button type="button" class="btn-modern secondary small" disabled="@rowBusy"
+                                                @onclick="() => PreviewRowAsync(row)">
+                                            Preview
+                                        </button>
+                                        <button type="button" class="btn-modern primary small" disabled="@(rowBusy || !row.Enabled)"
+                                                @onclick="() => SyncRowAsync(row)">
+                                            Sync
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private const string CreatePrivateOption = "__create_private__";
+    private const string BulkPreviewKey = "spotify-preview:enabled-all";
+    private const string BulkSyncKey = "spotify-push:enabled-all";
+
+    private sealed class WriteBackRow
+    {
+        public string Id { get; init; } = "";
+        public string Name { get; init; } = "";
+        public bool IsSystemLiked { get; init; }
+        public bool Enabled { get; set; }
+        public string TargetMode { get; set; } = SpotifyWriteBackModes.CreatePrivate;
+        public string? SpotifyPlaylistId { get; set; }
+        public string? SpotifyPlaylistName { get; set; }
+        public string PushMode { get; set; } = "Additive";
+        public bool AutoPushEnabled { get; set; } = true;
+        public int PushIntervalMinutes { get; set; } = SpotifyWriteBackService.DefaultPushIntervalMinutes;
+        public string? LastSummary { get; set; }
+        public string? LastError { get; set; }
+        public bool AutoMatchedSoleSource { get; set; }
+    }
+
+    private List<WriteBackRow> rows = new();
+    private List<SpotifyOwnedPlaylist> ownedPlaylists = new();
+    private readonly HashSet<string> savingIds = new(StringComparer.Ordinal);
+    private bool hasCookie;
+    private bool loading = true;
+    private bool loadingOwned;
+    private string? loadError;
+    private ManualOperationSnapshot? bulkPreviewOp;
+    private ManualOperationSnapshot? bulkSyncOp;
+    private bool disposed;
+
+    private bool bulkPreviewRunning => bulkPreviewOp?.IsRunning == true;
+    private bool bulkSyncRunning => bulkSyncOp?.IsRunning == true;
+    private bool bulkBusy => bulkPreviewRunning || bulkSyncRunning;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Operations.Changed += OnOperationsChanged;
+        RefreshOperations();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        hasCookie = await WriteBack.HasCookieAsync();
+        var targets = await WriteBack.GetAllTargetsAsync();
+        var soleSources = await WriteBack.GetSoleSpotifyPlaylistSourcesAsync();
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var playlists = await db.Playlists.AsNoTracking()
+            .Where(p => !p.IsSystemDownloads)
+            .OrderByDescending(p => p.IsSystemLiked)
+            .ThenBy(p => p.Name)
+            .ToListAsync();
+
+        rows = playlists.Select(p =>
+        {
+            targets.TryGetValue(p.Id, out var target);
+            soleSources.TryGetValue(p.Id, out var sole);
+            if (target is not null)
+            {
+                return new WriteBackRow
+                {
+                    Id = p.Id,
+                    Name = p.Name,
+                    IsSystemLiked = p.IsSystemLiked,
+                    Enabled = target.Enabled,
+                    TargetMode = target.TargetMode,
+                    SpotifyPlaylistId = target.SpotifyPlaylistId,
+                    SpotifyPlaylistName = target.SpotifyPlaylistName ?? p.Name,
+                    PushMode = target.PushMode,
+                    AutoPushEnabled = target.AutoPushEnabled,
+                    PushIntervalMinutes = target.PushIntervalMinutes,
+                    LastSummary = target.LastSummary,
+                    LastError = target.LastError,
+                    AutoMatchedSoleSource = sole is not null
+                        && string.Equals(target.TargetMode, SpotifyWriteBackModes.ExistingPlaylist, StringComparison.Ordinal)
+                        && string.Equals(target.SpotifyPlaylistId, sole.SpotifyPlaylistId, StringComparison.Ordinal),
+                };
+            }
+            if (p.IsSystemLiked)
+            {
+                return new WriteBackRow
+                {
+                    Id = p.Id,
+                    Name = p.Name,
+                    IsSystemLiked = true,
+                    TargetMode = SpotifyWriteBackModes.LikedSongs,
+                    SpotifyPlaylistName = "Liked Songs",
+                };
+            }
+            if (sole is not null)
+            {
+                return new WriteBackRow
+                {
+                    Id = p.Id,
+                    Name = p.Name,
+                    TargetMode = SpotifyWriteBackModes.ExistingPlaylist,
+                    SpotifyPlaylistId = sole.SpotifyPlaylistId,
+                    SpotifyPlaylistName = sole.DisplayName,
+                    AutoMatchedSoleSource = true,
+                };
+            }
+            return new WriteBackRow
+            {
+                Id = p.Id,
+                Name = p.Name,
+                TargetMode = SpotifyWriteBackModes.CreatePrivate,
+                SpotifyPlaylistName = p.Name,
+            };
+        }).ToList();
+        loading = false;
+    }
+
+    private void OnOperationsChanged()
+    {
+        if (disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            var wasPushing = bulkSyncRunning;
+            RefreshOperations();
+            if (wasPushing && !bulkSyncRunning)
+                await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    private void RefreshOperations()
+    {
+        bulkPreviewOp = Operations.Get(BulkPreviewKey);
+        bulkSyncOp = Operations.Get(BulkSyncKey);
+    }
+
+    private static string TargetSelectValue(WriteBackRow row)
+        => string.Equals(row.TargetMode, SpotifyWriteBackModes.ExistingPlaylist, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(row.SpotifyPlaylistId)
+                ? row.SpotifyPlaylistId
+                : CreatePrivateOption;
+
+    private async Task LoadOwnedAsync(bool forceRefresh)
+    {
+        loadError = null;
+        loadingOwned = true;
+        try
+        {
+            ownedPlaylists = (await WriteBack.GetOwnedPlaylistsAsync(forceRefresh)).ToList();
+            foreach (var row in rows.Where(r => !r.IsSystemLiked && string.IsNullOrWhiteSpace(r.SpotifyPlaylistId)))
+            {
+                var match = SpotifyWriteBackService.FindMatchingOwnedPlaylist(row.Name, ownedPlaylists);
+                if (match is not null)
+                {
+                    row.TargetMode = SpotifyWriteBackModes.ExistingPlaylist;
+                    row.SpotifyPlaylistId = match.Id;
+                    row.SpotifyPlaylistName = match.Name;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            loadError = ex.Message;
+        }
+        finally
+        {
+            loadingOwned = false;
+        }
+    }
+
+    private async Task PersistRowAsync(WriteBackRow row)
+    {
+        savingIds.Add(row.Id);
+        try
+        {
+            var saved = await WriteBack.SaveTargetAsync(
+                row.Id,
+                row.Enabled,
+                row.TargetMode,
+                row.SpotifyPlaylistId,
+                row.SpotifyPlaylistName,
+                row.PushMode,
+                autoPushEnabled: row.AutoPushEnabled,
+                pushIntervalMinutes: row.PushIntervalMinutes);
+            row.SpotifyPlaylistId = saved.SpotifyPlaylistId;
+            row.SpotifyPlaylistName = saved.SpotifyPlaylistName;
+            row.LastError = saved.LastError;
+            if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not save Spotify write-back for '{row.Name}': {ex.Message}");
+        }
+        finally
+        {
+            savingIds.Remove(row.Id);
+        }
+    }
+
+    private async Task ToggleEnabledAsync(WriteBackRow row, bool enabled)
+    {
+        row.Enabled = enabled;
+        await PersistRowAsync(row);
+    }
+
+    private async Task OnTargetChangedAsync(WriteBackRow row, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value == CreatePrivateOption)
+        {
+            row.TargetMode = SpotifyWriteBackModes.CreatePrivate;
+            row.SpotifyPlaylistId = null;
+            row.SpotifyPlaylistName = row.Name;
+            row.AutoMatchedSoleSource = false;
+        }
+        else
+        {
+            row.TargetMode = SpotifyWriteBackModes.ExistingPlaylist;
+            row.SpotifyPlaylistId = value;
+            var matched = ownedPlaylists.FirstOrDefault(p => string.Equals(p.Id, value, StringComparison.Ordinal));
+            if (matched is not null)
+                row.SpotifyPlaylistName = matched.Name;
+        }
+        await PersistRowAsync(row);
+    }
+
+    private async Task OnPushModeChangedAsync(WriteBackRow row, string? value)
+    {
+        row.PushMode = string.Equals(value, "Mirror", StringComparison.OrdinalIgnoreCase) ? "Mirror" : "Additive";
+        await PersistRowAsync(row);
+    }
+
+    private async Task OnIntervalChangedAsync(WriteBackRow row, string? value)
+    {
+        if (int.TryParse(value, out var mins))
+            row.PushIntervalMinutes = Math.Clamp(mins, 15, 10080);
+        await PersistRowAsync(row);
+    }
+
+    private async Task PreviewRowAsync(WriteBackRow row)
+    {
+        await PersistRowAsync(row);
+        var id = row.Id;
+        Operations.TryStart(
+            $"spotify-preview:{id}",
+            $"Preview Spotify write-back for {row.Name}",
+            async (sp, _, ct) => await sp.GetRequiredService<SpotifyWriteBackService>().PreviewAsync(id, ct),
+            res => res.Summary);
+        RefreshOperations();
+    }
+
+    private async Task SyncRowAsync(WriteBackRow row)
+    {
+        await PersistRowAsync(row);
+        var id = row.Id;
+        Operations.TryStart(
+            $"spotify-push:{id}",
+            $"Push {row.Name} to Spotify",
+            async (sp, _, ct) => await sp.GetRequiredService<SpotifyWriteBackService>().PushAsync(id, false, ct),
+            res => res.Summary);
+        RefreshOperations();
+    }
+
+    private void PreviewAllEnabled()
+    {
+        var enabledIds = rows.Where(r => r.Enabled).Select(r => r.Id).ToList();
+        Operations.TryStart(
+            BulkPreviewKey,
+            "Preview enabled Spotify write-back targets",
+            async (sp, progress, ct) =>
+            {
+                var svc = sp.GetRequiredService<SpotifyWriteBackService>();
+                var adds = 0;
+                var removes = 0;
+                for (var i = 0; i < enabledIds.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress.Report(new ManualOperationProgress(i, enabledIds.Count));
+                    var res = await svc.PreviewAsync(enabledIds[i], ct);
+                    adds += res.AddedCount;
+                    removes += res.RemovedCount;
+                }
+                return $"Preview complete: {adds} to add, {removes} to remove across {enabledIds.Count} playlist(s).";
+            },
+            summary => summary);
+        RefreshOperations();
+    }
+
+    private void SyncAllEnabled()
+    {
+        Operations.TryStart(
+            BulkSyncKey,
+            "Push all enabled Spotify write-back targets",
+            async (sp, _, ct) => await sp.GetRequiredService<SpotifyWriteBackService>().PushDueTargetsAsync(ct, forceAll: true),
+            cycle => $"{cycle.Pushed} pushed, {cycle.Blocked} blocked, {cycle.Failed} failed");
+        RefreshOperations();
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Operations.Changed -= OnOperationsChanged;
+    }
+}

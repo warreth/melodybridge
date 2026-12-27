@@ -1,0 +1,426 @@
+@using MelodyBridge.Application.Services.Tasks
+@using MelodyBridge.Core
+@using MelodyBridge.Infrastructure.Services
+@inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
+@inject PlaylistStore Store
+@inject SettingsStore Settings
+@inject TwoWaySyncService TwoWaySync
+@inject LikedPlaylistService Liked
+@inject MediaServerProfileStore MediaProfiles
+@inject IManualOperationRunner Operations
+@inject NotificationService Notifications
+@implements IDisposable
+
+<section class="panel-card bulk-sync-section" aria-label="Bulk media server read-back settings">
+    <div class="bulk-sync-head">
+        <div>
+            <span class="eyebrow">Single source of truth</span>
+            <h2>Media server read-back</h2>
+            <p class="text-muted">
+                Control which playlists read new likes and additions back from Jellyfin or Navidrome.
+                These toggles read and write the exact same setting shown on each playlist page.
+            </p>
+        </div>
+        <div class="bulk-sync-actions">
+            <button type="button" class="btn-modern secondary small" disabled="@bulkBusy" @onclick="PreviewAll">
+                @(bulkPreviewRunning ? "Checking..." : "Preview all")
+            </button>
+            <button type="button" class="btn-modern primary small" disabled="@bulkBusy" @onclick="SyncAll">
+                @(bulkSyncRunning ? "Syncing..." : "Sync all now")
+            </button>
+        </div>
+    </div>
+
+    <div class="bulk-global-bar">
+        <label class="toggle-switch wide">
+            <input type="checkbox" checked="@globalEnabled" @onchange="OnGlobalEnabledChanged" />
+            <span class="toggle-slider"></span>
+            <span>Global read-back enabled</span>
+        </label>
+        <label class="bulk-interval-field">
+            <span>Poll every</span>
+            <input type="number" min="1" max="120" step="1" @bind="pollIntervalMinutes" />
+            <span>min</span>
+            <button type="button" class="btn-modern ghost small" @onclick="SaveIntervalAsync">Save</button>
+        </label>
+    </div>
+
+    @if (bulkPreviewOp is { State: ManualOperationState.Succeeded } okBulkPreview
+        && okBulkPreview.ResultAs<IReadOnlyList<TwoWaySyncPreviewItem>>() is { } bulkItems)
+    {
+        <div class="hint-box ok">
+            Preview complete: @bulkItems.Sum(i => i.ToAddCount) to add, @bulkItems.Sum(i => i.ToRemoveCount) to remove across @bulkItems.Count server binding(s).
+        </div>
+    }
+    else if (bulkPreviewOp is { State: ManualOperationState.Failed } failBulkPreview)
+    {
+        <div class="hint-box danger">@failBulkPreview.Error</div>
+    }
+
+    @if (bulkSyncOp is { State: ManualOperationState.Succeeded } okBulkSync
+        && okBulkSync.ResultAs<TwoWaySyncPollResult>() is { } bulkPoll)
+    {
+        <div class="hint-box ok">
+            Sync complete: @bulkPoll.Added added, @bulkPoll.Removed removed (@bulkPoll.PlaylistsChecked checked).
+        </div>
+    }
+    else if (bulkSyncOp is { State: ManualOperationState.Failed } failBulkSync)
+    {
+        <div class="hint-box danger">@failBulkSync.Error</div>
+    }
+
+    @if (loading)
+    {
+        <p class="text-muted">Loading playlists...</p>
+    }
+    else if (rows.Count == 0)
+    {
+        <EmptyState IconName="refresh" Title="No eligible playlists">
+            Add or import a playlist to configure media server read-back.
+        </EmptyState>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="bulk-sync-table">
+                <thead>
+                    <tr>
+                        <th>Playlist</th>
+                        <th>Media server binding</th>
+                        <th>Read back</th>
+                        <th>Status / preview</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        var rowPreview = Operations.Get($"readback-preview:{row.Id}");
+                        var rowSync = Operations.Get($"readback-sync:{row.Id}");
+                        var rowBusy = rowPreview?.IsRunning == true || rowSync?.IsRunning == true || bulkBusy;
+                        <tr>
+                            <td>
+                                <a class="bulk-playlist-link" href="@($"/playlists/{row.Id}")">@row.Name</a>
+                                @if (row.IsSystemLiked)
+                                {
+                                    <StatusPill Variant="info">liked</StatusPill>
+                                }
+                            </td>
+                            <td>
+                                @if (row.IsSystemLiked)
+                                {
+                                    if (heartProfiles.Count == 0)
+                                    {
+                                        <span class="text-muted">No heart-capable server</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">@string.Join(", ", heartProfiles.Select(p => p.Name))</span>
+                                    }
+                                }
+                                else if (row.Bindings.Count == 0)
+                                {
+                                    <span class="text-muted">No publish job</span>
+                                }
+                                else
+                                {
+                                    <span>@string.Join(", ", row.Bindings.Select(b => $"{b.ConnectionName} ({b.ServerPlaylistName})"))</span>
+                                }
+                            </td>
+                            <td>
+                                @if (row.IsSystemLiked)
+                                {
+                                    <div class="bulk-heart-toggles">
+                                        @foreach (var profile in heartProfiles)
+                                        {
+                                            var conn = likedConnections.FirstOrDefault(c =>
+                                                string.Equals(c.MediaServerProfileId, profile.Id, StringComparison.Ordinal));
+                                            var on = conn?.TwoWaySyncEnabled ?? false;
+                                            <label class="toggle-switch wide">
+                                                <input type="checkbox" checked="@on"
+                                                       @onchange="e => ToggleLikedServerAsync(profile.Id, conn?.PushFavorites ?? true, e.Value is true)" />
+                                                <span class="toggle-slider"></span>
+                                                <span>@profile.Name</span>
+                                            </label>
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <label class="toggle-switch">
+                                        <input type="checkbox"
+                                               checked="@row.TwoWaySyncEnabled"
+                                               disabled="@savingIds.Contains(row.Id)"
+                                               aria-label="Enable read-back for @row.Name"
+                                               @onchange="e => ToggleRowAsync(row, e.Value is true)" />
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                }
+                            </td>
+                            <td class="bulk-status-cell">
+                                @if (rowSync?.IsRunning == true)
+                                {
+                                    <StatusPill Variant="info" Pulse>Syncing</StatusPill>
+                                }
+                                else if (rowPreview?.IsRunning == true)
+                                {
+                                    <StatusPill Variant="info" Pulse>Checking</StatusPill>
+                                }
+                                else if (rowSync is { State: ManualOperationState.Failed } fSync)
+                                {
+                                    <span class="text-danger">@fSync.Error</span>
+                                }
+                                else if (rowPreview is { State: ManualOperationState.Succeeded } okPrev)
+                                {
+                                    <span>@okPrev.Summary</span>
+                                }
+                                else if (rowSync is { State: ManualOperationState.Succeeded } okS)
+                                {
+                                    <span>@okS.Summary</span>
+                                }
+                                else if (previewByPlaylist.TryGetValue(row.Id, out var prevSummary))
+                                {
+                                    <span>@prevSummary</span>
+                                }
+                                else
+                                {
+                                    <span class="text-muted">@(row.IsEnabledEffective(globalEnabled) ? "Enabled" : "Off")</span>
+                                }
+                            </td>
+                            <td>
+                                <div class="bulk-row-actions">
+                                    <button type="button" class="btn-modern secondary small" disabled="@rowBusy"
+                                            @onclick="() => PreviewRow(row)">
+                                        Preview
+                                    </button>
+                                    <button type="button" class="btn-modern primary small" disabled="@rowBusy"
+                                            @onclick="() => SyncRow(row)">
+                                        Sync
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private sealed class ReadBackRow
+    {
+        public string Id { get; init; } = "";
+        public string Name { get; init; } = "";
+        public bool IsSystemLiked { get; init; }
+        public bool TwoWaySyncEnabled { get; set; }
+        public List<TwoWaySyncBinding> Bindings { get; init; } = new();
+
+        public bool IsEnabledEffective(bool globalOn) => globalOn && TwoWaySyncEnabled;
+    }
+
+    private const string BulkPreviewKey = "readback-preview:all";
+    private const string BulkSyncKey = "readback-sync:all";
+
+    private List<ReadBackRow> rows = new();
+    private List<MediaServerProfile> heartProfiles = new();
+    private List<LikedPlaylistConnectionEntity> likedConnections = new();
+    private readonly HashSet<string> savingIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> previewByPlaylist = new(StringComparer.Ordinal);
+    private bool globalEnabled = true;
+    private int pollIntervalMinutes = 5;
+    private bool loading = true;
+    private ManualOperationSnapshot? bulkPreviewOp;
+    private ManualOperationSnapshot? bulkSyncOp;
+    private bool disposed;
+
+    private bool bulkPreviewRunning => bulkPreviewOp?.IsRunning == true;
+    private bool bulkSyncRunning => bulkSyncOp?.IsRunning == true;
+    private bool bulkBusy => bulkPreviewRunning || bulkSyncRunning;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Operations.Changed += OnOperationsChanged;
+        RefreshOperations();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        globalEnabled = await Settings.GetBoolAsync("two_way_sync_enabled", true);
+        var raw = await Settings.GetAsync("two_way_sync_interval_minutes", "5");
+        if (int.TryParse(raw, out var parsed) && parsed >= 1 && parsed <= 120)
+            pollIntervalMinutes = parsed;
+
+        likedConnections = (await Liked.GetConnectionsAsync()).ToList();
+        heartProfiles = (await MediaProfiles.GetAllAsync())
+            .Where(p => string.Equals(p.Kind, "Jellyfin", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(p.Kind, "Subsonic", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(p.Kind, "Navidrome", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+
+        var bindings = await TwoWaySync.GetPublishBindingsAsync();
+        var bindingsByPlaylist = bindings
+            .GroupBy(b => b.PlaylistId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var playlists = (await db.Playlists.AsNoTracking()
+                .Where(p => !p.IsSystemDownloads)
+                .OrderByDescending(p => p.IsSystemLiked)
+                .ThenBy(p => p.Name)
+                .ToListAsync())
+            .Where(p => !p.IsManualImport)
+            .ToList();
+
+        rows = playlists.Select(p => new ReadBackRow
+        {
+            Id = p.Id,
+            Name = p.Name,
+            IsSystemLiked = p.IsSystemLiked,
+            TwoWaySyncEnabled = p.IsSystemLiked
+                ? likedConnections.Any(c => c.TwoWaySyncEnabled)
+                : p.TwoWaySyncEnabled,
+            Bindings = bindingsByPlaylist.GetValueOrDefault(p.Id) ?? new List<TwoWaySyncBinding>(),
+        }).ToList();
+        loading = false;
+    }
+
+    private void OnOperationsChanged()
+    {
+        if (disposed) return;
+        _ = InvokeAsync(() =>
+        {
+            if (disposed) return;
+            RefreshOperations();
+            StateHasChanged();
+        });
+    }
+
+    private void RefreshOperations()
+    {
+        bulkPreviewOp = Operations.Get(BulkPreviewKey);
+        bulkSyncOp = Operations.Get(BulkSyncKey);
+        if (bulkPreviewOp is { State: ManualOperationState.Succeeded } ok
+            && ok.ResultAs<IReadOnlyList<TwoWaySyncPreviewItem>>() is { } items)
+        {
+            previewByPlaylist.Clear();
+            foreach (var group in items.GroupBy(i => i.PlaylistId, StringComparer.Ordinal))
+            {
+                var err = group.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.Error))?.Error;
+                previewByPlaylist[group.Key] = err is not null
+                    ? err
+                    : $"{group.Sum(i => i.ToAddCount)} to add, {group.Sum(i => i.ToRemoveCount)} to remove";
+            }
+        }
+    }
+
+    private async Task OnGlobalEnabledChanged(ChangeEventArgs e)
+    {
+        globalEnabled = e.Value is true;
+        await Settings.SetAsync("two_way_sync_enabled", globalEnabled ? "true" : "false");
+        Notifications.Success($"Global read-back {(globalEnabled ? "enabled" : "disabled")}.");
+        if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
+    }
+
+    private async Task SaveIntervalAsync()
+    {
+        var clamped = Math.Clamp(pollIntervalMinutes, 1, 120);
+        pollIntervalMinutes = clamped;
+        await Settings.SetAsync("two_way_sync_interval_minutes", clamped.ToString());
+        Notifications.Success($"Poll interval saved ({clamped} min).");
+    }
+
+    private async Task ToggleRowAsync(ReadBackRow row, bool enabled)
+    {
+        savingIds.Add(row.Id);
+        try
+        {
+            await Store.SetTwoWaySyncAsync(row.Id, enabled);
+            row.TwoWaySyncEnabled = enabled;
+            if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not update '{row.Name}': {ex.Message}");
+        }
+        finally
+        {
+            savingIds.Remove(row.Id);
+        }
+    }
+
+    private async Task ToggleLikedServerAsync(string connectionId, bool pushFavorites, bool readBack)
+    {
+        try
+        {
+            await Liked.SetConnectionAsync(connectionId, pushFavorites, readBack);
+            likedConnections = (await Liked.GetConnectionsAsync()).ToList();
+            var likedRow = rows.FirstOrDefault(r => r.IsSystemLiked);
+            if (likedRow is not null)
+                likedRow.TwoWaySyncEnabled = likedConnections.Any(c => c.TwoWaySyncEnabled);
+            if (OnChanged.HasDelegate) await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Notifications.Error($"Could not update Liked Songs read-back: {ex.Message}");
+        }
+    }
+
+    private void PreviewRow(ReadBackRow row)
+    {
+        var id = row.Id;
+        Operations.TryStart(
+            $"readback-preview:{id}",
+            $"Preview read-back for {row.Name}",
+            async (sp, _, ct) => await sp.GetRequiredService<TwoWaySyncService>().PreviewAsync(id, ct),
+            items => $"{items.Sum(i => i.ToAddCount)} to add, {items.Sum(i => i.ToRemoveCount)} to remove");
+        RefreshOperations();
+    }
+
+    private void SyncRow(ReadBackRow row)
+    {
+        var id = row.Id;
+        Operations.TryStart(
+            $"readback-sync:{id}",
+            $"Read back {row.Name}",
+            async (sp, _, ct) => await sp.GetRequiredService<TwoWaySyncService>().PollPlaylistAsync(id, ct),
+            poll => $"{poll.Added} added, {poll.Removed} removed");
+        RefreshOperations();
+    }
+
+    private void PreviewAll()
+    {
+        Operations.TryStart(
+            BulkPreviewKey,
+            "Preview read-back for all playlists",
+            async (sp, _, ct) => await sp.GetRequiredService<TwoWaySyncService>().PreviewAsync(null, ct),
+            items => $"{items.Sum(i => i.ToAddCount)} to add, {items.Sum(i => i.ToRemoveCount)} to remove");
+        RefreshOperations();
+    }
+
+    private void SyncAll()
+    {
+        Operations.TryStart(
+            BulkSyncKey,
+            "Sync media server read-back for all playlists",
+            async (sp, _, ct) =>
+            {
+                var svc = sp.GetRequiredService<TwoWaySyncService>();
+                await svc.PollAsync(ct);
+                return new TwoWaySyncPollResult(rows.Count(r => r.TwoWaySyncEnabled), 0, 0, Array.Empty<string>());
+            },
+            _ => "Read-back sweep finished.");
+        RefreshOperations();
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Operations.Changed -= OnOperationsChanged;
+    }
+}

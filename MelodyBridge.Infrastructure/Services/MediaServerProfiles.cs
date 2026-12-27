@@ -68,7 +68,7 @@ public sealed class MediaServerProfile
 public sealed class MediaServerProfileStore(SettingsStore settings)
 {
     private const string StorageKey = "media_server_profiles";
-    private static readonly SemaphoreSlim WriteGate = new(1, 1);
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -96,7 +96,7 @@ public sealed class MediaServerProfileStore(SettingsStore settings)
     /// <summary>Inserts or updates by Id. Returns the stored profile.</summary>
     public async Task<MediaServerProfile> SaveAsync(MediaServerProfile profile, CancellationToken ct = default)
     {
-        await WriteGate.WaitAsync(ct);
+        await _writeGate.WaitAsync(ct);
         try
         {
             var all = (await GetAllAsync(ct)).ToList();
@@ -108,13 +108,13 @@ public sealed class MediaServerProfileStore(SettingsStore settings)
         }
         finally
         {
-            WriteGate.Release();
+            _writeGate.Release();
         }
     }
 
     public async Task<bool> DeleteAsync(string id, CancellationToken ct = default)
     {
-        await WriteGate.WaitAsync(ct);
+        await _writeGate.WaitAsync(ct);
         try
         {
             var all = (await GetAllAsync(ct)).ToList();
@@ -125,7 +125,7 @@ public sealed class MediaServerProfileStore(SettingsStore settings)
         }
         finally
         {
-            WriteGate.Release();
+            _writeGate.Release();
         }
     }
 

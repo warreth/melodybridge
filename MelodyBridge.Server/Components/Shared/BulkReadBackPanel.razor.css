@@ -1,0 +1,113 @@
+.bulk-sync-section {
+    display: grid;
+    gap: var(--space-4, 16px);
+}
+
+.bulk-sync-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4, 16px);
+    flex-wrap: wrap;
+}
+
+.bulk-sync-head h2 {
+    margin: 0.15rem 0 0.25rem;
+}
+
+.bulk-sync-head p {
+    margin: 0;
+    font-size: 0.88rem;
+}
+
+.bulk-sync-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2, 8px);
+    flex-wrap: wrap;
+}
+
+.bulk-global-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3, 12px);
+    flex-wrap: wrap;
+    padding: var(--space-3, 12px) var(--space-4, 16px);
+    border: 1px solid var(--border-hairline, var(--border));
+    border-radius: var(--radius-md, var(--radius));
+    background: var(--bg-subtle, var(--surface-2));
+}
+
+.bulk-global-bar .toggle-switch.wide {
+    margin-bottom: 0;
+}
+
+.bulk-interval-field {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2, 8px);
+    font-size: 0.88rem;
+    color: var(--text-secondary, var(--muted));
+}
+
+.bulk-interval-field input {
+    width: 4.5rem;
+}
+
+.bulk-sync-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.bulk-sync-table th,
+.bulk-sync-table td {
+    padding: var(--space-2, 8px) var(--space-3, 12px);
+    border-bottom: 1px solid var(--border-hairline, var(--border));
+    text-align: left;
+    vertical-align: middle;
+    font-size: 0.88rem;
+}
+
+.bulk-sync-table th {
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted, var(--muted));
+}
+
+.bulk-playlist-link {
+    font-weight: 600;
+    color: var(--text-primary, var(--text));
+    text-decoration: none;
+    margin-right: 0.4rem;
+}
+
+.bulk-playlist-link:hover {
+    color: var(--accent);
+}
+
+.bulk-heart-toggles {
+    display: grid;
+    gap: var(--space-1, 4px);
+}
+
+.bulk-heart-toggles .toggle-switch.wide {
+    margin-bottom: 0;
+}
+
+.bulk-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2, 8px);
+    white-space: nowrap;
+}
+
+.bulk-status-cell {
+    max-width: 16rem;
+    font-size: 0.82rem;
+}
+
+.text-danger {
+    color: var(--status-red-ink, var(--status-red));
+}

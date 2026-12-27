@@ -588,12 +588,14 @@ public class SourcePickerUiTests
         await cut.InvokeAsync(() => cut.FindAll("button")
             .Single(button => button.TextContent.Contains("Retry failed")).Click());
 
-        cut.WaitForAssertion(() =>
+        cut.WaitForState(() =>
         {
             var rows = cut.FindAll("tr").Where(row => row.TextContent.Contains("Failed Song")).ToList();
-            Assert.That(rows, Has.Count.EqualTo(2));
-            Assert.That(rows.All(row => row.TextContent.Contains("downloaded")), Is.True);
+            return rows.Count == 2 && rows.All(row => row.TextContent.Contains("downloaded"));
         }, TimeSpan.FromSeconds(15));
+        var finalRows = cut.FindAll("tr").Where(row => row.TextContent.Contains("Failed Song")).ToList();
+        Assert.That(finalRows, Has.Count.EqualTo(2));
+        Assert.That(finalRows.All(row => row.TextContent.Contains("downloaded")), Is.True);
         Assert.That(_plugin.DownloadCalls, Is.EqualTo(2));
     }
 
@@ -711,14 +713,13 @@ public class SourcePickerUiTests
             .Single(button => button.TextContent.Contains("Retry failed")).Click());
 
         var notifications = _ctx.Services.GetRequiredService<NotificationService>();
-        cut.WaitForAssertion(() =>
-        {
-            var final = notifications.Snapshot().First(notification =>
-                notification.Message.StartsWith("Retried ", StringComparison.Ordinal));
-            Assert.That(final.Message, Does.Contain("not found"),
-                "a deleted row is named, not counted as a download");
-            Assert.That(final.Message, Does.Not.Contain("all downloaded"));
-        }, TimeSpan.FromSeconds(10));
+        cut.WaitForState(() => notifications.Snapshot().Any(notification =>
+            notification.Message.StartsWith("Retried ", StringComparison.Ordinal)), TimeSpan.FromSeconds(10));
+        var finalDeleted = notifications.Snapshot().First(notification =>
+            notification.Message.StartsWith("Retried ", StringComparison.Ordinal));
+        Assert.That(finalDeleted.Message, Does.Contain("not found"),
+            "a deleted row is named, not counted as a download");
+        Assert.That(finalDeleted.Message, Does.Not.Contain("all downloaded"));
     }
 
     [Test]
@@ -756,13 +757,12 @@ public class SourcePickerUiTests
             .Single(button => button.TextContent.Contains("Retry failed")).Click());
 
         var notifications = _ctx.Services.GetRequiredService<NotificationService>();
-        cut.WaitForAssertion(() =>
-        {
-            var final = notifications.Snapshot().First(notification =>
-                notification.Message.StartsWith("Retried ", StringComparison.Ordinal));
-            Assert.That(final.Message, Does.Contain("already downloading"));
-            Assert.That(final.Message, Does.Not.Contain("all downloaded"));
-        }, TimeSpan.FromSeconds(10));
+        cut.WaitForState(() => notifications.Snapshot().Any(notification =>
+            notification.Message.StartsWith("Retried ", StringComparison.Ordinal)), TimeSpan.FromSeconds(10));
+        var finalClaimed = notifications.Snapshot().First(notification =>
+            notification.Message.StartsWith("Retried ", StringComparison.Ordinal));
+        Assert.That(finalClaimed.Message, Does.Contain("already downloading"));
+        Assert.That(finalClaimed.Message, Does.Not.Contain("all downloaded"));
     }
 
     [Test]

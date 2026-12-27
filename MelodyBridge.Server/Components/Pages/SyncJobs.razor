@@ -10,6 +10,7 @@
 @inject ArchiveProfileStore ArchiveProfiles
 @inject SettingsStore Settings
 @inject MelodyBridge.Server.Services.NotificationService Notifications
+@inject IManualOperationRunner Operations
 @inject IServiceProvider Services
 @implements IDisposable
 
@@ -53,6 +54,14 @@
     <button class="sync-tab @(syncTab == "profiles" ? "on" : null)" @onclick='() => syncTab = "profiles"'
             aria-pressed="@(syncTab == "profiles" ? "true" : "false")">
         Publish profiles <span>@ruleProfiles.Count</span>
+    </button>
+    <button class="sync-tab @(syncTab == "read-back" ? "on" : null)" @onclick='() => syncTab = "read-back"'
+            aria-pressed="@(syncTab == "read-back" ? "true" : "false")">
+        Media server read-back <span>@readBackEnabledCount</span>
+    </button>
+    <button class="sync-tab @(syncTab == "spotify-writeback" ? "on" : null)" @onclick='() => syncTab = "spotify-writeback"'
+            aria-pressed="@(syncTab == "spotify-writeback" ? "true" : "false")">
+        Spotify write-back <span>@spotifyWriteBackEnabledCount</span>
     </button>
 </nav>
 
@@ -326,6 +335,16 @@ else
     </section>
 }
 
+}
+
+@if (syncTab == "read-back")
+{
+    <BulkReadBackPanel OnChanged="RefreshSyncCountsAsync" />
+}
+
+@if (syncTab == "spotify-writeback")
+{
+    <BulkSpotifyWriteBackPanel OnChanged="RefreshSyncCountsAsync" />
 }
 
 @if (syncTab == "profiles")
@@ -1000,8 +1019,13 @@ else
     private List<ArchiveProfileEntity> archiveProfiles = new();
     private List<string> scanFolders = new();
     private bool showQuickEditor;
+    [SupplyParameterFromQuery(Name = "tab")] public string? InitialTab { get; set; }
+
     private bool saving;
     private string syncTab = "jobs";
+    private int readBackEnabledCount;
+    private int spotifyWriteBackEnabledCount;
+    private bool syncJobsDisposed;
     private bool bulkMode;
     private HashSet<string> selectedJobIds = new();
     private string bulkRuleProfileId = "";
@@ -1039,6 +1063,7 @@ else
     /// <summary>True while "Run all now" walks every job; the buttons and
     /// the header label read it.</summary>
     private bool runningAll;
+    private bool _hadRunningOp;
     private int runAllDone;
     private int runAllTotal;
     /// <summary>Card grid or compact rows, kept in settings across visits.</summary>
@@ -1087,6 +1112,10 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        if (InitialTab is "jobs" or "profiles" or "read-back" or "spotify-writeback")
+            syncTab = InitialTab;
+        Operations.Changed += OnOperationsChanged;
+        RestoreSyncOperationState();
         _mode = Services.GetService<MelodyBridge.Server.Services.UiModeService>();
         if (_mode is not null)
         {
@@ -1104,6 +1133,7 @@ else
         if (syncJobsCardSize is not ("small" or "medium" or "large")) syncJobsCardSize = "medium";
         await LoadDataAsync();
         await ReloadProfiles();
+        await RefreshSyncCountsAsync();
     }
 
     private void OnModeChanged() => _ = InvokeAsync(() =>
@@ -1320,54 +1350,94 @@ else
     /// and the media servers, and a parallel sweep would only pile load on
     /// both. A job that fails does not stop the rest; the toast sums up.
     /// </summary>
-    private async Task RunAllNow()
+    private async Task RefreshSyncCountsAsync()
     {
-        if (runningAll || jobs.Count == 0) return;
-        runningAll = true;
-        runAllDone = 0;
-        runAllTotal = jobs.Count;
-        var failed = 0;
-        StateHasChanged();
         try
         {
-            foreach (var job in jobs.ToList())
-            {
-                runningJobs.Add(job.Id);
-                StateHasChanged();
-                try
-                {
-                    await using var db = await DbFactory.CreateDbContextAsync();
-                    var entity = await db.SyncJobs.FindAsync(job.Id);
-                    if (entity is null) continue;
-                    var log = await JobRunner.RunJobAsync(
-                        SyncJobMapping.MapToDomain(entity, ruleProfiles));
-                    if (log is { Status: MelodyBridge.Core.SyncStatus.Failed }) failed++;
-                }
-                catch (Exception)
-                {
-                    // RunJobAsync records its own failures; anything thrown
-                    // past it still only costs this one job.
-                    failed++;
-                }
-                finally
-                {
-                    runningJobs.Remove(job.Id);
-                    runAllDone++;
-                    StateHasChanged();
-                }
-            }
-            await LoadDataAsync(preserveOrder: true);
+            await using var db = await DbFactory.CreateDbContextAsync();
+            readBackEnabledCount = await db.Playlists.AsNoTracking()
+                .CountAsync(p => !p.IsSystemDownloads && p.TwoWaySyncEnabled);
+            spotifyWriteBackEnabledCount = await db.SpotifyWriteBackTargets.AsNoTracking()
+                .CountAsync(t => t.Enabled);
         }
-        finally
-        {
-            runningAll = false;
-            StateHasChanged();
-        }
+        catch { }
+    }
 
-        if (failed > 0)
-            Notifications.Warn($"Ran {runAllDone} sync job{(runAllDone == 1 ? "" : "s")}; {failed} failed. Open a job's Log for the details.");
-        else
-            Notifications.Success($"Ran {runAllDone} sync job{(runAllDone == 1 ? "" : "s")}; every one completed.");
+    private void OnOperationsChanged()
+    {
+        if (syncJobsDisposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (syncJobsDisposed) return;
+            var wasAnyRunning = _hadRunningOp || runningAll || runningJobs.Count > 0;
+            RestoreSyncOperationState();
+            if (wasAnyRunning && !runningAll && runningJobs.Count == 0)
+            {
+                _hadRunningOp = false;
+                await LoadDataAsync(preserveOrder: true);
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void RestoreSyncOperationState()
+    {
+        var allOp = Operations.Get("sync-jobs-all");
+        runningAll = allOp?.IsRunning == true;
+        if (allOp?.Progress is { } p)
+        {
+            runAllDone = p.Done;
+            runAllTotal = p.Total;
+        }
+        runningJobs.Clear();
+        foreach (var op in Operations.GetByPrefix("sync-job:"))
+        {
+            if (op.IsRunning)
+                runningJobs.Add(op.Key["sync-job:".Length..]);
+        }
+    }
+
+    private Task RunAllNow()
+    {
+        if (runningAll || jobs.Count == 0) return Task.CompletedTask;
+        var jobIds = jobs.Select(j => j.Id).ToList();
+        var profilesSnapshot = ruleProfiles.ToList();
+        if (Operations.TryStart(
+            "sync-jobs-all",
+            $"Run all sync jobs ({jobIds.Count})",
+            async (sp, progress, ct) =>
+            {
+                var factory = sp.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>();
+                var runner = sp.GetRequiredService<ISyncJobRunner>();
+                var failed = 0;
+                for (var i = 0; i < jobIds.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress.Report(new ManualOperationProgress(i, jobIds.Count));
+                    try
+                    {
+                        await using var db = await factory.CreateDbContextAsync(ct);
+                        var entity = await db.SyncJobs.FindAsync(new object[] { jobIds[i] }, ct);
+                        if (entity is null) continue;
+                        var log = await runner.RunJobAsync(
+                            SyncJobMapping.MapToDomain(entity, profilesSnapshot), ct);
+                        if (log is { Status: MelodyBridge.Core.SyncStatus.Failed }) failed++;
+                    }
+                    catch (Exception)
+                    {
+                        failed++;
+                    }
+                }
+                progress.Report(new ManualOperationProgress(jobIds.Count, jobIds.Count, Failed: failed));
+                return failed > 0
+                    ? $"Ran {jobIds.Count} sync jobs; {failed} failed."
+                    : $"Ran {jobIds.Count} sync jobs; every one completed.";
+            },
+            summary => summary))
+            _hadRunningOp = true;
+        RestoreSyncOperationState();
+        StateHasChanged();
+        return Task.CompletedTask;
     }
 
     /// <summary>True when at least one target is chosen.</summary>
@@ -2376,22 +2446,29 @@ else
         catch { return null; }
     }
 
-    private async Task RunJobNow(string jobId)
+    private Task RunJobNow(string jobId)
     {
-        runningJobs.Add(jobId);
-        // the button disables before the first await; without this the
-        // click handler runs its whole body before Blazor re-renders
+        var profilesSnapshot = ruleProfiles.ToList();
+        var name = jobs.FirstOrDefault(j => j.Id == jobId)?.Name ?? jobId;
+        if (Operations.TryStart(
+            $"sync-job:{jobId}",
+            $"Run sync job {name}",
+            async (sp, _, ct) =>
+            {
+                var factory = sp.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>();
+                var runner = sp.GetRequiredService<ISyncJobRunner>();
+                await using var db = await factory.CreateDbContextAsync(ct);
+                var entity = await db.SyncJobs.FindAsync(new object[] { jobId }, ct);
+                if (entity is null) return "Sync job not found.";
+                var log = await runner.RunJobAsync(
+                    SyncJobMapping.MapToDomain(entity, profilesSnapshot), ct);
+                return log is null ? "Finished." : log.Message;
+            },
+            summary => summary))
+            _hadRunningOp = true;
+        RestoreSyncOperationState();
         StateHasChanged();
-        try
-        {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var entity = await db.SyncJobs.FindAsync(jobId);
-            if (entity == null) return;
-            await JobRunner.RunJobAsync(
-                SyncJobMapping.MapToDomain(entity, ruleProfiles));
-            await LoadDataAsync(preserveOrder: true);
-        }
-        finally { runningJobs.Remove(jobId); }
+        return Task.CompletedTask;
     }
 
     private async Task ViewJobLog(SyncJobEntity job)
@@ -2438,6 +2515,8 @@ else
 
     public void Dispose()
     {
+        syncJobsDisposed = true;
+        Operations.Changed -= OnOperationsChanged;
         if (_mode is not null) _mode.Changed -= OnModeChanged;
     }
 }

@@ -25,7 +25,7 @@ public sealed class SyncRuleProfileStore
     /// <summary>Two pages can open at once; the default profiles must not
     /// be created twice. A multi-instance setup would need a database
     /// constraint, which the app does not have.</summary>
-    private static readonly SemaphoreSlim EnsureGate = new(1, 1);
+    private readonly SemaphoreSlim _ensureGate = new(1, 1);
 
     public SyncRuleProfileStore(
         IDbContextFactory<MelodyBridgeDbContext> dbFactory,
@@ -62,7 +62,7 @@ public sealed class SyncRuleProfileStore
         IReadOnlyList<MediaServerProfile> serverProfiles,
         CancellationToken ct = default)
     {
-        await EnsureGate.WaitAsync(ct);
+        await _ensureGate.WaitAsync(ct);
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -154,7 +154,7 @@ public sealed class SyncRuleProfileStore
         }
         finally
         {
-            EnsureGate.Release();
+            _ensureGate.Release();
         }
     }
 

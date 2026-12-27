@@ -47,6 +47,10 @@ public class SyncJobsReviewUiTests
             new MelodyBridge.Infrastructure.Services.SettingsStore(_dbFactory)));
         _ctx.Services.AddSingleton<MelodyBridge.Infrastructure.MediaServers.JellyfinLoginService>(
             new TestServices.StubJellyfinLogin());
+        _ctx.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IManualOperationRunner>(sp =>
+            new MelodyBridge.Application.Services.Tasks.ManualOperationRunner(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<MelodyBridge.Application.Services.Tasks.ManualOperationRunner>.Instance));
     }
 
     [TearDown]

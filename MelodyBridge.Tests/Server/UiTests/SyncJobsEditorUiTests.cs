@@ -63,6 +63,10 @@ public class SyncJobsEditorUiTests
             new MelodyBridge.Infrastructure.Services.SettingsStore(_dbFactory)));
         _ctx.Services.AddSingleton<MelodyBridge.Infrastructure.MediaServers.JellyfinLoginService>(
             new TestServices.StubJellyfinLogin());
+        _ctx.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IManualOperationRunner>(sp =>
+            new MelodyBridge.Application.Services.Tasks.ManualOperationRunner(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<MelodyBridge.Application.Services.Tasks.ManualOperationRunner>.Instance));
     }
 
     [TearDown]
@@ -332,6 +336,7 @@ public class SyncJobsEditorUiTests
         TickProfile(cut, "JF");
         TickProfile(cut, "PX");
         Save(cut);
+        cut.WaitForState(() => cut.FindAll(".job-quick-modal").Count == 0, TimeSpan.FromSeconds(5));
 
         using var db = _dbFactory.CreateDbContext();
         var job = db.SyncJobs.AsNoTracking().Single();
@@ -457,6 +462,7 @@ public class SyncJobsEditorUiTests
             .QuerySelector("input[type='checkbox']")!.Change(false);
         TickProfile(cut, "Homelab");
         Save(cut);
+        cut.WaitForState(() => cut.FindAll(".job-quick-modal").Count == 0, TimeSpan.FromSeconds(5));
 
         using var db2 = _dbFactory.CreateDbContext();
         var job = db2.SyncJobs.AsNoTracking().Single(j => j.Id == "job-legacy-replace");
