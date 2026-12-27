@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: MelodyBridge documentation
+    url: https://melodybridge.app/guide.html
+    about: Docker setup, multi-source playlists, downloads, and troubleshooting
+  - name: MelodyBrain repository
+    url: https://github.com/warreth/MelodyBrain/issues
+    about: Report recommendation, AudioMuse, Smart Queue, or plugin issues in MelodyBrain

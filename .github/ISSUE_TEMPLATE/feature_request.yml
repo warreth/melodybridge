@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an improvement or new feature for MelodyBridge
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What problem would this solve?
+      placeholder: When managing playlists or downloads, I would like to ...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      placeholder: Describe the behavior you have in mind.
+  - type: input
+    id: setup
+    attributes:
+      label: Sources and media server
+      placeholder: Spotify + YouTube -> Jellyfin, Navidrome, Plex, or M3U

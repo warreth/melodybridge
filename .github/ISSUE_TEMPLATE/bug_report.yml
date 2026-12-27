@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a bug in MelodyBridge downloads, sync, or library handling
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Never paste API keys, Spotify cookies, or media server tokens.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: Describe what happened and what you expected.
+      placeholder: Track X failed or synced unexpectedly...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Configure playlist/source ...
+        2. Run download or sync ...
+        3. See error ...
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Downloads / yt-dlp / plugin waterfall
+        - Playlists / multi-source / Spotify write-back
+        - Liked Songs / two-way sync / promotion
+        - Library / hardlinks / archive copies
+        - Jellyfin / Plex / Navidrome publishing
+        - MelodyBrain API (/api/v1)
+        - Docker / permissions (PUID/PGID)
+        - Web UI
+        - Other
+  - type: input
+    id: versions
+    attributes:
+      label: Versions and Docker mount layout
+      placeholder: MelodyBridge v2.4.1, Docker (shared /music mount), PUID=1000 PGID=1000
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: Paste redacted lines from the Logs page export or docker logs.
+      render: text
