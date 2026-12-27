@@ -76,7 +76,8 @@ jobs:
           PLEX_TOKEN: ${{ secrets.PLEX_TOKEN }}
         run: >
           dotnet test MelodyBridge.sln -c Release --no-build
-          --filter "Category=ReleaseGate"
+          --settings MelodyBridge.Tests/ci.runsettings
+          -- NUnit.Where="cat == ReleaseGate"
           --logger "trx;LogFileName=release-gate.trx"
           --logger "console;verbosity=normal"
 
