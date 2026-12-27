@@ -17,6 +17,9 @@
     display: inline-flex;
     gap: .3rem;
 }
+::deep .track-table td.track-actions .btn-group .btn-modern {
+    margin-left: 0;
+}
 
 /* Numeric cells stay on one line: the numbers are facts a user scans
    down a column, and a wrapped "1411 / kbps" breaks that scan. The
@@ -32,15 +35,21 @@
     white-space: nowrap;
 }
 @media (min-width: 721px) {
-    ::deep .track-table { min-width: 56rem; }
+    ::deep .track-table { min-width: 52rem; }
     ::deep .track-table .col-size { width: 4.25rem; }
     ::deep .track-table .col-bitrate { width: 4.75rem; }
     ::deep .track-table .col-rate { width: 4.5rem; }
     ::deep .track-table .col-status { width: 6.5rem; }
-    ::deep .track-table .col-actions { width: 13.5rem; }
+    ::deep .track-table .col-actions { width: 17.5rem; }
+}
+@media (min-width: 721px) and (max-width: 1480px) {
+    ::deep .track-table .col-actions { width: 13.75rem; }
+    ::deep .track-table .track-actions button[title="Download this track now"] .btn-label { display: none; }
+    ::deep .track-table .track-actions button[title="Download this track now"] { padding: .3rem .45rem; }
 }
 @media (min-width: 721px) and (max-width: 1360px) {
-    ::deep .track-table .col-rate { display: none; }
+    ::deep .track-table .col-rate,
+    ::deep .track-table .col-size { display: none; }
     ::deep .track-table .col-title { width: auto; }
     ::deep .track-table .col-artist { width: 18%; }
 }

@@ -234,7 +234,7 @@
                         ? "Pushing..."
                         : IsSystemLiked ? "Push Liked Songs now" : "Push to Spotify now")
                 </button>
-                <a class="btn-modern ghost small" href="/sync-jobs?tab=spotify-writeback">Bulk Spotify write-back settings</a>
+                <a class="btn-modern ghost" href="/sync-jobs?tab=spotify-writeback">Bulk Spotify write-back settings</a>
                 @if (!string.IsNullOrWhiteSpace(saveStatusText))
                 {
                     <span class="writeback-save-status" role="status">@saveStatusText</span>

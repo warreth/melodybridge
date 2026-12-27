@@ -147,7 +147,7 @@
             <button type="button" class="btn-modern primary" disabled="@IsBusy" @onclick="ReadNowAsync">
                 @(syncRunning ? "Reading..." : "Read now")
             </button>
-            <a class="btn-modern ghost small" href="/sync-jobs?tab=read-back">Bulk read-back settings</a>
+            <a class="btn-modern ghost" href="/sync-jobs?tab=read-back">Bulk read-back settings</a>
         </div>
 
         @if (previewOp is { State: ManualOperationState.Failed } failedPreview)
