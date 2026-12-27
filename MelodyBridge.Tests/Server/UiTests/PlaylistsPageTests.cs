@@ -1583,7 +1583,11 @@ public class PlaylistsPageTests
 
         cut.Find("input.publish-search").Input("DoesNotExistXYZ");
         cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("No playlists match \"DoesNotExistXYZ\"")), TimeSpan.FromSeconds(3));
+        {
+            Assert.That(cut.Markup, Does.Contain("No playlists match \"DoesNotExistXYZ\""));
+            Assert.That(cut.Markup, Does.Contain("Select shown"));
+            Assert.That(cut.Markup, Does.Not.Contain("Select 0 shown"));
+        }, TimeSpan.FromSeconds(3));
     }
 
     /// <summary>Holds the first pending-work check open so a second click

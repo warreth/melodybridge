@@ -1181,7 +1181,10 @@ else
             var filtered = !string.IsNullOrWhiteSpace(publishSearch);
             if (AllPublishPlaylistsSelected)
                 return filtered ? "Clear shown" : "Clear";
-            return filtered ? $"Select {FilteredPublishablePlaylists.Count} shown" : "Select all";
+            if (!filtered)
+                return "Select all";
+            var count = FilteredPublishablePlaylists.Count;
+            return count == 0 ? "Select shown" : $"Select {count} shown";
         }
     }
 
