@@ -252,25 +252,25 @@
     <section class="panel-card lib-section" data-section="jellyfin">
         <div class="lib-section-head">
             <div>
-                <h2>Jellyfin libraries <span class="lib-count">@view.ManagedLibraries.Count</span></h2>
+                <h2>@(view.ManagedLibraries.Count == 1 ? "Structured media library" : "Structured media libraries") <span class="lib-count">@view.ManagedLibraries.Count</span></h2>
                 <p>
-                    Managed archives for Jellyfin, in Artist/Album/Track order.
-                    They mirror the source chosen on the connection and are
-                    hardlinked when possible, so they add no extra disk space.
-                    Edit the folder or source in Settings.
+                    Mirrors chosen playlists and their archives into an Artist/Album/Track layout
+                    so media servers like Jellyfin and Navidrome work cleanly, while your main folder
+                    stays simple playlist-name/songs in a file explorer. Hardlinked on the same disk
+                    so no extra space is used.
                 </p>
             </div>
-            <a class="btn-modern ghost small" href="/settings#media-servers">Jellyfin settings</a>
+            <a class="btn-modern ghost small" href="/settings#media-servers">Media server settings</a>
         </div>
 
         @if (view.ManagedLibraries.Count == 0)
         {
             <div class="hint-box">
-                <strong>No managed Jellyfin library yet.</strong>
+                <strong>No structured media library yet.</strong>
                 Add a music library folder in Settings &gt; Media servers, or save the
                 Jellyfin connection again if the folder is already set. MelodyBridge then
-                keeps the files in the structure Jellyfin needs, while your playlist
-                folders stay as they are.
+                keeps the files in the Artist/Album structure media servers need, while your
+                playlist folders stay as they are.
             </div>
         }
         else
@@ -284,7 +284,7 @@
                         </span>
                         <div class="lib-row-main">
                             <span class="lib-row-title">
-                                Jellyfin library for @managed.ConnectionName
+                                Structured library for @managed.ConnectionName
                                 <StatusPill Variant="info">managed</StatusPill>
                             </span>
                             <code class="lib-row-path library-row-path">@managed.Path</code>
@@ -293,7 +293,7 @@
                                 <span aria-hidden="true">·</span>
                                 Auto
                             </small>
-                            <small>Source: @managed.SourceLabel</small>
+                            <small>Default source: @managed.SourceLabel</small>
                             <small>
                                 @if (managed.Files == 0)
                                 {
@@ -323,20 +323,20 @@
                                 StringComparison.OrdinalIgnoreCase))
                             {
                                 <small class="text-muted">
-                                    Jellyfin path: <code>@managed.JellyfinPath</code>
+                                    Server path: <code>@managed.JellyfinPath</code>
                                 </small>
                             }
                             @if (!managed.MatchesConnection)
                             {
                                 <small class="text-warn">
-                                    The Jellyfin connection points at another folder. Save the
+                                    The media server connection points at another folder. Save the
                                     connection in Settings to repair this library.
                                 </small>
                             }
                             @if (managed.SourceMissing)
                             {
                                 <small class="text-warn">
-                                    The selected source archive is missing or unavailable. Choose
+                                    The selected default source archive is missing or unavailable. Choose
                                     another source in Settings; the current files stay on disk.
                                 </small>
                             }
@@ -372,8 +372,8 @@
                 }
             </ul>
             <p class="lib-hint">
-                Add this folder as a Music library in Jellyfin, or point your existing Music
-                library at it: Dashboard &gt; Libraries &gt; Add media library &gt; Music.
+                Point your Music library in Jellyfin, Navidrome, or another media server at this
+                folder for clean Artist/Album browsing while keeping your main folder organized by playlist.
             </p>
         }
     </section>
@@ -743,6 +743,7 @@
     private List<ScanLocationEntity> locations = new();
     private List<ManagedSystemFolder> managedSystemFolders = new();
     private List<string> archiveRoots = new();
+    private List<string> managedLibraryRoots = new();
     private Dictionary<string, string> archiveOwners = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<int, LocationFootprint> footprints = new();
     private Dictionary<string, int> copyCounts = new(StringComparer.Ordinal);
@@ -767,7 +768,7 @@
     /// <summary>Folders that hold tracks: everything outside an archive root
     /// and outside a folder the app manages for a built-in playlist.</summary>
     private List<ScanLocationEntity> MusicLocations
-        => locations.Where(loc => !IsArchivePath(loc) && !IsManagedSystemFolder(loc)).ToList();
+        => locations.Where(loc => !IsArchivePath(loc) && !IsManagedLibraryPath(loc) && !IsManagedSystemFolder(loc)).ToList();
 
     private bool IsManagedSystemFolder(ScanLocationEntity loc)
         => managedSystemFolders.Any(folder => PlaylistStore.PathsEqual(loc.Path, folder.Path));
@@ -783,6 +784,9 @@
     {
         _backfillWasRunning = Backfill.IsRunning;
         Backfill.Changed += OnBackfillChanged;
+        _scanWasRunning = TaskRegistry.IsRunning("library-scan");
+        scanning = _scanWasRunning;
+        TaskRegistry.Changed += OnTaskRegistryChanged;
         await LoadDataAsync();
         _mode = Services.GetService<MelodyBridge.Server.Services.UiModeService>();
         if (_mode is not null)
@@ -793,10 +797,32 @@
     }
 
     private bool _backfillWasRunning;
+    private bool _scanWasRunning;
     private MelodyBridge.Server.Services.UiModeService? _mode;
     private bool IsSimple => _mode is { IsAdvanced: false };
 
     private void OnModeChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnTaskRegistryChanged() => _ = InvokeAsync(async () =>
+    {
+        if (disposed) return;
+        var running = TaskRegistry.IsRunning("library-scan");
+        var finished = _scanWasRunning && !running;
+        _scanWasRunning = running;
+        scanning = running;
+        if (finished)
+        {
+            var snapshot = (await TaskRegistry.GetSnapshotsAsync())
+                .FirstOrDefault(t => t.Id == "library-scan");
+            if (snapshot is not null)
+            {
+                scanResult = snapshot.LastSummary ?? "The scan finished without a summary.";
+                scanResultOk = snapshot.State == BackgroundTaskState.Succeeded;
+            }
+            await LoadDataAsync();
+        }
+        StateHasChanged();
+    });
 
     private async Task LoadDataAsync()
     {
@@ -841,7 +867,11 @@
             .Select(group => group.First())
             .ToList();
         loadedProfiles = profiles.Where(p => p.ManagedBy == null).ToList();
-        archiveRoots.AddRange(profiles
+        managedLibraryRoots = managedProfiles
+            .Where(profile => profile.RootPath != "")
+            .Select(profile => profile.RootPath)
+            .ToList();
+        archiveRoots.AddRange(loadedProfiles
             .Where(profile => profile.RootPath != "")
             .Select(profile => profile.RootPath));
         archiveOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -851,7 +881,7 @@
             archiveOwners[profile.RootPath.TrimEnd('/', '\\')] =
                 profile.ManagedBy is null || profile.ManagedBy == ArchiveProfileStore.RetiredOwner
                     ? profile.Name
-                    : "Jellyfin library";
+                    : "Structured media library";
         copyCounts = (await ArchiveProfiles.CopyCountsAsync())
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
 
@@ -1100,7 +1130,7 @@
             existence.TryGetValue(loc.Id, out var ok) && !ok)).ToList();
 
         var archiveFiles = files.Where(file => IsArchiveFile(file.Key)).ToList();
-        var libraryFiles = files.Where(file => !IsArchiveFile(file.Key)).ToList();
+        var libraryFiles = files.Where(file => !IsArchiveFile(file.Key) && !IsManagedLibraryFile(file.Key)).ToList();
         return new LibraryViewData
         {
             Folders = folders,
@@ -1321,6 +1351,16 @@
 
     private bool IsArchiveFile(string filePath)
         => archiveRoots.Any(root => LocationContains(root, filePath));
+
+    private bool IsManagedLibraryFile(string filePath)
+        => managedLibraryRoots.Any(root => LocationContains(root, filePath));
+
+    private bool IsManagedLibraryPath(ScanLocationEntity loc)
+        => loc.Path is { Length: > 0 } path
+           && managedLibraryRoots.Any(root =>
+               LocationContains(root, path)
+               || string.Equals(path.TrimEnd('/', '\\'), root.TrimEnd('/', '\\'),
+                   StringComparison.OrdinalIgnoreCase));
 
     private bool IsArchivePath(ScanLocationEntity loc)
         => loc.Path is { Length: > 0 } path
@@ -1806,6 +1846,7 @@
     {
         disposed = true;
         Backfill.Changed -= OnBackfillChanged;
+        TaskRegistry.Changed -= OnTaskRegistryChanged;
         if (_mode is not null) _mode.Changed -= OnModeChanged;
     }
 }

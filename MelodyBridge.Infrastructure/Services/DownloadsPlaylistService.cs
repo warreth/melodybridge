@@ -71,11 +71,13 @@ public sealed class DownloadsPlaylistService
                 SourcePlatform = Platform.Unknown,
                 IsSystemDownloads = true,
                 PreferredFormat = SystemPlaylists.DownloadsQuality,
+                PreferredDownloaderId = SystemPlaylists.DownloadsPreferredDownloaderId,
                 StrictQuality = false,
                 AllowContainerChange = true,
                 DownloadsRetentionDays = SystemPlaylists.DownloadsRetentionDays,
                 DownloadsMaxSizeBytes = (long)(SystemPlaylists.DownloadsMaxGigabytes * 1024 * 1024 * 1024),
                 DownloadsManagedConnectionId = await ResolveManagedConnectionIdAsync(ct),
+                PublishToMediaServer = true,
                 ArchiveEnabled = false,
                 TwoWaySyncEnabled = false,
                 LastSyncStatus = SyncStatus.Completed,
@@ -152,8 +154,10 @@ public sealed class DownloadsPlaylistService
                 }
             }
             // A default Jellyfin connection added after the system row was
-            // created is adopted while the field is still empty.
-            if (string.IsNullOrWhiteSpace(playlist.DownloadsManagedConnectionId))
+            // created is adopted while the field is still empty and the
+            // playlist is still enabled for the structured media library.
+            if (playlist.PublishToMediaServer
+                && string.IsNullOrWhiteSpace(playlist.DownloadsManagedConnectionId))
             {
                 var adopted = await ResolveManagedConnectionIdAsync(ct);
                 if (!string.IsNullOrWhiteSpace(adopted))
@@ -521,6 +525,7 @@ public sealed class DownloadsPlaylistService
         string? managedConnectionId = null,
         bool? twoWaySync = null,
         string? targetDirectory = null,
+        string? preferredDownloaderId = null,
         CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -534,10 +539,17 @@ public sealed class DownloadsPlaylistService
         var previousFormat = playlist.PreferredFormat;
         if (!string.IsNullOrWhiteSpace(quality) && PlaylistStore.IsValidFormat(quality))
             playlist.PreferredFormat = quality;
+        if (preferredDownloaderId is not null)
+            playlist.PreferredDownloaderId = preferredDownloaderId.Length == 0
+                ? null
+                : preferredDownloaderId.Trim();
         if (managedConnectionId is not null)
+        {
             playlist.DownloadsManagedConnectionId = managedConnectionId.Length == 0
                 ? null
                 : managedConnectionId;
+            playlist.PublishToMediaServer = managedConnectionId.Length > 0;
+        }
         if (twoWaySync is { } enabled)
             playlist.TwoWaySyncEnabled = enabled;
         if (targetDirectory is not null)

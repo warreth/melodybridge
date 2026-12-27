@@ -250,10 +250,12 @@ public class LibraryFootprintTests
         Assert.That(stored, Is.EqualTo(3072),
             "the measured size is stored against the file it came from");
 
-        cut.WaitForAssertion(() => Assert.That(cut.Find(".lib-figure[data-figure='size']")
-            .TextContent,
+        cut.WaitForState(() =>
+            cut.Find(".lib-figure[data-figure='size']").TextContent.Contains("6 KB"),
+            TimeSpan.FromSeconds(5));
+        Assert.That(cut.Find(".lib-figure[data-figure='size']").TextContent,
             Does.Contain("6 KB"),
-            "3 KB of known main files plus the measured 3 KB"), TimeSpan.FromSeconds(5));
+            "3 KB of known main files plus the measured 3 KB");
     }
 
     private static void Write(string dir, string name, int bytes)

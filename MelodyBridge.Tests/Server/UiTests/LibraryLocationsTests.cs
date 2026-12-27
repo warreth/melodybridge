@@ -236,15 +236,15 @@ public class LibraryLocationsTests
 
             cut.WaitForAssertion(() =>
             {
-                Assert.That(cut.Markup, Does.Contain("Jellyfin libraries"));
+                Assert.That(cut.Markup, Does.Contain("Structured media library"));
                 var row = cut.FindAll("li").Single(li =>
-                    li.TextContent.Contains("Jellyfin library for Living room"));
+                    li.TextContent.Contains("Structured library for Living room"));
                 Assert.Multiple(() =>
                 {
                     Assert.That(row.TextContent, Does.Contain("managed"));
                     Assert.That(row.TextContent, Does.Contain("Artist/Album"));
                     Assert.That(row.TextContent, Does.Contain("hardlinked"));
-                    Assert.That(row.TextContent, Does.Contain("Source: Default archive (Opus 128 kbps)"));
+                    Assert.That(row.TextContent, Does.Contain("Default source: Default archive (Opus 128 kbps)"));
                     Assert.That(row.TextContent, Does.Contain("1 warnings"),
                         "a failed source row without a path still counts as a warning");
                     Assert.That(row.TextContent, Does.Contain("source missing"));
@@ -352,7 +352,7 @@ public class LibraryLocationsTests
             var cut = _ctx.Render<Library>();
 
             cut.WaitForAssertion(() =>
-                Assert.That(cut.Markup, Does.Contain("Jellyfin libraries"),
+                Assert.That(cut.Markup, Does.Contain("Structured media library"),
                     "duplicate owner rows must not throw during load"),
                 TimeSpan.FromSeconds(3));
         }
@@ -399,7 +399,7 @@ public class LibraryLocationsTests
 
             cut.WaitForAssertion(() =>
             {
-                Assert.That(cut.Markup, Does.Contain("Source: Primary downloads"));
+                Assert.That(cut.Markup, Does.Contain("Default source: Primary downloads"));
                 Assert.That(cut.Markup, Does.Contain("source missing"),
                     "a missing music folder is a source problem for the primary source too");
             }, TimeSpan.FromSeconds(3));
@@ -603,32 +603,25 @@ public class LibraryLocationsTests
     }
 
     [Test]
-    public void SaveLocation_CustomCron_Persists()
+    public async Task SaveLocation_CustomCron_Persists()
     {
         var cut = _ctx.Render<Library>();
-        cut.FindAll("button").First(b => b.TextContent.Trim() == "Add music folder").Click();
-        cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll("input[placeholder='/music']"), Has.Count.EqualTo(1),
-                "the add dialog opens"));
+        await cut.InvokeAsync(() => cut.FindAll("button").First(b => b.TextContent.Trim() == "Add music folder").Click());
+        cut.WaitForState(() => cut.FindAll("input[placeholder='/music']").Count == 1, TimeSpan.FromSeconds(5));
 
         // A real directory: saving refuses paths the app cannot see.
         var dir = Path.Combine(Path.GetTempPath(), $"mb-loc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
-        cut.Find("input[placeholder='/music']").Change(dir);
+        await cut.InvokeAsync(() => cut.Find("input[placeholder='/music']").Change(dir));
 
-        var selects = cut.FindAll(".wizard-modal select");
-        selects[0].Change("Cron"); // mode
-        cut.Render();
+        await cut.InvokeAsync(() => cut.FindAll(".wizard-modal select")[0].Change("Cron")); // mode
 
         // Custom mode shows the free-text cron input; the picker pushes its
         // value through an async callback, so wait for the field to render.
-        cut.WaitForAssertion(() =>
-            Assert.That(cut.FindAll("input[placeholder='30 4 * * *']"), Has.Count.EqualTo(1),
-                "choosing Cron shows the expression field"), TimeSpan.FromSeconds(5));
-        cut.Find("input[placeholder='30 4 * * *']").Change("0 22 * * 5");
-        cut.Render();
+        cut.WaitForState(() => cut.FindAll("input[placeholder='30 4 * * *']").Count == 1, TimeSpan.FromSeconds(5));
+        await cut.InvokeAsync(() => cut.Find("input[placeholder='30 4 * * *']").Change("0 22 * * 5"));
 
-        cut.FindAll("button").First(b => b.TextContent.Trim() == "Add music folder" && b.ClassList.Contains("primary")).Click();
+        await cut.InvokeAsync(() => cut.FindAll("button").First(b => b.TextContent.Trim() == "Add music folder" && b.ClassList.Contains("primary")).Click());
         cut.WaitForAssertion(() =>
         {
             using var db = _factory.CreateDbContext();
