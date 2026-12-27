@@ -737,6 +737,9 @@ internal sealed class PlaylistSnapshots
         }
 
         var duration = metadata.Duration;
+        // Shift existing rows down so newly added tracks sit at the top.
+        foreach (var existingTrack in playlist.Tracks)
+            existingTrack.Position = (existingTrack.Position ?? 0) + 1;
         var row = new TrackEntity
         {
             MelodyId = melodyId,
@@ -749,9 +752,7 @@ internal sealed class PlaylistSnapshots
             RecordingMbid = metadata.RecordingMbid,
             DurationMs = (long?)duration?.TotalMilliseconds,
             MediaType = metadata.MediaType.ToString(),
-            Position = playlist.Tracks.Count == 0
-                ? 0
-                : playlist.Tracks.Max(track => track.Position ?? 0) + 1,
+            Position = 0,
             DownloadStatus = "downloaded",
             CurrentPath = path,
             SourceUrl = metadata.CurrentTrackLocation?.Path,
@@ -823,6 +824,8 @@ internal sealed class PlaylistSnapshots
         var pinRow = row is null || row.PinnedLocal || TrackOrigins.IsPinned(row.Origin);
         if (row is null)
         {
+            foreach (var existingTrack in playlist.Tracks)
+                existingTrack.Position = (existingTrack.Position ?? 0) + 1;
             row = new TrackEntity
             {
                 MelodyId = melodyId,
@@ -835,9 +838,7 @@ internal sealed class PlaylistSnapshots
                 RecordingMbid = metadata.RecordingMbid,
                 DurationMs = (long?)metadata.Duration?.TotalMilliseconds,
                 MediaType = format,
-                Position = playlist.Tracks.Count == 0
-                    ? 0
-                    : playlist.Tracks.Max(track => track.Position ?? 0) + 1,
+                Position = 0,
                 DownloadStatus = "pending",
                 CurrentPath = null,
                 Bitrate = bitrate,

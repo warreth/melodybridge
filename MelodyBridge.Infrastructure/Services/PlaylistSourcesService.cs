@@ -707,12 +707,13 @@ public sealed class PlaylistSourcesService
 
             var matchedRowIds = new HashSet<int>();
             var newTrackClaims = new List<(TrackEntity Entity, string? ExternalId)>();
-            var position = rows.Count == 0 ? 0 : rows.Max(r => r.Position ?? 0) + 1;
+            var newlyAddedRows = new List<TrackEntity>();
+            var existingOrdered = rows.OrderBy(r => r.Position ?? int.MaxValue).ThenBy(r => r.Id).ToList();
 
             for (var index = 0; index < incoming.Count; index++)
             {
                 ct.ThrowIfCancellationRequested();
-                var mapped = PlaylistRules.MapTrack(incoming[index], platform, playlistId, position++);
+                var mapped = PlaylistRules.MapTrack(incoming[index], platform, playlistId, index);
                 mapped.PlaylistEntityId = playlistId;
 
                 TrackEntity? match = null;
@@ -725,10 +726,11 @@ public sealed class PlaylistSourcesService
                     mapped.IsLiked = playlist.IsSystemLiked || mapped.IsLiked;
                     mapped.PinnedLocal = false;
                     mapped.Origin = TrackOrigins.Source;
-                    mapped.AddedAt = DateTime.UtcNow;
+                    mapped.AddedAt = incoming[index].AddedAt ?? DateTime.UtcNow;
                     db.Tracks.Add(mapped);
                     LikedSongsService.AddIndex(mapped, byMelody, byIsrc, byMbid, byTitleArtist);
                     rows.Add(mapped);
+                    newlyAddedRows.Add(mapped);
                     newTrackClaims.Add((mapped, mapped.ExternalId));
                     match = mapped;
                     added++;
@@ -748,6 +750,7 @@ public sealed class PlaylistSourcesService
                         match.ExternalPlatform ??= platform.ToString();
                     }
                     match.DurationMs ??= mapped.DurationMs;
+                    match.AddedAt ??= incoming[index].AddedAt;
                     merged++;
                 }
 
@@ -778,6 +781,15 @@ public sealed class PlaylistSourcesService
                     string.Join(" - ", new[] { mapped.Artist, mapped.Title }
                         .Where(part => !string.IsNullOrWhiteSpace(part))),
                     "merging"));
+            }
+
+            if (newlyAddedRows.Count > 0)
+            {
+                var pos = 0;
+                foreach (var newRow in newlyAddedRows)
+                    newRow.Position = pos++;
+                foreach (var oldRow in existingOrdered)
+                    oldRow.Position = pos++;
             }
 
             if (complete && string.Equals(effectiveSyncMode, "Mirror", StringComparison.OrdinalIgnoreCase))

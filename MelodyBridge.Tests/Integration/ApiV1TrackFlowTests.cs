@@ -506,7 +506,7 @@ public class ApiV1TrackFlowTests
             Assert.That(document.RootElement.GetProperty("retention_days").GetInt32(),
                 Is.EqualTo(14));
             Assert.That(document.RootElement.GetProperty("quality").GetString(),
-                Is.EqualTo("preset:saver"));
+                Is.EqualTo("opus"));
         }
 
         var update = await controller.UpdateDownloadsSettings(new DownloadsSettingsRequest

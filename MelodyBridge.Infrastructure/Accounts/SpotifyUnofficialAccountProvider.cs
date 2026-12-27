@@ -76,9 +76,10 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
     public SpotifyUnofficialAccountProvider(
         AccountTokenStore settings,
         ILogger<SpotifyUnofficialAccountProvider> logger,
-        IEndpointCatalog? endpoints = null)
+        IEndpointCatalog? endpoints = null,
+        SpotifyWebSession? session = null)
         : this(settings,
-            new SpotifyWebSession(SpotifyWebSession.CreateCookielessHttpClient(),
+            session ?? new SpotifyWebSession(SpotifyWebSession.CreateCookielessHttpClient(),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SpotifyWebSession>.Instance),
             SpotifyWebSession.CreateCookielessHttpClient(),
             logger,
@@ -228,7 +229,15 @@ public class SpotifyUnofficialAccountProvider : IAccountSourceProvider
                 if (!SpotifyWebGraphQl.TryGetTrackNode(item, out var wrapperUri, out var trackData))
                     continue;
                 if (SpotifyWebGraphQl.MapTrack(trackData, wrapperUri, isLiked: true) is { } track)
+                {
+                    if (SpotifyWebGraphQl.StringField(item, "addedAt") is { Length: > 0 } addedRaw
+                        && DateTimeOffset.TryParse(addedRaw, System.Globalization.CultureInfo.InvariantCulture,
+                            System.Globalization.DateTimeStyles.AssumeUniversal, out var addedDto))
+                    {
+                        track.AddedAt = addedDto.UtcDateTime;
+                    }
                     tracks.Add(track);
+                }
             }
 
             if (page.Count == 0 || total > 0 && scanned >= total

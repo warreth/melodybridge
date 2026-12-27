@@ -34,7 +34,8 @@ public class DownloadsSystemPlaylistTests
             Assert.That(second.Id, Is.EqualTo(first.Id));
             Assert.That(first.IsSystemDownloads, Is.True);
             Assert.That(first.Name, Is.EqualTo("Downloads"));
-            Assert.That(first.PreferredFormat, Is.EqualTo("preset:saver"));
+            Assert.That(first.PreferredFormat, Is.EqualTo("opus"));
+            Assert.That(first.PreferredDownloaderId, Is.EqualTo("ytdlp"));
             Assert.That(first.StrictQuality, Is.False);
             Assert.That(first.DownloadsRetentionDays, Is.EqualTo(14));
             Assert.That(first.DownloadsMaxSizeBytes, Is.EqualTo(10L * 1024 * 1024 * 1024));

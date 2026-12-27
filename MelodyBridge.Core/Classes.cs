@@ -31,6 +31,9 @@ public class Track
 
     /// <summary>True when the track is one of the user's liked songs.</summary>
     public bool IsLiked { get; set; }
+
+    /// <summary>When the track was added to the source playlist or library, if provided.</summary>
+    public DateTime? AddedAt { get; set; }
 }
 
 public class Playlist

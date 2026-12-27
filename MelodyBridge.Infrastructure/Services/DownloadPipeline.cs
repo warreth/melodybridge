@@ -341,8 +341,16 @@ internal sealed class DownloadPipeline
                 return verdict;
             }
 
+            string? preferredDownloaderId = null;
+            if (string.Equals(track.PlaylistEntityId, SystemPlaylists.DownloadsId, StringComparison.Ordinal))
+            {
+                preferredDownloaderId = await db.Playlists.AsNoTracking()
+                    .Where(p => p.Id == SystemPlaylists.DownloadsId)
+                    .Select(p => p.PreferredDownloaderId)
+                    .FirstOrDefaultAsync(ct);
+            }
             var query = new TrackQuery(track.Artist!, track.Title!, primary, expectedDuration, track.Isrc,
-                track.RecordingMbid);
+                track.RecordingMbid, preferredDownloaderId);
             // Strict: exactly this quality or nothing. Non-strict: the
             // manager walks the ladder the enabled plugins declare, and
             // the playlist decides whether a step may change container.
@@ -1026,8 +1034,16 @@ internal sealed class DownloadPipeline
             var expectedDuration = track.DurationMs is > 0
                 ? TimeSpan.FromMilliseconds(track.DurationMs.Value)
                 : (TimeSpan?)null;
+            string? preferredDownloaderId = null;
+            if (string.Equals(track.PlaylistEntityId, SystemPlaylists.DownloadsId, StringComparison.Ordinal))
+            {
+                preferredDownloaderId = await db.Playlists.AsNoTracking()
+                    .Where(p => p.Id == SystemPlaylists.DownloadsId)
+                    .Select(p => p.PreferredDownloaderId)
+                    .FirstOrDefaultAsync(ct);
+            }
             var query = new TrackQuery(track.Artist!, track.Title!, primary, expectedDuration, track.Isrc,
-                track.RecordingMbid);
+                track.RecordingMbid, preferredDownloaderId);
 
             phases?.Report(SourcePickPhase.Downloading);
             var path = await _downloadManager.DownloadCandidateAsync(

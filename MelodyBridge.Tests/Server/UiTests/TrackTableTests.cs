@@ -227,7 +227,7 @@ public class TrackTableTests
         var sortable = cut.FindAll(".th-sort").Select(b => b.TextContent.Replace("▴", "").Replace("▾", "").Trim()).ToList();
         Assert.That(sortable, Is.EqualTo(new[]
         {
-            "#", "Title", "Artist", "Length", "Size", "Bitrate", "Rate", "Format", "Status",
+            "Added", "Title", "Artist", "Length", "Size", "Bitrate", "Rate", "Format", "Status",
         }));
     }
 

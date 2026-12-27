@@ -286,9 +286,9 @@
         }
         if (playlist.IsSystemDownloads)
         {
-            var hasCustomDownloadsFormat = PlaylistStore.IsValidFormat(playlist.PreferredFormat)
-                && !string.Equals(playlist.PreferredFormat, SystemPlaylists.DownloadsQuality, StringComparison.OrdinalIgnoreCase);
-            quality = hasCustomDownloadsFormat ? playlist.PreferredFormat! : defaultQuality;
+            quality = PlaylistStore.IsValidFormat(playlist.PreferredFormat)
+                ? playlist.PreferredFormat!
+                : SystemPlaylists.DownloadsQuality;
             return;
         }
         quality = PlaylistStore.IsValidFormat(playlist.PreferredFormat)

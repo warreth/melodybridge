@@ -427,6 +427,7 @@ internal sealed class PlaylistQueries
                 DownloadsRetentionDays = p.DownloadsRetentionDays,
                 DownloadsMaxSizeBytes = p.DownloadsMaxSizeBytes,
                 DownloadsManagedConnectionId = p.DownloadsManagedConnectionId,
+                PreferredDownloaderId = p.PreferredDownloaderId,
                 TwoWaySyncEnabled = p.TwoWaySyncEnabled,
                 Tracks = p.Tracks
                     .OrderBy(t => t.Position)
@@ -444,6 +445,7 @@ internal sealed class PlaylistQueries
                         FileSizeBytes = t.FileSizeBytes,
                         DurationMs = t.DurationMs,
                         Position = t.Position,
+                        AddedAt = t.AddedAt,
                         CurrentPath = t.CurrentPath,
                         ArchivePath = t.ArchivePath,
                         DownloadStatus = t.DownloadStatus,
@@ -672,7 +674,20 @@ internal sealed class PlaylistQueries
         {
             entity.UsePlaylistSubfolder = false;
             if (publishToMediaServer is { } pub)
+            {
                 entity.PublishToMediaServer = pub;
+                if (pub && string.IsNullOrWhiteSpace(entity.DownloadsManagedConnectionId))
+                {
+                    var managedOwner = await db.ArchiveProfiles.AsNoTracking()
+                        .Where(p => p.Enabled && p.ManagedBy != null && p.ManagedBy.StartsWith("jellyfin:"))
+                        .OrderBy(p => p.Priority)
+                        .ThenBy(p => p.Name)
+                        .Select(p => p.ManagedBy)
+                        .FirstOrDefaultAsync(ct);
+                    if (managedOwner is { Length: > 9 })
+                        entity.DownloadsManagedConnectionId = managedOwner["jellyfin:".Length..];
+                }
+            }
             if (allowCrossDiskPublishCopy is { } copy)
                 entity.AllowCrossDiskPublishCopy = copy;
         }
@@ -693,7 +708,8 @@ internal sealed class PlaylistQueries
     /// </summary>
     public async Task UpdateDownloadsSettingsAsync(
         string playlistId, int? retentionDays, long? maxBytes,
-        string? managedConnectionId, bool? twoWaySync, CancellationToken ct = default)
+        string? managedConnectionId, bool? twoWaySync, CancellationToken ct = default,
+        string? preferredDownloaderId = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var entity = await db.Playlists.FirstOrDefaultAsync(p => p.Id == playlistId, ct);
@@ -703,9 +719,16 @@ internal sealed class PlaylistQueries
         if (maxBytes is { } bytes)
             entity.DownloadsMaxSizeBytes = Math.Max(0, bytes);
         if (managedConnectionId is not null)
+        {
             entity.DownloadsManagedConnectionId = managedConnectionId.Length == 0
                 ? null
                 : managedConnectionId;
+            entity.PublishToMediaServer = managedConnectionId.Length > 0;
+        }
+        if (preferredDownloaderId is not null)
+            entity.PreferredDownloaderId = preferredDownloaderId.Length == 0
+                ? null
+                : preferredDownloaderId.Trim();
         if (twoWaySync is { } enabled)
             entity.TwoWaySyncEnabled = enabled;
         await db.SaveChangesAsync(ct);

@@ -17,8 +17,11 @@ public static class SystemPlaylists
     /// <summary>Marker source URL; no source provider can fetch it.</summary>
     public const string DownloadsSourceUrl = "melodybridge:downloads";
 
-    /// <summary>Default quality: small lossy files, non-strict so a miss steps down.</summary>
-    public const string DownloadsQuality = "preset:saver";
+    /// <summary>Default quality: Opus via yt-dlp so Downloads uses the widest catalog without straining community mirrors.</summary>
+    public const string DownloadsQuality = "opus";
+
+    /// <summary>Default preferred downloader plugin id for the built-in Downloads playlist.</summary>
+    public const string DownloadsPreferredDownloaderId = "ytdlp";
 
     /// <summary>Default retention in days; zero means no day-based cleanup.</summary>
     public const int DownloadsRetentionDays = 14;

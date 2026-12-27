@@ -241,6 +241,8 @@ public class SpotifyAccountProvider : IAccountSourceProvider
             if (track is null) continue;
 
             var mapped = MapSavedTrack(track);
+            if (saved.AddedAt != default)
+                mapped.AddedAt = saved.AddedAt.ToUniversalTime();
             tracks.Add(mapped);
             if (mapped.Duration is { } d) totalDuration += d;
         }

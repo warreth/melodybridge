@@ -272,13 +272,14 @@ public sealed class LikedSongsService
                 .ToListAsync(ct);
             var linkedByTrack = linked.ToDictionary(link => link.TrackId);
             var matchedRowIds = new HashSet<int>();
-            var position = rows.Count == 0 ? 0 : rows.Max(row => row.Position ?? 0) + 1;
+            var newlyAddedRows = new List<TrackEntity>();
+            var existingOrdered = rows.OrderBy(r => r.Position ?? int.MaxValue).ThenBy(r => r.Id).ToList();
 
             for (var index = 0; index < incoming.Count; index++)
             {
                 ct.ThrowIfCancellationRequested();
                 var mapped = PlaylistRules.MapTrack(
-                    incoming[index], platform, SystemPlaylists.LikedId, position++);
+                    incoming[index], platform, SystemPlaylists.LikedId, index);
                 // MapTrack leaves the owner unset; the snapshot pipeline
                 // attaches it through the relationship instead.
                 mapped.PlaylistEntityId = SystemPlaylists.LikedId;
@@ -288,10 +289,11 @@ public sealed class LikedSongsService
                     mapped.IsLiked = true;
                     mapped.PinnedLocal = false;
                     mapped.Origin = TrackOrigins.Source;
-                    mapped.AddedAt = DateTime.UtcNow;
+                    mapped.AddedAt = incoming[index].AddedAt ?? DateTime.UtcNow;
                     db.Tracks.Add(mapped);
                     AddIndex(mapped, byMelody, byIsrc, byMbid, byTitleArtist);
                     rows.Add(mapped);
+                    newlyAddedRows.Add(mapped);
                     match = mapped;
                     added++;
                 }
@@ -305,6 +307,7 @@ public sealed class LikedSongsService
                     match.AlbumArtist ??= mapped.AlbumArtist;
                     match.CoverUrl ??= mapped.CoverUrl;
                     match.ExternalId ??= mapped.ExternalId;
+                    match.AddedAt ??= incoming[index].AddedAt;
                     merged++;
                 }
 
@@ -339,6 +342,15 @@ public sealed class LikedSongsService
                     string.Join(" - ", new[] { mapped.Artist, mapped.Title }
                         .Where(part => !string.IsNullOrWhiteSpace(part))),
                     "merging"));
+            }
+
+            if (newlyAddedRows.Count > 0)
+            {
+                var pos = 0;
+                foreach (var newRow in newlyAddedRows)
+                    newRow.Position = pos++;
+                foreach (var oldRow in existingOrdered)
+                    oldRow.Position = pos++;
             }
 
             if (complete

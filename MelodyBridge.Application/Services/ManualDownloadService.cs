@@ -87,8 +87,9 @@ public sealed class ManualDownloadService
             return ManualDownloadResult.Failed(directoryError);
 
         var melodyId = NewMelodyId();
-        var trackQuery = new TrackQuery(artist, title, quality);
-        var fallback = await ResolveFallbackAsync(playlistId, ct);
+        var (fallback, preferredDownloader) = await ResolveRoutingAsync(playlistId, ct);
+        var trackQuery = new TrackQuery(artist, title, quality,
+            PreferredDownloaderId: preferredDownloader);
         var journal = new DownloadJournal();
         ReportProgress(melodyId, title, "downloading", null, null);
 
@@ -462,11 +463,13 @@ public sealed class ManualDownloadService
         return (path, true);
     }
 
-    private async Task<DownloadFallback?> ResolveFallbackAsync(
+    private async Task<(DownloadFallback? Fallback, string? PreferredDownloaderId)> ResolveRoutingAsync(
         string? playlistId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(playlistId))
-            return null;
+            return (null, null);
+
+        var isDownloads = string.Equals(playlistId, SystemPlaylists.DownloadsId, StringComparison.Ordinal);
 
         if (_scopes is not null)
         {
@@ -479,9 +482,11 @@ public sealed class ManualDownloadService
                     var playlist = await store.GetForDisplayAsync(playlistId, ct);
                     if (playlist is not null)
                     {
-                        return playlist.StrictQuality
+                        var fallback = playlist.StrictQuality
                             ? null
                             : new DownloadFallback(playlist.AllowContainerChange);
+                        var preferred = isDownloads ? playlist.PreferredDownloaderId : null;
+                        return (fallback, preferred);
                     }
                 }
             }
@@ -492,9 +497,9 @@ public sealed class ManualDownloadService
             }
         }
 
-        return string.Equals(playlistId, SystemPlaylists.DownloadsId, StringComparison.Ordinal)
-            ? new DownloadFallback(AllowContainerChange: true)
-            : null;
+        return isDownloads
+            ? (new DownloadFallback(AllowContainerChange: true), SystemPlaylists.DownloadsPreferredDownloaderId)
+            : (null, null);
     }
 
     /// <summary>

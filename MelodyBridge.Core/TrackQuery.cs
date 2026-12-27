@@ -16,7 +16,8 @@ public record TrackQuery(
     DownloadQuality Quality,
     TimeSpan? ExpectedDuration = null,
     string? Isrc = null,
-    string? RecordingMbid = null)
+    string? RecordingMbid = null,
+    string? PreferredDownloaderId = null)
 {
     /// <summary>True when the ISRC is present and usable.</summary>
     public bool HasIsrc => !string.IsNullOrWhiteSpace(Isrc);

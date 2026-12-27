@@ -393,9 +393,10 @@ public partial class PlaylistStore
     /// <summary>Writes the Downloads-only cleanup and connection policy.</summary>
     public Task UpdateDownloadsSettingsAsync(
         string playlistId, int? retentionDays, long? maxBytes,
-        string? managedConnectionId, bool? twoWaySync, CancellationToken ct = default)
+        string? managedConnectionId, bool? twoWaySync, CancellationToken ct = default,
+        string? preferredDownloaderId = null)
         => _queries.UpdateDownloadsSettingsAsync(
-            playlistId, retentionDays, maxBytes, managedConnectionId, twoWaySync, ct);
+            playlistId, retentionDays, maxBytes, managedConnectionId, twoWaySync, ct, preferredDownloaderId);
 
     /// <summary>Turns the 2-way sync poller on or off for one playlist.</summary>
     public Task SetTwoWaySyncAsync(string playlistId, bool enabled, CancellationToken ct = default)

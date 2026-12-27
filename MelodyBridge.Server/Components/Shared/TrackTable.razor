@@ -33,7 +33,7 @@
                         {
                             <button class="th-sort" type="button"
                                     @onclick="() => ToggleSort(column.Key)"
-                                    title="Sort by @column.Label.ToLowerInvariant()">
+                                    title="@(column.Key == "Position" ? "Sort by time added" : $"Sort by {column.Label.ToLowerInvariant()}")">
                                 @column.Label
                                 @if (SortKey == column.Key)
                                 {
@@ -70,10 +70,14 @@
             {
                 <tr><td class="empty-row" colspan="@(Columns.Length + (ShowFilenameColumn ? 2 : 1))">No tracks match the filter.</td></tr>
             }
-            @foreach (var track in PagedTracks)
+            @for (var i = 0; i < PagedTracks.Count; i++)
             {
+                var track = PagedTracks[i];
+                var rowNumber = sortColumn == TrackSortColumn.Position
+                    ? (sortDescending ? SortedTracks.Count - (FirstRowOnPage - 1 + i) : FirstRowOnPage + i)
+                    : (track.Position ?? 0) + 1;
                 <tr @key="RowKey(track)">
-                    <td class="text-muted col-position">@(track.Position + 1)</td>
+                    <td class="text-muted col-position" title="@(track.AddedAt is { } added ? $"Added {added.ToLocalTime():g}" : null)">@rowNumber</td>
                     <td class="cell-title col-title">
                         <strong title="@(track.Title ?? "Unknown")">@(track.Title ?? "Unknown")</strong>
                         @if (ShowSourceBadges && TrackSources is not null && TrackSources.TryGetValue(track.Id, out var badges) && badges.Count > 0)
@@ -367,7 +371,7 @@
 
     private static readonly ColumnSpec[] Columns =
     {
-        new("Position", "#", true, TrackColumnAlign.Left),
+        new("Position", "Added", true, TrackColumnAlign.Left),
         new("Title", "Title", true, TrackColumnAlign.Left),
         new("Artist", "Artist", true, TrackColumnAlign.Left),
         new("Duration", "Length", true, TrackColumnAlign.Right),

@@ -299,6 +299,11 @@ public class ManualDownloadUiTests
         var plugin = new StubPlugin();
         var cut = RenderPage(plugin);
 
+        var containerSelect = cut.Find(".quality-picker .advanced-quality select");
+        Assert.That(containerSelect.GetAttribute("value"), Is.EqualTo("opus"),
+            "Downloads defaults to Opus");
+        containerSelect.Change("auto");
+
         cut.Find("input[placeholder='Artist - Title, or just the title']")
             .Change("The Artist - The Real Song");
         await cut.InvokeAsync(() => cut.FindAll("form")[0].Submit());
