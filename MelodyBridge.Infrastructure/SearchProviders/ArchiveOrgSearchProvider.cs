@@ -48,7 +48,12 @@ public sealed class ArchiveOrgSearchProvider : ISearchProvider
         var fitting = candidates
             .Where(candidate => query.Quality.IsWithinBand(candidate.BitrateKbps))
             .ToList();
-        return SearchRanker.Rank(query.Artist, query.Title, query.ExpectedDuration, fitting);
+        return SearchRanker.Rank(
+            query.Artist,
+            query.Title,
+            query.ExpectedDuration,
+            fitting,
+            strictDurationTolerance: YtDlpSearchProvider.StrictDurationTolerance);
     }
 
     private async Task<List<DownloaderSearchHit>> BuildCandidatesAsync(

@@ -77,8 +77,8 @@ public class YtDlpDownloaderLiveTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(hits, Is.Not.Empty, "ytsearch5 returns candidates");
-            Assert.That(hits.Count, Is.LessThanOrEqualTo(5));
+            Assert.That(hits, Is.Not.Empty, "ytsearch8 returns candidates");
+            Assert.That(hits.Count, Is.LessThanOrEqualTo(8));
             Assert.That(hits.All(h => h.SourceUrl is { Length: > 0 }), Is.True);
         });
     }

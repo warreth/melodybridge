@@ -47,7 +47,12 @@ public sealed class SoundCloudSearchProvider : ISearchProvider
         if (!string.Equals(downloaderId, DownloaderId, StringComparison.OrdinalIgnoreCase))
             return null;
         var hits = await SearchAllAsync(downloaderId, query, ct);
-        return SearchRanker.Rank(query.Artist, query.Title, query.ExpectedDuration, hits);
+        return SearchRanker.Rank(
+            query.Artist,
+            query.Title,
+            query.ExpectedDuration,
+            hits,
+            strictDurationTolerance: YtDlpSearchProvider.StrictDurationTolerance);
     }
 
     public async Task<IReadOnlyList<DownloaderSearchHit>> SearchAllAsync(
