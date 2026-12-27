@@ -147,17 +147,20 @@ public class TaskRegistryTests
     [Test]
     public async Task SecondStartWhileRunning_IsRejected()
     {
-        var release = new TaskCompletionSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var registry = Registry(new FakeTask("fake-one", "Fake one",
             async (ct, progress) =>
             {
                 progress.Report(new TaskProgress(0, 1, "Waiting", null));
+                entered.TrySetResult();
                 try { await release.Task.WaitAsync(ct); }
                 catch (OperationCanceledException) { throw; }
                 return new TaskRunResult("Released.");
             }));
 
         Assert.That(registry.TryStart("fake-one"), Is.True);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var running = (await registry.GetSnapshotsAsync()).Single();
 
         Assert.Multiple(() =>

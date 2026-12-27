@@ -15,6 +15,7 @@
 @inject YouTubeAccountProvider YouTubeAccount
 @inject AppleMusicAccountProvider AppleMusic
 @inject Application.Services.IDownloadCoordinator Coordinator
+@inject IManualOperationRunner Operations
 @inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
 @inject MediaServerProfileStore ServerProfiles
 @inject SyncRuleProfileStore RuleProfiles
@@ -424,7 +425,7 @@ else
                                 @(importingStopping ? "Stopping..." : "Stop import")
                             </button>
                             <span class="import-busy-hint">
-                                Keep this dialog open until the import finishes.
+                                You can close this dialog or navigate away; the import continues in the background.
                             </span>
                         </div>
                     </div>
@@ -2778,7 +2779,9 @@ else
         refreshTimer?.Dispose();
         try { importTicker?.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
         importTicker?.Dispose();
-        try { importCts?.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
-        importCts?.Dispose();
+        // Do NOT cancel or dispose an active importCts on navigation/tab close;
+        // the user's explicit Stop button cancels it, and finally disposes it.
+        if (importingService is null)
+            importCts?.Dispose();
     }
 }

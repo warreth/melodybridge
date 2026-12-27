@@ -4,6 +4,7 @@
 @using MelodyBridge.Infrastructure.Services
 @using MelodyBridge.Server.Services
 @inject ITaskRegistry TaskRegistry
+@inject IManualOperationRunner Operations
 @inject IDbContextFactory<MelodyBridgeDbContext> DbFactory
 @inject SettingsStore Settings
 @inject PlaylistStore PlaylistStore
@@ -11,6 +12,7 @@
 @inject IDownloadCoordinator Coordinator
 @inject NotificationService Notifications
 @inject IJSRuntime JS
+@implements IDisposable
 
 <PageTitle>Advanced - MelodyBridge</PageTitle>
 
@@ -402,9 +404,22 @@
     // Unsaved-changes state for the floating save bar.
     private bool dirty;
     private bool saving;
+    private bool _disposed;
+    private bool _renameWasRunning;
+
+    private const string RepairLinksKey = "advanced:repair-links";
+    private const string FindDuplicatesKey = "advanced:find-duplicates";
+    private const string RemoveDuplicatesKey = "advanced:remove-duplicates";
+    private const string RetagKey = "advanced:retag";
+    private const string RecomputeKey = "advanced:recompute";
 
     protected override async Task OnInitializedAsync()
     {
+        _renameWasRunning = TaskRegistry.IsRunning("file-rename");
+        renaming = _renameWasRunning;
+        TaskRegistry.Changed += OnTaskRegistryChanged;
+        Operations.Changed += OnOperationsChanged;
+        RestoreOperationStates();
         if (int.TryParse(await Settings.GetAsync("download_max_concurrent", "2"), out var maxConcurrent))
             maxConcurrentDownloads = Math.Clamp(maxConcurrent, 1, 8);
         if (int.TryParse(await Settings.GetAsync("download_plugin_budget_seconds", "240"), out var pluginBudget))
@@ -422,78 +437,119 @@
         savedFileNamePattern = fileNamePattern.Trim();
     }
 
-    private async Task RepairFileLinks()
+    private void OnTaskRegistryChanged() => _ = InvokeAsync(async () =>
     {
-        repairingLinks = true;
-        try
+        if (_disposed) return;
+        var running = TaskRegistry.IsRunning("file-rename");
+        var finished = _renameWasRunning && !running;
+        _renameWasRunning = running;
+        renaming = running;
+        if (finished)
         {
-            var report = await PlaylistStore.RepairFileLinksAsync();
-            fileRepairResult = $"Adopted {report.Linked} track(s), rewrote {report.TagsRewritten} legacy tag(s)"
-                + (report.Ambiguous == 0 ? "." : $"; {report.Ambiguous} ambiguous file(s) left untouched.");
-            Notifications.Success(fileRepairResult);
-            duplicateReport = null;
+            var snapshot = (await TaskRegistry.GetSnapshotsAsync())
+                .FirstOrDefault(t => t.Id == "file-rename");
+            if (snapshot?.State == BackgroundTaskState.Succeeded)
+                renameResult = snapshot.LastSummary ?? "Rename finished.";
+            else if (snapshot?.State == BackgroundTaskState.Cancelled)
+                renameResult = "Rename stopped.";
+            else if (snapshot is not null)
+                renameResult = $"Rename failed: {snapshot.LastSummary ?? "no summary recorded"}";
         }
-        catch (Exception ex)
+        StateHasChanged();
+    });
+
+    private void OnOperationsChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(() =>
         {
-            Notifications.Error($"File link repair failed: {ex.Message}");
-        }
-        finally
-        {
-            repairingLinks = false;
-        }
+            if (_disposed) return;
+            RestoreOperationStates();
+            StateHasChanged();
+        });
     }
 
-    private async Task FindDuplicateFiles()
+    private void RestoreOperationStates()
     {
-        checkingDuplicates = true;
-        try
+        var repairOp = Operations.Get(RepairLinksKey);
+        repairingLinks = repairOp?.IsRunning == true;
+        if (repairOp is { State: ManualOperationState.Succeeded } okRepair)
+            fileRepairResult = okRepair.Summary;
+
+        var findOp = Operations.Get(FindDuplicatesKey);
+        checkingDuplicates = findOp?.IsRunning == true;
+        if (findOp is { State: ManualOperationState.Succeeded } okFind
+            && okFind.ResultAs<DuplicateFileReport>() is { } foundReport)
         {
-            duplicateReport = await PlaylistStore.FindDuplicateFilesAsync();
-            fileRepairResult = null;
-            if (duplicateReport.Groups.Count == 0)
-                Notifications.Success("No duplicate files found.");
-            else
-                Notifications.Info(
-                    $"{duplicateReport.OrphanCount} orphan duplicate file(s) found.");
+            duplicateReport = foundReport;
         }
-        catch (Exception ex)
+
+        var remOp = Operations.Get(RemoveDuplicatesKey);
+        removingDuplicates = remOp?.IsRunning == true;
+        if (remOp is { State: ManualOperationState.Succeeded } okRem
+            && okRem.ResultAs<DuplicateFileReport>() is { } afterRemReport)
         {
-            Notifications.Error($"Duplicate check failed: {ex.Message}");
+            duplicateReport = afterRemReport.Groups.Count == 0 ? null : afterRemReport;
         }
-        finally
-        {
-            checkingDuplicates = false;
-        }
+
+        var retagOp = Operations.Get(RetagKey);
+        retagging = retagOp?.IsRunning == true;
+        if (retagOp is { State: ManualOperationState.Succeeded } okRetag)
+            retagResult = okRetag.Summary;
+
+        recomputing = Operations.IsRunning(RecomputeKey);
     }
 
-    private async Task RemoveDuplicateFiles()
+    private Task RepairFileLinks()
     {
-        if (duplicateReport is null) return;
+        Operations.TryStart(
+            RepairLinksKey,
+            "Repair file links",
+            async (sp, _, ct) =>
+            {
+                var store = sp.GetRequiredService<PlaylistStore>();
+                var report = await store.RepairFileLinksAsync(ct);
+                return $"Adopted {report.Linked} track(s), rewrote {report.TagsRewritten} legacy tag(s)"
+                    + (report.Ambiguous == 0 ? "." : $"; {report.Ambiguous} ambiguous file(s) left untouched.");
+            },
+            summary => summary);
+        RestoreOperationStates();
+        return Task.CompletedTask;
+    }
+
+    private Task FindDuplicateFiles()
+    {
+        fileRepairResult = null;
+        Operations.TryStart(
+            FindDuplicatesKey,
+            "Check duplicate files",
+            async (sp, _, ct) => await sp.GetRequiredService<PlaylistStore>().FindDuplicateFilesAsync(ct),
+            r => r.Groups.Count == 0 ? "No duplicate files found." : $"{r.OrphanCount} orphan duplicate file(s) found.");
+        RestoreOperationStates();
+        return Task.CompletedTask;
+    }
+
+    private Task RemoveDuplicateFiles()
+    {
+        if (duplicateReport is null) return Task.CompletedTask;
         var paths = duplicateReport.Groups
             .Where(group => group.Keeper is not null)
             .SelectMany(group => group.Orphans)
             .ToList();
-        if (paths.Count == 0) return;
+        if (paths.Count == 0) return Task.CompletedTask;
 
-        removingDuplicates = true;
-        try
-        {
-            var result = await PlaylistStore.RemoveDuplicateFilesAsync(paths);
-            var message = $"Removed {result.Removed} orphan duplicate file(s)";
-            if (result.Renamed > 0)
-                message += $", restored {result.Renamed} plain name(s)";
-            Notifications.Success(message + ".");
-            duplicateReport = await PlaylistStore.FindDuplicateFilesAsync();
-            if (duplicateReport.Groups.Count == 0) duplicateReport = null;
-        }
-        catch (Exception ex)
-        {
-            Notifications.Error($"Could not remove duplicate files: {ex.Message}");
-        }
-        finally
-        {
-            removingDuplicates = false;
-        }
+        Operations.TryStart(
+            RemoveDuplicatesKey,
+            "Remove orphan duplicate files",
+            async (sp, _, ct) =>
+            {
+                var store = sp.GetRequiredService<PlaylistStore>();
+                await store.RemoveDuplicateFilesAsync(paths, ct);
+                return await store.FindDuplicateFilesAsync(ct);
+            },
+            r => r.Groups.Count == 0 ? "Duplicates cleared." : $"{r.OrphanCount} orphan duplicate file(s) remaining.");
+        RestoreOperationStates();
+        return Task.CompletedTask;
     }
 
     private void CloseDuplicateReport() => duplicateReport = null;
@@ -559,24 +615,31 @@
     /// downloaded files. Only missing fields are written; the counts are
     /// shown next to the buttons and in a toast.
     /// </summary>
-    private async Task RetagLibrary()
+    private Task RetagLibrary()
     {
-        retagging = true;
-        try
-        {
-            var (updated, skipped, failed) = await PlaylistStore.RetagLibraryAsync();
-            retagResult = $"Re-tagged {updated} file(s); {skipped} already complete, {failed} could not be read.";
-            Notifications.Success(
-                $"Re-tagged {updated} file(s), {skipped} already complete, {failed} failed");
-        }
-        catch (Exception ex)
-        {
-            Notifications.Error($"Re-tag failed: {ex.Message}");
-        }
-        finally
-        {
-            retagging = false;
-        }
+        Operations.TryStart(
+            RetagKey,
+            "Re-tag library",
+            async (sp, _, ct) =>
+            {
+                var notifications = sp.GetService<NotificationService>();
+                try
+                {
+                    var store = sp.GetRequiredService<PlaylistStore>();
+                    var (updated, skipped, failed) = await store.RetagLibraryAsync(ct);
+                    var summary = $"Re-tagged {updated} file(s); {skipped} already complete, {failed} could not be read.";
+                    notifications?.Success(summary);
+                    return summary;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    notifications?.Error($"Re-tag failed: {ex.Message}");
+                    throw;
+                }
+            },
+            summary => summary);
+        RestoreOperationStates();
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -729,23 +792,28 @@
         });
     }
 
-    private async Task RecomputeFacts()
+    private Task RecomputeFacts()
     {
-        recomputing = true;
-        try
-        {
-            var (recomputed, missing, flagged) = await PlaylistStore.RecomputeMissingFactsAsync();
-            var summary = $"Recomputed facts for {recomputed} track(s), {missing} file(s) missing";
-            if (flagged > 0) summary += $", {flagged} flagged for review";
-            Notifications.Success(summary + ".");
-        }
-        catch (Exception ex)
-        {
-            Notifications.Error($"Recompute failed: {ex.Message}");
-        }
-        finally
-        {
-            recomputing = false;
-        }
+        Operations.TryStart(
+            RecomputeKey,
+            "Recompute audio facts",
+            async (sp, _, ct) =>
+            {
+                var store = sp.GetRequiredService<PlaylistStore>();
+                var (recomputed, missing, flagged) = await store.RecomputeMissingFactsAsync(ct);
+                var summary = $"Recomputed facts for {recomputed} track(s), {missing} file(s) missing";
+                if (flagged > 0) summary += $", {flagged} flagged for review";
+                return summary + ".";
+            },
+            summary => summary);
+        RestoreOperationStates();
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        TaskRegistry.Changed -= OnTaskRegistryChanged;
+        Operations.Changed -= OnOperationsChanged;
     }
 }

@@ -80,6 +80,9 @@ public class TasksPageTests
     private IRenderedComponent<Tasks> Render(FakeRegistry registry)
     {
         _ctx.Services.AddSingleton<ITaskRegistry>(registry);
+        _ctx.Services.AddSingleton<IManualOperationRunner>(sp => new ManualOperationRunner(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ManualOperationRunner>.Instance));
         var cut = _ctx.Render<Tasks>();
         cut.WaitForAssertion(() => Assert.That(cut.Markup, Does.Contain("Tasks")),
             TimeSpan.FromSeconds(5));

@@ -98,7 +98,12 @@ public class AdvancedFileRepairUiTests
 
         repair.Click();
 
-        cut.WaitForAssertion(() =>
+        cut.WaitForState(() =>
+            _store.RepairCalls == 1
+            && cut.Markup.Contains("Adopted 3 track(s)")
+            && cut.Markup.Contains("rewrote 1 legacy tag(s)")
+            && cut.Markup.Contains("2 ambiguous file(s)"), TimeSpan.FromSeconds(5));
+        Assert.Multiple(() =>
         {
             Assert.That(_store.RepairCalls, Is.EqualTo(1));
             Assert.That(cut.Markup, Does.Contain("Adopted 3 track(s)"));
@@ -117,17 +122,18 @@ public class AdvancedFileRepairUiTests
 
         check.Click();
 
-        cut.WaitForAssertion(() =>
-        {
-            Assert.That(cut.Markup, Does.Contain("Kids"));
-            Assert.That(cut.Markup, Does.Contain("MGMT - Kids (2).flac"));
-            Assert.That(cut.Markup, Does.Contain("MGMT - Kids.flac"));
-            Assert.That(cut.Markup, Does.Contain("Clean up 1 duplicate file"));
-        });
+        cut.WaitForState(() =>
+            cut.Markup.Contains("Kids")
+            && cut.Markup.Contains("MGMT - Kids (2).flac")
+            && cut.Markup.Contains("MGMT - Kids.flac")
+            && cut.Markup.Contains("Clean up 1 duplicate file"), TimeSpan.FromSeconds(5));
 
         cut.FindAll("button").First(b => b.TextContent.Contains("Clean up 1 duplicate file")).Click();
 
-        cut.WaitForAssertion(() =>
+        cut.WaitForState(() =>
+            _store.Removed.Count == 1
+            && !cut.Markup.Contains("MGMT - Kids.flac"), TimeSpan.FromSeconds(5));
+        Assert.Multiple(() =>
         {
             Assert.That(_store.Removed, Is.EqualTo(new[] { "/music/Chill/MGMT - Kids.flac" }),
                 "only the orphan path is sent, never the keeper");

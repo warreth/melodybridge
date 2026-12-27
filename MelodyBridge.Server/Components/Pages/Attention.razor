@@ -7,6 +7,7 @@
 @inject ArchiveBackfillService ArchiveBackfill
 @inject IAttentionActions Actions
 @inject IAttentionRepairRunner Repair
+@inject IManualOperationRunner Operations
 @inject UiModeService Mode
 @inject PlaylistStore Store
 @inject NotificationService Notifications
@@ -703,7 +704,9 @@ else
         IsSimple = !_mode.IsAdvanced;
         _mode.Changed += OnModeChanged;
         Repair.Changed += OnRepairChanged;
+        Operations.Changed += OnOperationsChanged;
         ArchiveBackfill.Changed += OnArchiveBackfillChanged;
+        RestoreAttentionActionState();
         _archiveWasRunning = ArchiveBackfill.IsRunning;
         selectedFilter = NormalizeFilter(QueryKind);
         await LoadAsync();
@@ -842,54 +845,75 @@ else
     private Task RunTrackAsync(AttentionTrack track, SelectedAction action)
         => RunAsync(new[] { track }, action, null);
 
-    private async Task RunAsync(
+    private const string AttentionActionKey = "attention:manual-action";
+    private bool _actionWasRunning;
+
+    private void OnOperationsChanged() => _ = InvokeAsync(async () =>
+    {
+        if (_disposed) return;
+        var wasRunning = _actionWasRunning;
+        RestoreAttentionActionState();
+        if (wasRunning && !_busy)
+            await LoadAsync();
+        StateHasChanged();
+    });
+
+    private void RestoreAttentionActionState()
+    {
+        var op = Operations.Get(AttentionActionKey);
+        _busy = op?.IsRunning == true;
+        _actionWasRunning = _busy;
+        if (op?.Progress is { } prog)
+        {
+            _progressDone = prog.Done;
+            _progressTotal = prog.Total;
+        }
+        if (op is { State: ManualOperationState.Succeeded } ok
+            && ok.ResultAs<AttentionBulkResult>() is { } res)
+        {
+            _lastResult = res;
+        }
+    }
+
+    private Task RunAsync(
         IReadOnlyList<AttentionTrack> tracks, SelectedAction action, AttentionGroup? group)
     {
-        if (tracks.Count == 0 || Busy) return;
-        _busy = true;
+        if (tracks.Count == 0 || Busy) return Task.CompletedTask;
         _lastResult = null;
         _busyLabel = BusyLabel(action);
         _progressDone = 0;
         _progressTotal = tracks.Count;
-        _actionCts = new CancellationTokenSource();
-        var token = _actionCts.Token;
-        IProgress<int> progress = new InlineProgress(done =>
-        {
-            _progressDone = done;
-            _ = InvokeAsync(StateHasChanged);
-        });
         var ids = tracks.Select(track => track.TrackId).ToList();
-        StateHasChanged();
-        // Let the busy panel render before the first await enters the
-        // background action. Progress callbacks marshal back to this circuit.
-        await Task.Yield();
-        try
+        var started = Operations.TryStart(
+            AttentionActionKey,
+            _busyLabel,
+            async (sp, progress, ct) =>
+            {
+                var svc = sp.GetRequiredService<IAttentionActions>();
+                var p = new InlineProgress(done =>
+                    progress.Report(new ManualOperationProgress(done, ids.Count)));
+                return action switch
+                {
+                    SelectedAction.Retry => await svc.RetryAsync(ids, false, p, ct),
+                    SelectedAction.RetryElsewhere => await svc.RetryAsync(ids, true, p, ct),
+                    SelectedAction.Hardlink => await svc.HardlinkAsync(ids, p, ct),
+                    SelectedAction.Archive => await svc.ArchiveAsync(ids, p, ct),
+                    SelectedAction.Keep => await svc.QualityReviewAsync(ids, QualityReviewAction.Keep, p, ct),
+                    SelectedAction.RetryReview => await svc.QualityReviewAsync(ids, QualityReviewAction.Retry, p, ct),
+                    SelectedAction.Reverify => await svc.ReverifyAsync(ids, p, ct),
+                    SelectedAction.DedupHardlink => await svc.DedupAsync(ids, true, p, ct),
+                    SelectedAction.DedupDownload => await svc.DedupAsync(ids, false, p, ct),
+                    _ => new AttentionBulkResult(0, 0, new List<string>()),
+                };
+            },
+            res => res.Summary);
+        if (started)
         {
-            var result = await Task.Run(
-                () => RunActionAsync(action, ids, progress, token), token);
-            _lastResult = result;
-            if (result.Failed == 0) Notifications.Success(result.Summary);
-            else Notifications.Warn(result.Summary);
             selected.Clear();
-            if (group is not null && group.Tracks.Count == 1) selected.Clear();
-            await LoadAsync();
-        }
-        catch (OperationCanceledException)
-        {
-            Notifications.Info("The action was stopped.");
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            Notifications.Error("The action failed: " + ex.Message);
-        }
-        finally
-        {
-            _busy = false;
-            _actionCts?.Dispose();
-            _actionCts = null;
+            RestoreAttentionActionState();
             StateHasChanged();
         }
+        return Task.CompletedTask;
     }
 
     private Task<AttentionBulkResult> RunActionAsync(
@@ -956,7 +980,7 @@ else
             return;
         }
         if (Repair.IsRunning) Repair.Stop();
-        else _actionCts?.Cancel();
+        else Operations.Stop(AttentionActionKey);
     }
 
     private async Task ResyncPlaylistAsync(AttentionPlaylist playlist)
@@ -1047,13 +1071,13 @@ else
         _disposed = true;
         _timer?.Dispose();
         Repair.Changed -= OnRepairChanged;
+        Operations.Changed -= OnOperationsChanged;
         ArchiveBackfill.Changed -= OnArchiveBackfillChanged;
         if (_mode is not null) _mode.Changed -= OnModeChanged;
         var loadCts = Interlocked.Exchange(ref _loadCts, null);
         try { loadCts?.Cancel(); } catch (ObjectDisposedException) { }
         loadCts?.Dispose();
         var actionCts = Interlocked.Exchange(ref _actionCts, null);
-        try { actionCts?.Cancel(); } catch (ObjectDisposedException) { }
         actionCts?.Dispose();
     }
 }

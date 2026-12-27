@@ -2,6 +2,7 @@
 @using MelodyBridge.Application.Services.Tasks
 @using System.Globalization
 @inject ITaskRegistry Registry
+@inject IManualOperationRunner Operations
 @implements IDisposable
 
 <PageTitle>Tasks - MelodyBridge</PageTitle>
@@ -49,6 +50,49 @@
 }
 else
 {
+    @if (runningOperations.Count > 0)
+    {
+        <section class="panel-card tasks-section" aria-label="Active manual operations">
+            <div class="panel-header">
+                <div>
+                    <span class="eyebrow">In progress</span>
+                    <h2>Active operations</h2>
+                </div>
+                <StatusPill Variant="info" Pulse>@runningOperations.Count running</StatusPill>
+            </div>
+            <div class="tasks-list">
+                @foreach (var op in runningOperations)
+                {
+                    <article class="task-row" @key="op.Key">
+                        <div class="task-row-head">
+                            <div class="task-row-title">
+                                <strong>@op.Title</strong>
+                                @if (op.Progress is { Total: > 0 } prog)
+                                {
+                                    <small>@prog.Done of @prog.Total@(string.IsNullOrWhiteSpace(prog.Current) ? "" : $" ({prog.Current})")</small>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(op.Progress?.Current))
+                                {
+                                    <small>@op.Progress.Current</small>
+                                }
+                                else
+                                {
+                                    <small>Started @FormatWhen(op.StartedAtUtc)</small>
+                                }
+                            </div>
+                            <div class="flex-actions">
+                                <StatusPill Variant="info" Pulse>Running</StatusPill>
+                                <button type="button" class="btn-modern ghost small" @onclick="() => Operations.Stop(op.Key)">
+                                    Stop
+                                </button>
+                            </div>
+                        </div>
+                    </article>
+                }
+            </div>
+        </section>
+    }
+
     <section class="panel-card tasks-section" aria-label="Tasks you can run">
         <div class="panel-header">
             <div>
@@ -116,6 +160,7 @@ else
 
 @code {
     private IReadOnlyList<BackgroundTaskSnapshot> snapshots = Array.Empty<BackgroundTaskSnapshot>();
+    private IReadOnlyList<ManualOperationSnapshot> runningOperations = Array.Empty<ManualOperationSnapshot>();
     private ApiQueueSnapshot apiQueue = new(0, 0, null);
     private string? loadError;
     private string? notice;
@@ -128,6 +173,8 @@ else
     protected override async Task OnInitializedAsync()
     {
         Registry.Changed += OnRegistryChanged;
+        Operations.Changed += OnOperationsChanged;
+        runningOperations = Operations.GetRunning();
         await RefreshAsync(manual: false);
         _timer = new Timer(_ =>
         {
@@ -159,6 +206,17 @@ else
         });
     }
 
+    private void OnOperationsChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            runningOperations = Operations.GetRunning();
+            StateHasChanged();
+        });
+    }
+
     private Task ManualRefreshAsync() => RefreshAsync(manual: true);
 
     private async Task RefreshAsync(bool manual = false)
@@ -168,6 +226,7 @@ else
         if (manual) refreshing = true;
         try
         {
+            runningOperations = Operations.GetRunning();
             snapshots = await Registry.GetSnapshotsAsync();
             apiQueue = await Registry.GetApiQueueAsync();
             loadError = null;
@@ -375,5 +434,6 @@ else
         _disposed = true;
         _timer?.Dispose();
         Registry.Changed -= OnRegistryChanged;
+        Operations.Changed -= OnOperationsChanged;
     }
 }

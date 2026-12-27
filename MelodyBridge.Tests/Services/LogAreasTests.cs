@@ -61,6 +61,7 @@ public class LogAreasTests
             "NotificationService",
             "BackgroundFailureSink",
             "TaskRegistry",
+            "ManualOperationRunner",
             "UpdateCheckService",
             "UpdateService",
             "UpdateWatchService",

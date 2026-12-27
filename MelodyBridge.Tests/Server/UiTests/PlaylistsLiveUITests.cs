@@ -85,6 +85,10 @@ public class PlaylistsLiveUITests
         _ctx.Services.AddSingleton(new MelodyBridge.Infrastructure.Services.MediaServerProfileStore(
             new MelodyBridge.Infrastructure.Services.SettingsStore(factory)));
         _ctx.Services.AddSingleton(new MelodyBridge.Server.Services.NotificationService());
+        _ctx.Services.AddSingleton<MelodyBridge.Application.Services.Tasks.IManualOperationRunner>(sp =>
+            new MelodyBridge.Application.Services.Tasks.ManualOperationRunner(
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<MelodyBridge.Application.Services.Tasks.ManualOperationRunner>.Instance));
     }
 
     [TearDown]

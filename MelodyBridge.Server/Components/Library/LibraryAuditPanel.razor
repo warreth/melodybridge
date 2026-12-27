@@ -1,6 +1,8 @@
 @using MelodyBridge.Infrastructure.Services
 @inject LibraryHygieneAuditService Audit
+@inject IManualOperationRunner Operations
 @inject NotificationService Notifications
+@implements IDisposable
 
 <section class="panel-card lib-section" id="audit" data-section="audit">
     <div class="lib-section-head">
@@ -8,7 +10,7 @@
             <h2>Library audit</h2>
             <p>
                 Read-only scan for missing folders, duplicate <code>(2)</code> files,
-                dual FLAC/Opus copies in managed Jellyfin folders, missing metadata,
+                dual FLAC/Opus copies in structured media library folders, missing metadata,
                 stale playlist files, stale temporary downloads, and empty folders.
                 Nothing is ever deleted automatically.
             </p>
@@ -88,69 +90,93 @@
                OnCancel="() => showConfirm = false" />
 
 @code {
+    private const string ScanKey = "library-audit:scan";
+    private const string CleanKey = "library-audit:clean";
+
     private HygieneAuditReport? report;
     private bool scanning;
     private bool cleaning;
     private bool showConfirm;
+    private bool disposed;
 
     private List<HygieneIssueItem> SafeItems =>
         report?.Items.Where(i => i.SafeToDelete).ToList() ?? new();
 
-    private async Task RunScanAsync()
+    protected override void OnInitialized()
     {
-        scanning = true;
-        try
+        Operations.Changed += OnOperationsChanged;
+        RestoreState();
+    }
+
+    private void OnOperationsChanged()
+    {
+        if (disposed) return;
+        _ = InvokeAsync(() =>
         {
-            report = await Audit.ScanAsync();
+            if (disposed) return;
+            RestoreState();
+            StateHasChanged();
+        });
+    }
+
+    private void RestoreState()
+    {
+        var scanOp = Operations.Get(ScanKey);
+        var cleanOp = Operations.Get(CleanKey);
+        scanning = scanOp?.IsRunning == true;
+        cleaning = cleanOp?.IsRunning == true;
+        if (cleanOp is { State: ManualOperationState.Succeeded } okClean
+            && okClean.ResultAs<HygieneAuditReport>() is { } cleanedReport)
+        {
+            report = cleanedReport;
         }
-        catch (Exception ex)
+        else if (scanOp is { State: ManualOperationState.Succeeded } okScan
+            && okScan.ResultAs<HygieneAuditReport>() is { } scannedReport)
         {
-            Notifications.Error($"Audit failed: {ex.Message}");
-        }
-        finally
-        {
-            scanning = false;
+            report = scannedReport;
         }
     }
 
-    private async Task DeleteSingleAsync(string path)
+    private void RunScanAsync()
     {
-        cleaning = true;
-        try
-        {
-            var result = await Audit.DeleteConfirmedAsync(new[] { path });
-            Notifications.Success($"Removed {result.Deleted}, skipped {result.Skipped}.");
-            report = await Audit.ScanAsync();
-        }
-        catch (Exception ex)
-        {
-            Notifications.Error($"Cleanup failed: {ex.Message}");
-        }
-        finally
-        {
-            cleaning = false;
-        }
+        Operations.TryStart(
+            ScanKey,
+            "Library audit scan",
+            async (sp, _, ct) => await sp.GetRequiredService<LibraryHygieneAuditService>().ScanAsync(ct),
+            r => $"{r.TotalIssues} findings");
+        RestoreState();
     }
 
-    private async Task DeleteAllSafeAsync()
+    private void DeleteSingleAsync(string path)
+    {
+        Operations.TryStart(
+            CleanKey,
+            "Clean library audit item",
+            async (sp, _, ct) =>
+            {
+                var audit = sp.GetRequiredService<LibraryHygieneAuditService>();
+                await audit.DeleteConfirmedAsync(new[] { path }, ct);
+                return await audit.ScanAsync(ct);
+            },
+            r => $"Updated report: {r.TotalIssues} findings");
+        RestoreState();
+    }
+
+    private void DeleteAllSafeAsync()
     {
         showConfirm = false;
-        cleaning = true;
-        try
-        {
-            var paths = SafeItems.Select(i => i.Path).ToList();
-            var result = await Audit.DeleteConfirmedAsync(paths);
-            Notifications.Success($"Removed {result.Deleted} safe item(s), skipped {result.Skipped}.");
-            report = await Audit.ScanAsync();
-        }
-        catch (Exception ex)
-        {
-            Notifications.Error($"Cleanup failed: {ex.Message}");
-        }
-        finally
-        {
-            cleaning = false;
-        }
+        var paths = SafeItems.Select(i => i.Path).ToList();
+        Operations.TryStart(
+            CleanKey,
+            $"Clean {paths.Count} safe library items",
+            async (sp, _, ct) =>
+            {
+                var audit = sp.GetRequiredService<LibraryHygieneAuditService>();
+                await audit.DeleteConfirmedAsync(paths, ct);
+                return await audit.ScanAsync(ct);
+            },
+            r => $"Cleanup finished: {r.TotalIssues} findings remaining");
+        RestoreState();
     }
 
     private static string CategoryLabel(string category) => category switch
@@ -164,4 +190,10 @@
         "empty_folder" => "Empty folder",
         _ => category,
     };
+
+    public void Dispose()
+    {
+        disposed = true;
+        Operations.Changed -= OnOperationsChanged;
+    }
 }

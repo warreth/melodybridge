@@ -151,6 +151,26 @@ public static class TestServices
             sp.GetRequiredService<TaskHistoryStore>(), dbFactory,
             sp.GetRequiredService<LoopHeartbeatStore>(),
             NullLogger<TaskRegistry>.Instance));
+        services.AddSingleton<IManualOperationRunner>(sp => new ManualOperationRunner(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<ManualOperationRunner>.Instance));
+        services.AddSingleton<IMediaServerLibraryReaderFactory>(sp =>
+            new MelodyBridge.Infrastructure.MediaServers.MediaServerLibraryReaderFactory(
+                sp.GetServices<MelodyBridge.Core.IMediaServerLibraryReader>()));
+        services.AddScoped(sp => new MelodyBridge.Infrastructure.Services.TwoWaySyncService(
+            dbFactory,
+            settingsStore,
+            profiles,
+            sp.GetRequiredService<SyncRuleProfileStore>(),
+            sp.GetRequiredService<IMediaServerLibraryReaderFactory>(),
+            sp.GetServices<MelodyBridge.Core.IMediaServerSync>(),
+            sp.GetRequiredService<ArchiveProfileStore>(),
+            sp.GetRequiredService<ArchiveCopyService>(),
+            sp.GetRequiredService<MelodyBridge.Infrastructure.Services.TrackLinker>(),
+            store,
+            NullLogger<MelodyBridge.Infrastructure.Services.TwoWaySyncService>.Instance,
+            favoriteWriters: sp.GetServices<MelodyBridge.Core.IMediaServerFavoriteWriter>(),
+            changes: changes));
         services.AddSingleton(new LibraryPathMover(dbFactory,
             NullLogger<LibraryPathMover>.Instance));
         services.AddSingleton(sp => new PlaylistFileMover(

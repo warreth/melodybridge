@@ -181,12 +181,15 @@ public class AdvancedRetagUiTests
 
         cut.FindAll("button").First(b => b.TextContent.Contains("Re-tag library")).Click();
 
-        cut.WaitForAssertion(() =>
-            Assert.That(cut.Markup, Does.Contain("Re-tagged 4 file(s); 2 already complete, 1 could not be read."),
-                "the counts are shown next to the actions"), TimeSpan.FromSeconds(3));
+        cut.WaitForState(() =>
+            cut.Markup.Contains("Re-tagged 4 file(s); 2 already complete, 1 could not be read.")
+            && _notifications.Snapshot().Any(n => n.Level == "success" && n.Message.Contains("Re-tagged 4 file(s)")),
+            TimeSpan.FromSeconds(5));
 
         Assert.Multiple(() =>
         {
+            Assert.That(cut.Markup, Does.Contain("Re-tagged 4 file(s); 2 already complete, 1 could not be read."),
+                "the counts are shown next to the actions");
             Assert.That(_store.Calls, Is.EqualTo(1));
             Assert.That(_notifications.Snapshot().Any(n => n.Level == "success" && n.Message.Contains("Re-tagged 4 file(s)")),
                 Is.True, "the toast confirms the run");
@@ -201,9 +204,11 @@ public class AdvancedRetagUiTests
 
         cut.FindAll("button").First(b => b.TextContent.Contains("Re-tag library")).Click();
 
-        cut.WaitForAssertion(() =>
-            Assert.That(_notifications.Snapshot().Any(n => n.Level == "error" && n.Message.Contains("Re-tag failed")),
-                Is.True), TimeSpan.FromSeconds(3));
+        cut.WaitForState(() =>
+            _notifications.Snapshot().Any(n => n.Level == "error" && n.Message.Contains("Re-tag failed")),
+            TimeSpan.FromSeconds(5));
+        Assert.That(_notifications.Snapshot().Any(n => n.Level == "error" && n.Message.Contains("Re-tag failed")),
+            Is.True);
     }
 
     [Test]
@@ -215,18 +220,18 @@ public class AdvancedRetagUiTests
         var button = cut.FindAll("button").First(b => b.TextContent.Contains("Re-tag library"));
         button.Click();
 
-        cut.WaitForAssertion(() =>
-        {
-            var running = cut.FindAll("button").First(b => b.TextContent.Contains("Re-tagging"));
-            Assert.That(running.HasAttribute("disabled"), Is.True,
-                "a second click must not start a second run");
-        }, TimeSpan.FromSeconds(3));
+        cut.WaitForState(() =>
+            cut.FindAll("button").Any(b => b.TextContent.Contains("Re-tagging")),
+            TimeSpan.FromSeconds(5));
+        var running = cut.FindAll("button").First(b => b.TextContent.Contains("Re-tagging"));
+        Assert.That(running.HasAttribute("disabled"), Is.True,
+            "a second click must not start a second run");
 
         _store.Gate.SetResult();
-        cut.WaitForAssertion(() =>
-        {
-            var idle = cut.FindAll("button").First(b => b.TextContent.Contains("Re-tag library"));
-            Assert.That(idle.HasAttribute("disabled"), Is.False);
-        }, TimeSpan.FromSeconds(3));
+        cut.WaitForState(() =>
+            cut.FindAll("button").Any(b => b.TextContent.Contains("Re-tag library") && !b.HasAttribute("disabled")),
+            TimeSpan.FromSeconds(5));
+        var idle = cut.FindAll("button").First(b => b.TextContent.Contains("Re-tag library"));
+        Assert.That(idle.HasAttribute("disabled"), Is.False);
     }
 }

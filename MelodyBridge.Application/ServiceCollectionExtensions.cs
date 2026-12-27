@@ -497,10 +497,14 @@ public static class ServiceCollectionExtensions
         // The unofficial connection (web session cookie) is opt-in and
         // stays a separate provider: the official one keeps working when
         // Spotify breaks the internal API, and vice versa.
+        services.AddSingleton(sp => new SpotifyWebSession(
+            SpotifyWebSession.CreateCookielessHttpClient(),
+            sp.GetRequiredService<ILogger<SpotifyWebSession>>()));
         services.AddSingleton(sp => new SpotifyUnofficialAccountProvider(
             sp.GetRequiredService<AccountTokenStore>(),
             sp.GetRequiredService<ILogger<SpotifyUnofficialAccountProvider>>(),
-            sp.GetRequiredService<IEndpointCatalog>()));
+            sp.GetRequiredService<IEndpointCatalog>(),
+            sp.GetRequiredService<SpotifyWebSession>()));
         services.AddSingleton<IAccountSourceProvider>(sp => sp.GetRequiredService<SpotifyAccountProvider>());
         services.AddSingleton<IAccountSourceProvider>(sp => sp.GetRequiredService<SpotifyUnofficialAccountProvider>());
         services.AddSingleton<IAccountSourceProvider>(sp => sp.GetRequiredService<YouTubeAccountProvider>());
@@ -548,7 +552,12 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<MelodyBridge.Infrastructure.Services.LikedPlaylistService>();
         services.AddSingleton<MelodyBridge.Infrastructure.Services.LikedFavoritesService>();
         services.AddScoped<MelodyBridge.Infrastructure.Services.PlaylistSourcesService>();
-        services.AddSingleton<MelodyBridge.Infrastructure.Accounts.SpotifyWebWriteClient>();
+        services.AddSingleton(sp => new MelodyBridge.Infrastructure.Accounts.SpotifyWebWriteClient(
+            sp.GetRequiredService<AccountTokenStore>(),
+            sp.GetRequiredService<ILogger<MelodyBridge.Infrastructure.Accounts.SpotifyWebWriteClient>>(),
+            sp.GetRequiredService<IEndpointCatalog>(),
+            sp.GetService<SettingsStore>(),
+            sp.GetRequiredService<SpotifyWebSession>()));
         services.AddScoped<MelodyBridge.Infrastructure.Services.SpotifyWriteBackService>();
         services.AddScoped<MelodyBridge.Infrastructure.Services.LikedSongsService>();
         services.AddScoped<MelodyBridge.Infrastructure.Services.LikedSongsMigrationService>();
@@ -572,6 +581,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ITaskRunRecorder>(sp =>
             sp.GetRequiredService<TaskHistoryStore>());
         services.AddSingleton<ITaskRegistry, TaskRegistry>();
+        services.AddSingleton<IManualOperationRunner, ManualOperationRunner>();
         services.AddSingleton<IBackgroundTask, LibraryScanTask>();
         services.AddSingleton<IBackgroundTask, DownloadsCleanupTask>();
         services.AddSingleton<IBackgroundTask, TwoWaySyncTask>();

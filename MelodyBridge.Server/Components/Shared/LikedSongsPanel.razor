@@ -5,9 +5,11 @@
 @inject LikedSongsService Songs
 @inject LikedFavoritesService Favorites
 @inject MediaServerProfileStore Profiles
+@inject IManualOperationRunner Operations
 @inject IEnumerable<IAccountSourceProvider> Accounts
 @inject IEnumerable<IMediaServerFavoriteWriter> FavoriteWriters
 @inject IEnumerable<IMediaServerLibraryReader> LibraryReaders
+@implements IDisposable
 
 <section class="settings-card liked-sources" aria-label="Liked Songs sources">
     <div class="settings-head">
@@ -203,7 +205,60 @@
     private string? error;
     private string? message;
 
-    protected override async Task OnInitializedAsync() => await LoadAsync();
+    private bool likedDisposed;
+    private bool likedOpWasRunning;
+    private const string LikedOpPrefix = "liked-panel:";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Operations.Changed += OnOperationsChanged;
+        RestoreOpState();
+        await LoadAsync();
+    }
+
+    private void OnOperationsChanged()
+    {
+        if (likedDisposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (likedDisposed) return;
+            var wasRunning = likedOpWasRunning;
+            RestoreOpState();
+            if (wasRunning && !busy)
+            {
+                await LoadAsync();
+                if (OnTracksChanged.HasDelegate)
+                    await OnTracksChanged.InvokeAsync();
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void RestoreOpState()
+    {
+        var active = Operations.GetByPrefix(LikedOpPrefix).FirstOrDefault(o => o.IsRunning);
+        busy = active is not null;
+        likedOpWasRunning = busy;
+        importing = active is not null && !active.Key.EndsWith(":push-hearts", StringComparison.Ordinal);
+        if (active?.Progress is { } p)
+        {
+            importDone = p.Done;
+            importTotal = p.Total;
+            importFailed = p.Failed;
+            importCurrent = p.Current;
+            importPhase = p.Phase;
+        }
+        var latest = active ?? Operations.GetByPrefix(LikedOpPrefix).FirstOrDefault();
+        if (latest is { State: ManualOperationState.Succeeded } ok)
+        {
+            message = ok.Summary;
+            importComplete = !ok.Key.EndsWith(":push-hearts", StringComparison.Ordinal);
+        }
+        else if (latest is { State: ManualOperationState.Failed } fail)
+        {
+            error = fail.Error;
+        }
+    }
 
     private async Task LoadAsync()
     {
@@ -370,46 +425,31 @@
         }
     }
 
-    private async Task SyncSource(string sourceId)
+    private Task SyncSource(string sourceId)
     {
-        if (busy) return;
+        if (busy) return Task.CompletedTask;
         var source = sources.FirstOrDefault(candidate => candidate.Id == sourceId);
-        busy = true;
         error = null;
         message = null;
         BeginImport(
             $"Refreshing {source?.DisplayName ?? "Liked Songs"}",
             source?.Provider ?? "Liked Songs");
-        try
-        {
-            var progress = new Progress<LikedImportProgress>(OnImportProgress);
-            var result = await Songs.SyncSourceAsync(sourceId, progress);
-            if (result is null)
+        Operations.TryStart(
+            $"{LikedOpPrefix}sync:{sourceId}",
+            $"Refresh {source?.DisplayName ?? "Liked Songs"}",
+            async (sp, progress, ct) =>
             {
-                FailImport();
-                message = "The account for this source is not connected.";
-            }
-            else
-            {
-                FinishImport(
-                    $"Refreshed {source?.DisplayName ?? "Liked Songs"}",
-                    source?.Provider,
-                    Math.Max(importTotal, result.Added + result.Merged),
-                    $"{result.Added} new, {result.Merged} already there.");
-                await LoadAsync();
-                if (OnTracksChanged.HasDelegate)
-                    await OnTracksChanged.InvokeAsync();
-            }
-        }
-        catch (Exception ex)
-        {
-            FailImport();
-            error = ex.Message;
-        }
-        finally
-        {
-            busy = false;
-        }
+                var songs = sp.GetRequiredService<LikedSongsService>();
+                var p = new Progress<LikedImportProgress>(rep =>
+                    progress.Report(new ManualOperationProgress(rep.Done, rep.Total, rep.Current, rep.Phase, rep.Failed)));
+                var result = await songs.SyncSourceAsync(sourceId, p, ct);
+                return result is null
+                    ? "The account for this source is not connected."
+                    : $"{result.Added} new, {result.Merged} already there.";
+            },
+            summary => summary);
+        RestoreOpState();
+        return Task.CompletedTask;
     }
 
     private async Task ConfirmDetachSource()
@@ -458,24 +498,28 @@
         }
     }
 
-    private async Task PushNow()
+    private Task PushNow()
     {
-        if (busy) return;
-        busy = true;
+        if (busy) return Task.CompletedTask;
         error = null;
         message = null;
-        try
-        {
-            var pushed = await Favorites.PushAllAsync();
-            message = $"Pushed {pushed} heart(s).";
-        }
-        catch (Exception ex)
-        {
-            error = ex.Message;
-        }
-        finally
-        {
-            busy = false;
-        }
+        Operations.TryStart(
+            $"{LikedOpPrefix}push-hearts",
+            "Push Liked Songs hearts to media servers",
+            async (sp, _, ct) =>
+            {
+                var favs = sp.GetRequiredService<LikedFavoritesService>();
+                var pushed = await favs.PushAllAsync(ct);
+                return $"Pushed {pushed} heart(s).";
+            },
+            summary => summary);
+        RestoreOpState();
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        likedDisposed = true;
+        Operations.Changed -= OnOperationsChanged;
     }
 }
