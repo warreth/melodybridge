@@ -259,6 +259,13 @@ await DownloadsPlaylistService.ApplyUpgradeDefaultsAsync(
     await reconciler.ReconcileAllAsync();
 }
 
+// Check configured storage permissions and hardlink capability across
+// mounts without blocking startup if a folder is misconfigured.
+{
+    var preflight = app.Services.GetRequiredService<MelodyBridge.Infrastructure.Services.StartupPreflightService>();
+    await preflight.RunAsync();
+}
+
 // App settings the stores read at runtime. The database overrides
 // appsettings so the Settings page wins.
 using (var db = app.Services.GetRequiredService<IDbContextFactory<MelodyBridgeDbContext>>()

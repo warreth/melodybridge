@@ -73,6 +73,20 @@
     </span>
 </section>
 
+@{
+    var preflightWarnings = (Services.GetService(typeof(StartupPreflightService)) as StartupPreflightService)?.Latest.Warnings;
+}
+@if (preflightWarnings is { Count: > 0 })
+{
+    @foreach (var warning in preflightWarnings)
+    {
+        <p class="lib-alert" role="alert">
+            <Icon Name="alert" Size="15" />
+            <span><strong>@warning.Title:</strong> @warning.Message</span>
+        </p>
+    }
+}
+
 @if (view.MissingFolders > 0)
 {
     <p class="lib-alert">
@@ -220,6 +234,10 @@
                                     <text>Created on the first @(managed.IsDownloads
                                         ? "download"
                                         : "import")</text>
+                                }
+                                @if (managed.IsDownloads)
+                                {
+                                    <text> · Oldest unliked previews are removed first (FIFO) when over budget</text>
                                 }
                             </small>
                         </div>

@@ -25,6 +25,12 @@ services:
     depends_on:
       melodybridge:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8080/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -43,6 +49,8 @@ services:
     restart: unless-stopped
     environment:
       - TZ=Europe/Brussels
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
       - ASPNETCORE_URLS=http://+:3333
       - FlareSolverr__Url=auto
       - MELODYBRIDGE_DB=/app/state/melodybridge.db

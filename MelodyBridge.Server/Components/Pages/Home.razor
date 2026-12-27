@@ -244,6 +244,18 @@ else
         </div>
     </section>
 
+    var preflightWarnings = (Services.GetService(typeof(StartupPreflightService)) as StartupPreflightService)?.Latest.Warnings;
+    @if (preflightWarnings is { Count: > 0 })
+    {
+        @foreach (var warning in preflightWarnings)
+        {
+            <p class="lib-alert" role="alert">
+                <Icon Name="alert" Size="15" />
+                <span><strong>@warning.Title:</strong> @warning.Message</span>
+            </p>
+        }
+    }
+
     @if (playlistsCount == 0)
     {
         <section class="panel-card setup-resume">

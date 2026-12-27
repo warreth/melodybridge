@@ -56,6 +56,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<MelodyBridge.Infrastructure.Files.HardLinkService>();
         services.AddSingleton<IHardLinkService>(sp =>
             sp.GetRequiredService<MelodyBridge.Infrastructure.Files.HardLinkService>());
+        services.AddSingleton<MelodyBridge.Infrastructure.Services.StartupPreflightService>();
         // Links shared tracks (archive copies included) into a playlist's
         // own folder: one module for the download claim, the playlist
         // add/refresh pass and library reconciliation.

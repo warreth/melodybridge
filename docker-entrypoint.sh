@@ -13,8 +13,8 @@
 set -e
 
 APP_USER=melodybridge
-APP_UID=1000
-APP_GID=1000
+APP_UID="${PUID:-1000}"
+APP_GID="${PGID:-1000}"
 APP_HOME=/app/state/home
 
 if [ "$(id -u)" = "0" ]; then
@@ -28,13 +28,19 @@ if [ "$(id -u)" = "0" ]; then
         chown -R "$APP_UID:$APP_GID" "$dir"
     done
 
+    # yt-dlp updates itself from the Plugins page, so the active UID/GID
+    # must own /app/tools when running with custom PUID/PGID.
+    if [ -d /app/tools ]; then
+        chown -R "$APP_UID:$APP_GID" /app/tools || true
+    fi
+
     # The music tree can be large and is often shared with other apps,
     # so it changes owner once: images before v1.1 left root-owned files
     # behind, and a new mount can arrive root-owned too. A read-only
     # mount must not stop the app; the app reports its own write errors.
     mkdir -p /music
-    if [ ! -e /app/state/.music-handover-done ] || ! su-exec "$APP_USER" sh -c "test -w /music"; then
-        echo "melodybridge: handing /music to UID $APP_UID (first start after an update, can take a while on a large library)"
+    if [ ! -e /app/state/.music-handover-done ] || ! su-exec "$APP_UID:$APP_GID" sh -c "test -w /music"; then
+        echo "melodybridge: handing /music to UID:GID $APP_UID:$APP_GID (first start after an update, can take a while on a large library)"
         chown -R "$APP_UID:$APP_GID" /music || true
         : > /app/state/.music-handover-done
         chown "$APP_UID:$APP_GID" /app/state/.music-handover-done
@@ -45,7 +51,7 @@ if [ "$(id -u)" = "0" ]; then
     # overwriting the image's HOME. Re-apply the state-mount home after it,
     # or the Data Protection keys and the tool logins/caches land on the
     # container filesystem and vanish with the next image update.
-    exec su-exec "$APP_USER" env HOME="$APP_HOME" dotnet /app/MelodyBridge.Server.dll "$@"
+    exec su-exec "$APP_UID:$APP_GID" env HOME="$APP_HOME" dotnet /app/MelodyBridge.Server.dll "$@"
 fi
 
 # Started with --user: no root phase, so make sure the home exists and

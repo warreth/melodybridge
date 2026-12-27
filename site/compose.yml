@@ -48,6 +48,8 @@ services:
       # Where the server listens inside the container.
       - ASPNETCORE_URLS=http://+:80
       - TZ=Europe/Brussels
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
       - FlareSolverr__Url=auto
       # SQLite database and runtime state on the mounted folder.
       - MELODYBRIDGE_DB=/app/state/melodybridge.db

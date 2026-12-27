@@ -63,6 +63,7 @@ public static class LogAreas
         ("DownloadsLibrary", "Sync"),
         ("JellyfinLibrary", "Sync"),
         ("LibraryHygiene", "Library"),
+        ("StartupPreflight", "Library"),
 
         // Playlists: the store, queries, transfers and the playlist pages.
         ("Playlist", "Playlists"),
