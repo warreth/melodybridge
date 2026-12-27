@@ -533,6 +533,15 @@ two-way poll, the auto-sync loop) record through the Core
 `DownloadsCleanupService` and `FileNameRenamer` refuse a second pass
 while one runs, so a manual run and a scheduled pass never overlap.
 
+Short-lived manual actions triggered from pages (sync job runs, retries,
+Spotify write-back previews and pushes, media server read-back polls, and
+library maintenance commands) run through the singleton
+`IManualOperationRunner`. It owns a detached DI scope and cancellation token
+source per key, deduplicates overlapping starts for the same key, retains
+recent outcomes for 15 minutes (up to 200 entries), and exposes running
+operations on the Tasks page so closing a tab or navigating away never
+cancels the work.
+
 ## The v1 API
 
 `ApiV1Controller` is a thin controller for `/api/v1` designed for local and private-network integrations without built-in API keys or credential export (users exposing it externally should put it behind a reverse proxy with authentication). Unknown `/api` paths return JSON `404`, a wrong method on a known path returns JSON `405`, unhandled API errors return a generic JSON `500`, and `/api/logs/export` answers on `/api`. The Blazor fallback never answers an `/api` request.
@@ -959,8 +968,9 @@ assertions trust cached objects that were never saved.
 
 ::: code-group
 ```bash [Fast suite]
-# CI default
-dotnet test MelodyBridge.sln --filter "FullyQualifiedName!~Tests.Integration"
+# CI default: use NUnit.Where with ci.runsettings so NUnit3TestAdapter
+# does not hit its 2,000-test AssemblySelectLimit and silently run Live suites.
+dotnet test MelodyBridge.sln -c Release --settings MelodyBridge.Tests/ci.runsettings -- NUnit.Where="namespace !~ /Tests\.Integration/ && cat != Live"
 ```
 
 ```bash [Live suite]
