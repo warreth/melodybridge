@@ -15,6 +15,8 @@ namespace MelodyBridge.Application.Services;
 /// The job row is already in SQLite, so a restart never loses the request;
 /// the queue only decides which process picks it up.
 /// </summary>
+public sealed record ApiJobLiveStage(string Stage, string? MelodyId = null, string? Plugin = null, string? Warning = null);
+
 public sealed class ApiJobQueue
 {
     public const int Capacity = 100;
@@ -27,10 +29,22 @@ public sealed class ApiJobQueue
             SingleWriter = false,
         });
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ApiJobLiveStage> _liveStages =
+        new(StringComparer.Ordinal);
+
     public bool TryEnqueue(string jobId) => _channel.Writer.TryWrite(jobId);
 
     public ValueTask<string> DequeueAsync(CancellationToken ct)
         => _channel.Reader.ReadAsync(ct);
+
+    public void SetStage(string jobId, string stage, string? melodyId = null, string? plugin = null, string? warning = null)
+        => _liveStages[jobId] = new ApiJobLiveStage(stage, melodyId, plugin, warning);
+
+    public void ClearStage(string jobId)
+        => _liveStages.TryRemove(jobId, out _);
+
+    public IReadOnlyDictionary<string, ApiJobLiveStage> SnapshotStages()
+        => new Dictionary<string, ApiJobLiveStage>(_liveStages, StringComparer.Ordinal);
 }
 
 /// <summary>Processes queued API jobs one at a time.</summary>
@@ -307,7 +321,7 @@ public sealed class ApiTrackService
             return;
         }
         if (job is null) return;
-        Report(job.Id, job.Artist, job.Title, "searching", null, null, null);
+        _queue.SetStage(job.Id, "searching");
 
         try
         {
@@ -353,7 +367,7 @@ public sealed class ApiTrackService
             var explicitFormat = !string.IsNullOrWhiteSpace(job.Format)
                 && !string.Equals(job.Format, "default", StringComparison.OrdinalIgnoreCase);
             bool? strictOverride = explicitFormat ? true : null;
-            Report(job.Id, job.Artist, job.Title, "downloading", null, null, null);
+            _queue.SetStage(job.Id, "downloading", melodyId);
             var result = await _store.DownloadTrackAsync(
                 row.Id, requested, strictOverride, ct);
             if (result != "downloaded")
@@ -373,10 +387,6 @@ public sealed class ApiTrackService
                     failed.RequestJson = null;
                     await failedDb.SaveChangesAsync(ct);
                 }
-                Report(job.Id, job.Artist, job.Title, "failed",
-                    rowNow?.CurrentPath is { Length: > 0 } p ? p : null,
-                    _downloadManager.LastPluginId(row.MelodyId ?? ""),
-                    rowNow?.DownloadError ?? result);
                 return;
             }
 
@@ -393,8 +403,6 @@ public sealed class ApiTrackService
                 // Jellyfin library and requested its scan.
                 var plugin = rowNow?.SourcePluginId ?? _downloadManager.LastPluginId(row.MelodyId ?? "");
                 await CompleteAsync(jobId, rowNow, alreadyExists: false, plugin: plugin, ct);
-                Report(job.Id, job.Artist, job.Title, "done", rowNow?.CurrentPath,
-                    plugin, null);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -406,6 +414,10 @@ public sealed class ApiTrackService
         {
             _logger.LogWarning(ex, "API job {JobId} failed", jobId);
             await FailAsync(jobId, ex.Message, ct);
+        }
+        finally
+        {
+            _queue.ClearStage(jobId);
         }
     }
 
@@ -455,7 +467,10 @@ public sealed class ApiTrackService
             return row;
         }
 
-        var count = await db.Tracks.CountAsync(t => t.PlaylistEntityId == playlist.Id, ct);
+        // Shift existing rows down so newly requested downloads always appear at the top.
+        await SqliteDatabase.RetryBusyAsync(() => db.Tracks
+            .Where(t => t.PlaylistEntityId == playlist.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Position, t => (t.Position ?? 0) + 1), ct), ct: ct);
         row = new TrackEntity
         {
             MelodyId = melodyId,
@@ -466,7 +481,7 @@ public sealed class ApiTrackService
             DurationMs = job.DurationSeconds is > 0
                 ? (long)TimeSpan.FromSeconds(job.DurationSeconds.Value).TotalMilliseconds
                 : null,
-            Position = count,
+            Position = 0,
             DownloadStatus = "pending",
             PlaylistEntityId = playlist.Id,
             Origin = TrackOrigins.Api,
@@ -740,14 +755,6 @@ public sealed class ApiTrackService
         SourcePlatform = Platform.Unknown,
         IsLiked = row.IsLiked,
     };
-
-    private void Report(
-        string jobId, string? artist, string? title, string status,
-        string? path, string? plugin, string? warning)
-        => _downloadManager.ReportProgress(new DownloadProgress(
-            "api:" + jobId,
-            string.Join(" - ", new[] { artist, title }.Where(part => !string.IsNullOrWhiteSpace(part))),
-            status, plugin, path, MatchConfidence.High, warning));
 
     /// <summary>Public status shape for the controller and its tests.</summary>
     public static ApiJobStatus ToStatus(ApiJobEntity job) => new(

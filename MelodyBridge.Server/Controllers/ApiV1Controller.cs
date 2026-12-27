@@ -32,6 +32,7 @@ public sealed class ApiV1Controller : ControllerBase
     private readonly ArchiveProfileStore? _archiveProfiles;
     private readonly DownloadsLibraryService? _downloadsLibrary;
     private readonly AutoPublishService? _autoPublish;
+    private readonly ApiJobQueue? _jobQueue;
     private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
     private readonly ILogger<ApiV1Controller> _logger;
 
@@ -50,7 +51,8 @@ public sealed class ApiV1Controller : ControllerBase
         ArchiveCopyService? archiveCopies = null,
         ArchiveProfileStore? archiveProfiles = null,
         DownloadsLibraryService? downloadsLibrary = null,
-        AutoPublishService? autoPublish = null)
+        AutoPublishService? autoPublish = null,
+        ApiJobQueue? jobQueue = null)
     {
         _tracks = tracks;
         _store = store;
@@ -65,6 +67,7 @@ public sealed class ApiV1Controller : ControllerBase
         _archiveProfiles = archiveProfiles;
         _downloadsLibrary = downloadsLibrary;
         _autoPublish = autoPublish;
+        _jobQueue = jobQueue;
         _dbFactory = dbFactory;
         _logger = logger;
     }
@@ -197,18 +200,27 @@ public sealed class ApiV1Controller : ControllerBase
                 .ToListAsync(ct);
         }
 
-        var live = (_downloadManager?.SnapshotProgress() ?? Array.Empty<DownloadProgress>())
-            .Where(p => p.MelodyId.StartsWith("api:", StringComparison.Ordinal))
-            .ToDictionary(p => p.MelodyId[4..], StringComparer.Ordinal);
+        var liveStages = _jobQueue?.SnapshotStages();
+        var liveByMelody = (_downloadManager?.SnapshotProgress() ?? Array.Empty<DownloadProgress>())
+            .GroupBy(p => p.MelodyId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.At ?? DateTimeOffset.MinValue).First(), StringComparer.Ordinal);
 
         var items = jobs.Select(job =>
         {
-            live.TryGetValue(job.Id, out var progress);
+            ApiJobLiveStage? trackerStage = null;
+            liveStages?.TryGetValue(job.Id, out trackerStage);
+            var lookupMelodyId = trackerStage?.MelodyId ?? job.MelodyId;
+            DownloadProgress? progress = null;
+            if (!string.IsNullOrWhiteSpace(lookupMelodyId))
+                liveByMelody.TryGetValue(lookupMelodyId, out progress);
+
             var stage = job.Status switch
             {
                 "completed" => "done",
                 "failed" => "failed",
-                "downloading" => progress?.Status is { Length: > 0 } st ? st : "downloading",
+                "downloading" => progress?.Status is { Length: > 0 } st ? st
+                    : trackerStage?.Stage is { Length: > 0 } ts ? ts
+                    : "downloading",
                 _ => "queued",
             };
             var percent = job.Status switch
@@ -233,8 +245,8 @@ public sealed class ApiV1Controller : ControllerBase
                 melody_id = job.MelodyId,
                 format = job.Format,
                 bitrate = job.Bitrate,
-                plugin = string.IsNullOrWhiteSpace(job.Plugin) ? progress?.Plugin : job.Plugin,
-                error = job.Error ?? progress?.Warning,
+                plugin = string.IsNullOrWhiteSpace(job.Plugin) ? (progress?.Plugin ?? trackerStage?.Plugin) : job.Plugin,
+                error = job.Error ?? progress?.Warning ?? trackerStage?.Warning,
                 created_at = job.CreatedAt,
                 updated_at = job.UpdatedAt,
                 completed_at = job.CompletedAt,
@@ -291,6 +303,7 @@ public sealed class ApiV1Controller : ControllerBase
                 request.Quality,
                 request.ManagedConnectionId,
                 targetDirectory: request.TargetDirectory,
+                preferredDownloaderId: request.PreferredDownloader,
                 ct: ct);
         }
         catch (ArgumentException ex)
@@ -527,12 +540,31 @@ public sealed class ApiV1Controller : ControllerBase
             return NotFound(new { error = "playlist not found" });
 
         if (request.JellyfinSourceArchiveProfileId is { Length: > 0 } src
-            && !string.Equals(src, SyncSourceVariants.Primary, StringComparison.Ordinal)
-            && !string.Equals(src, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+            && !string.Equals(src, SyncSourceVariants.Primary, StringComparison.Ordinal))
         {
-            var exists = await db.ArchiveProfiles.AsNoTracking().AnyAsync(p => p.Id == src, ct);
-            if (!exists)
-                return BadRequest(new { error = "jellyfin_source_archive_profile_id does not exist." });
+            var defaultArchivePath = await _settings.GetAsync("archive_path", "", ct);
+            var enabledProfileIds = (await db.ArchiveProfiles.AsNoTracking()
+                .Where(p => p.Enabled && p.ManagedBy == null)
+                .Select(p => p.Id)
+                .ToListAsync(ct))
+                .ToHashSet(StringComparer.Ordinal);
+            if (string.Equals(src, SyncSourceVariants.DefaultArchive, StringComparison.Ordinal))
+            {
+                if (!PlaylistArchiveSelection.BuildsDefaultArchive(
+                    playlist.ArchiveProfileIds, playlist.ArchiveEnabled, playlist.IsSystemDownloads, defaultArchivePath))
+                {
+                    return BadRequest(new { error = "This playlist does not build into the default archive." });
+                }
+            }
+            else if (!enabledProfileIds.Contains(src))
+            {
+                return BadRequest(new { error = "jellyfin_source_archive_profile_id does not exist or is disabled." });
+            }
+            else if (!PlaylistArchiveSelection.BuildsProfile(
+                playlist.ArchiveProfileIds, playlist.ArchiveEnabled, playlist.IsSystemDownloads, src))
+            {
+                return BadRequest(new { error = "This playlist does not build into the selected archive profile." });
+            }
         }
 
         await _store.UpdateStoragePolicyAsync(
@@ -596,6 +628,7 @@ public sealed class ApiV1Controller : ControllerBase
             max_bytes = DownloadsPlaylistService.EffectiveMaxBytes(playlist),
             quality = playlist.PreferredFormat,
             quality_name = ApiTrackFormats.QualityName(playlist.PreferredFormat),
+            preferred_downloader = playlist.PreferredDownloaderId,
             managed_connection_id = playlist.DownloadsManagedConnectionId,
             target_directory = playlist.TargetDirectory,
             effective_directory = effectiveDirectory,
@@ -667,6 +700,8 @@ public sealed class DownloadsSettingsRequest
     public double? MaxGb { get; set; }
     [JsonPropertyName("quality")]
     public string? Quality { get; set; }
+    [JsonPropertyName("preferred_downloader")]
+    public string? PreferredDownloader { get; set; }
     [JsonPropertyName("managed_connection_id")]
     public string? ManagedConnectionId { get; set; }
     [JsonPropertyName("target_directory")]

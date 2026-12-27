@@ -243,6 +243,11 @@ public class DownloadManager : IDownloadManager
     /// transcoding: asking SoundCloud for FLAC only produces a lossy
     /// source boxed as lossless, and the picker already said so.
     /// </summary>
+    private static string ProgressTitle(TrackQuery query)
+        => string.IsNullOrWhiteSpace(query.Artist)
+            ? query.Title
+            : $"{query.Artist} - {query.Title}";
+
     public async Task<string?> DownloadCandidateAsync(
         DownloadCandidate candidate, TrackQuery query, string outputDirectory,
         string melodyId, CancellationToken ct = default)
@@ -252,7 +257,7 @@ public class DownloadManager : IDownloadManager
         {
             _state.SetFailure(melodyId, reason);
             _state.SetProgress(new DownloadProgress(
-                melodyId, query.Title, "failed", plugin, null,
+                melodyId, ProgressTitle(query), "failed", plugin, null,
                 candidate.Confidence, Warning: reason));
         }
 
@@ -265,7 +270,7 @@ public class DownloadManager : IDownloadManager
 
         RememberPlugin(_lastAttemptedPlugin, melodyId, downloader.Id);
         _state.SetProgress(new DownloadProgress(
-            melodyId, query.Title, "downloading", downloader.Name, null, candidate.Confidence));
+            melodyId, ProgressTitle(query), "downloading", downloader.Name, null, candidate.Confidence));
         try
         {
             if (!await AvailableAsync(downloader, ct))
@@ -307,7 +312,7 @@ public class DownloadManager : IDownloadManager
             RememberPlugin(_lastPlugin, melodyId, downloader.Id);
             _state.ClearFailure(melodyId);
             _state.SetProgress(new DownloadProgress(
-                melodyId, query.Title, "done", downloader.Name, result.FilePath, candidate.Confidence));
+                melodyId, ProgressTitle(query), "done", downloader.Name, result.FilePath, candidate.Confidence));
             return result.FilePath;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -464,7 +469,7 @@ public class DownloadManager : IDownloadManager
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            _state.SetProgress(new DownloadProgress(melodyId, query.Title, "failed", null, null,
+            _state.SetProgress(new DownloadProgress(melodyId, ProgressTitle(query), "failed", null, null,
                 Warning: "the track budget expired"));
             _state.SetFailure(melodyId,
                 $"the track took longer than its {DescribeBudget(trackBudget)} budget");
@@ -527,7 +532,7 @@ public class DownloadManager : IDownloadManager
             var name = _registry.Get(avoidPluginId)?.Name ?? avoidPluginId;
             _state.SetFailure(melodyId,
                 $"no other provider is available: {name} delivered the flagged file and was skipped");
-            _state.SetProgress(new DownloadProgress(melodyId, query.Title, "failed", null, null,
+            _state.SetProgress(new DownloadProgress(melodyId, ProgressTitle(query), "failed", null, null,
                 Warning: "No other provider left to retry"));
             return null;
         }
@@ -545,7 +550,7 @@ public class DownloadManager : IDownloadManager
         DownloadJournal? journal = null)
     {
         var quality = query.Quality;
-        _state.SetProgress(new DownloadProgress(melodyId, query.Title, "searching", null, null));
+        _state.SetProgress(new DownloadProgress(melodyId, ProgressTitle(query), "searching", null, null));
         _state.ClearFailure(melodyId);
         // Why nothing landed: hits the filters rejected, versus no hit at all.
         var skippedByBand = 0;
@@ -576,8 +581,13 @@ public class DownloadManager : IDownloadManager
             // The router's controlled-first rule stays; inside those groups
             // a provider whose recent attempts mostly failed runs after the
             // healthy ones. The user's order survives within a tier.
+            var preferredDownloader = query.PreferredDownloaderId?.Trim();
             var ordered = plan.Plugins
-                .OrderBy(p => p.FallbackOnly ? 1 : 0)
+                .OrderBy(p => !string.IsNullOrEmpty(preferredDownloader)
+                    && string.Equals(p.Id, preferredDownloader, StringComparison.OrdinalIgnoreCase)
+                        ? 0
+                        : 1)
+                .ThenBy(p => p.FallbackOnly ? 1 : 0)
                 .ThenBy(p => p.Capabilities.ServesControlled(quality) ? 0 : 1)
                 .ThenBy(p => _health.IsDegraded(p.Id) ? 1 : 0)
                 .ThenBy(p => providerOrder is not null
@@ -660,7 +670,7 @@ public class DownloadManager : IDownloadManager
                         }
 
                         _state.SetProgress(new DownloadProgress(
-                            melodyId, query.Title, "downloading", downloader.Name, null, candidate.MatchConfidence));
+                            melodyId, ProgressTitle(query), "downloading", downloader.Name, null, candidate.MatchConfidence));
                         var result = await DownloadAsync(downloader, candidate.SourceUrl!, outputDirectory, melodyId, quality, pluginCt);
                         _auth?.Observe(downloader);
                         if (result is null || !result.Success || result.FilePath is null)
@@ -760,7 +770,7 @@ public class DownloadManager : IDownloadManager
                         RememberPlugin(_lastPlugin, melodyId, downloader.Id);
                         _health.RecordSuccess(downloader.Id);
                         _state.SetProgress(new DownloadProgress(
-                            melodyId, query.Title, "done", downloader.Name, result.FilePath, candidate.MatchConfidence,
+                            melodyId, ProgressTitle(query), "done", downloader.Name, result.FilePath, candidate.MatchConfidence,
                             Warning: measured is null ? "bitrate could not be verified" : null));
                         return result.FilePath;
                     }
@@ -784,7 +794,7 @@ public class DownloadManager : IDownloadManager
             }
 
             _state.SetProgress(new DownloadProgress(
-                melodyId, query.Title, "failed", null, null,
+                melodyId, ProgressTitle(query), "failed", null, null,
                 Warning: "No plugin could download this track"));
             // Distinguish "nothing matched your filters" from "nobody has
             // the track": the fix for the first is relaxing the filters.
@@ -807,7 +817,7 @@ public class DownloadManager : IDownloadManager
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _state.SetProgress(new DownloadProgress(melodyId, query.Title, "failed", null, null, Warning: ex.Message));
+            _state.SetProgress(new DownloadProgress(melodyId, ProgressTitle(query), "failed", null, null, Warning: ex.Message));
             throw;
         }
     }
