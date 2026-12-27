@@ -150,9 +150,12 @@ public static class SchemaPatcher
         ("Playlists", "CachedSourceCoverUrl", "TEXT NULL"),
         ("PlaylistCoverUploads", "RemotePlaylistKey", "TEXT NOT NULL DEFAULT ''"),
         ("SpotifyWriteBackTargets", "AutoPushEnabled", "INTEGER NOT NULL DEFAULT 1"),
-        ("SpotifyWriteBackTargets", "PushIntervalMinutes", "INTEGER NOT NULL DEFAULT 60"),
+        ("SpotifyWriteBackTargets", "PushIntervalMinutes", "INTEGER NOT NULL DEFAULT 1440"),
         ("SpotifyWriteBackTargets", "LastAttemptAt", "TEXT NULL"),
+        ("SpotifyWriteBackTargets", "LastLocalFingerprint", "TEXT NULL"),
+        ("SpotifyTrackMatches", "IsNotFound", "INTEGER NOT NULL DEFAULT 0"),
         ("Playlists", "JellyfinSourceArchiveProfileId", "TEXT NULL"),
+        ("Playlists", "PreferredDownloaderId", "TEXT NULL"),
     };
 
     public static async Task PatchAsync(MelodyBridgeDbContext db, CancellationToken ct = default)
@@ -321,7 +324,8 @@ public static class SchemaPatcher
                 PushMode TEXT NOT NULL DEFAULT 'Additive',
                 AllowLargeRemovals INTEGER NOT NULL DEFAULT 0,
                 AutoPushEnabled INTEGER NOT NULL DEFAULT 1,
-                PushIntervalMinutes INTEGER NOT NULL DEFAULT 60,
+                PushIntervalMinutes INTEGER NOT NULL DEFAULT 1440,
+                LastLocalFingerprint TEXT NULL,
                 LastPushedAt TEXT NULL,
                 LastAttemptAt TEXT NULL,
                 LastStatus TEXT NULL,
@@ -338,6 +342,7 @@ public static class SchemaPatcher
             CREATE TABLE IF NOT EXISTS SpotifyTrackMatches (
                 MelodyId TEXT NOT NULL PRIMARY KEY,
                 SpotifyTrackId TEXT NOT NULL DEFAULT '',
+                IsNotFound INTEGER NOT NULL DEFAULT 0,
                 UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
             );
             """, ct);

@@ -13,7 +13,7 @@ namespace MelodyBridge.Infrastructure.MediaServers;
 /// </summary>
 public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
 {
-    private const int PageSize = 100;
+    private const int PageSize = 500;
 
     private readonly HttpClient _http;
     private readonly ILogger<JellyfinLibraryReader> _logger;
@@ -45,6 +45,9 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly ConcurrentDictionary<string, (string Signature, DateTime LastFullReadUtc)> PlaylistSignatureCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly ConcurrentDictionary<string, (string Signature, DateTime LastFullReadUtc)> FavoritesSignatureCache =
         new(StringComparer.OrdinalIgnoreCase);
 
     private sealed record MusicLibraryInfo(string? ItemId, List<string> Locations);
@@ -103,6 +106,7 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
         MusicLibraryCache.Clear();
         PlaylistCatalogCache.Clear();
         PlaylistSignatureCache.Clear();
+        FavoritesSignatureCache.Clear();
         ErrorLogLastUtc.Clear();
     }
 
@@ -112,12 +116,49 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
 
     public async Task<MediaServerLibraryRead> ReadFavoritesAsync(
         MediaServerConnection connection, CancellationToken ct = default)
+        => await ReadFavoritesAsync(connection, skipIfUnchanged: false, ct);
+
+    public async Task<MediaServerLibraryRead> ReadFavoritesAsync(
+        MediaServerConnection connection, bool skipIfUnchanged, CancellationToken ct = default)
     {
         var user = await ResolveUserIdAsync(connection, ct);
         if (user is null) return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
-        return await ReadItemsResultAsync(connection,
+
+        var sigKey = $"{NormalizePath(connection.BaseUrl)}\u0000{user}";
+        string? signature = null;
+        if (skipIfUnchanged)
+        {
+            var probe = await GetJsonAsync(connection,
+                $"Users/{Uri.EscapeDataString(user)}/Items?Filters=IsFavorite&Recursive=true&IncludeItemTypes=Audio&EnableImages=false&EnableUserData=false&Fields=Etag&SortBy=DateCreated&SortOrder=Descending&StartIndex=0&Limit=1",
+                ct);
+            if (probe is { } probeRoot)
+            {
+                var total = Number(probeRoot, "TotalRecordCount") ?? -1;
+                string topId = "";
+                string topEtag = "";
+                if (probeRoot.TryGetProperty("Items", out var pItems)
+                    && pItems.ValueKind == JsonValueKind.Array
+                    && pItems.GetArrayLength() > 0)
+                {
+                    topId = Text(pItems[0], "Id") ?? "";
+                    topEtag = Text(pItems[0], "Etag") ?? "";
+                }
+                signature = $"{total}|{topId}|{topEtag}";
+                if (FavoritesSignatureCache.TryGetValue(sigKey, out var cachedFav)
+                    && string.Equals(cachedFav.Signature, signature, StringComparison.Ordinal)
+                    && DateTime.UtcNow - cachedFav.LastFullReadUtc < FullPlaylistRefreshInterval)
+                {
+                    return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), Complete: false);
+                }
+            }
+        }
+
+        var read = await ReadItemsResultAsync(connection,
             $"Users/{Uri.EscapeDataString(user)}/Items?Filters=IsFavorite&Recursive=true&IncludeItemTypes=Audio&EnableImages=false&EnableUserData=false&Fields=Path,ProviderIds,Artist,Artists,Album,RunTimeTicks",
             ct);
+        if (read.Complete && signature is not null)
+            FavoritesSignatureCache[sigKey] = (signature, DateTime.UtcNow);
+        return read;
     }
 
     public async Task<IReadOnlyList<MediaServerLibraryTrack>> GetPlaylistTracksAsync(
@@ -232,6 +273,37 @@ public sealed class JellyfinLibraryReader : IMediaServerLibraryReader
     {
         var user = await ResolveUserIdAsync(connection, ct);
         var wanted = NormalizePath(path);
+
+        // Fast targeted search before walking the entire audio library.
+        var stem = Path.GetFileNameWithoutExtension(wanted);
+        if (!string.IsNullOrWhiteSpace(stem))
+        {
+            var term = stem.Contains(" - ", StringComparison.Ordinal)
+                ? stem[(stem.LastIndexOf(" - ", StringComparison.Ordinal) + 3)..].Trim()
+                : stem.Trim();
+            if (term.Length >= 2)
+            {
+                var searchRel = $"Items?Recursive=true&IncludeItemTypes=Audio&Fields=Path&SearchTerm={Uri.EscapeDataString(term)}&Limit=50";
+                if (!string.IsNullOrWhiteSpace(user))
+                    searchRel += $"&UserId={Uri.EscapeDataString(user)}";
+                var searchJson = await GetJsonAsync(connection, searchRel, ct);
+                if (searchJson is { } searchRoot
+                    && searchRoot.TryGetProperty("Items", out var searchItems)
+                    && searchItems.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in searchItems.EnumerateArray())
+                    {
+                        if (Text(item, "Path") is { Length: > 0 } candidate
+                            && string.Equals(NormalizePath(candidate), wanted, StringComparison.Ordinal)
+                            && Text(item, "Id") is { Length: > 0 } id)
+                        {
+                            return id;
+                        }
+                    }
+                }
+            }
+        }
+
         const int pageSize = 500;
         var start = 0;
         while (true)
@@ -795,30 +867,43 @@ public sealed class SubsonicLibraryReader : IMediaServerLibraryReader
         MediaServerConnection connection, string playlistName, CancellationToken ct = default)
         => (await ReadPlaylistAsync(connection, playlistName, ct)).Tracks;
 
+    private static readonly ConcurrentDictionary<string, (Dictionary<string, string> ByName, DateTime CachedAtUtc)> SubsonicPlaylistCache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan SubsonicPlaylistCacheTtl = TimeSpan.FromSeconds(30);
+
     public async Task<MediaServerLibraryRead> ReadPlaylistAsync(
         MediaServerConnection connection, string playlistName, CancellationToken ct = default)
     {
-        var root = await GetJsonAsync(connection, "getPlaylists", ct);
-        if (root is not { } value)
-            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
-        if (!value.TryGetProperty("playlists", out var playlists)
-            || !playlists.TryGetProperty("playlist", out var list)
-            || list.ValueKind != JsonValueKind.Array)
+        var cacheKey = $"{connection.BaseUrl.TrimEnd('/')}\u0000{connection.UserId ?? ""}";
+        Dictionary<string, string>? byName = null;
+        if (SubsonicPlaylistCache.TryGetValue(cacheKey, out var cached)
+            && DateTime.UtcNow - cached.CachedAtUtc < SubsonicPlaylistCacheTtl)
         {
-            return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+            byName = cached.ByName;
+        }
+        else
+        {
+            var root = await GetJsonAsync(connection, "getPlaylists", ct);
+            if (root is not { } value)
+                return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+            if (!value.TryGetProperty("playlists", out var playlists)
+                || !playlists.TryGetProperty("playlist", out var list)
+                || list.ValueKind != JsonValueKind.Array)
+            {
+                return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
+            }
+            byName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var playlist in list.EnumerateArray())
+            {
+                var pName = Text(playlist, "name")?.Trim();
+                var pId = Text(playlist, "id");
+                if (!string.IsNullOrEmpty(pName) && !string.IsNullOrEmpty(pId))
+                    byName.TryAdd(pName, pId);
+            }
+            SubsonicPlaylistCache[cacheKey] = (byName, DateTime.UtcNow);
         }
 
-        string? id = null;
-        foreach (var playlist in list.EnumerateArray())
-        {
-            if (string.Equals(Text(playlist, "name")?.Trim(), playlistName.Trim(),
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                id = Text(playlist, "id");
-                break;
-            }
-        }
-        if (id is null)
+        if (!byName.TryGetValue(playlistName.Trim(), out var id))
         {
             return new MediaServerLibraryRead(Array.Empty<MediaServerLibraryTrack>(), false);
         }

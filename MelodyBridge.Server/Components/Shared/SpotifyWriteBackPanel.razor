@@ -1,7 +1,13 @@
+@using MelodyBridge.Application.Services.Tasks
 @using MelodyBridge.Infrastructure.Accounts
 @using MelodyBridge.Infrastructure.Data
 @using MelodyBridge.Infrastructure.Services
 @inject SpotifyWriteBackService WriteBack
+@inject PlaylistStore Store
+@inject SettingsStore Settings
+@inject LikedPlaylistService Liked
+@inject IManualOperationRunner Operations
+@implements IDisposable
 
 <details class="panel-card sync-drawer spotify-writeback-panel" aria-label="Spotify sync-back">
     <summary class="sync-drawer-summary">
@@ -64,6 +70,25 @@
         }
         else
         {
+            @if (enabled && (!ReadBackEnabled || !globalTwoWayEnabled))
+            {
+                <div class="hint-box warning" role="note">
+                    <strong>Media server read-back is off.</strong>
+                    Additions or likes made in Jellyfin/Navidrome will not reach Spotify until read-back is enabled.
+                    @if (!ReadBackEnabled && !IsSystemLiked)
+                    {
+                        <button type="button" class="btn-modern secondary small" style="margin-left:.5rem"
+                                @onclick="EnableReadBackAsync">
+                            Enable read-back
+                        </button>
+                    }
+                    else if (!globalTwoWayEnabled)
+                    {
+                        <a href="/sync-jobs?tab=read-back" style="margin-left:.4rem">Enable global read-back</a>
+                    }
+                </div>
+            }
+
             @if (!IsSystemLiked)
             {
                 <div class="writeback-grid">
@@ -110,12 +135,19 @@
                     else
                     {
                         <div class="form-grid single">
+                            @if (autoMatchedFromSoleSource)
+                            {
+                                <div class="hint-box">
+                                    <StatusPill Variant="ok">Auto-matched from this playlist's Spotify source</StatusPill>
+                                    <span style="margin-left:.4rem">@targetPlaylistName</span>
+                                </div>
+                            }
                             <div class="owned-picker-block">
                                 <span class="owned-picker-label">Choose from your owned Spotify playlists</span>
                                 <div class="owned-picker-row">
                                     <button type="button" class="btn-modern secondary small"
                                             disabled="@(busy || loadingOwned)"
-                                            @onclick="LoadOwnedPlaylistsAsync">
+                                            @onclick="() => LoadOwnedPlaylistsAsync(forceRefresh: ownedPlaylists.Count > 0)">
                                         @(loadingOwned ? "Loading playlists..." : ownedPlaylists.Count > 0 ? "Refresh my playlists" : "Load my Spotify playlists")
                                     </button>
                                     @if (ownedPlaylists.Count > 0)
@@ -174,14 +206,17 @@
                         <label class="schedule-interval-select">
                             <span>Every</span>
                             <select value="@pushIntervalMinutes" @onchange="OnPushIntervalChanged" aria-label="Spotify push frequency">
-                                <option value="15">15 minutes</option>
                                 <option value="60">1 hour</option>
                                 <option value="360">6 hours</option>
-                                <option value="1440">24 hours</option>
+                                <option value="1440">Daily (recommended)</option>
+                                <option value="10080">Weekly</option>
                             </select>
                         </label>
                     }
                 </div>
+                <small class="text-muted" style="display:block;margin:-.4rem 0 .7rem">
+                    Daily or weekly schedules are recommended to reduce Spotify rate-limit and account-flag risk.
+                </small>
             }
 
             <div class="writeback-actions">
@@ -199,6 +234,7 @@
                         ? "Pushing..."
                         : IsSystemLiked ? "Push Liked Songs now" : "Push to Spotify now")
                 </button>
+                <a class="btn-modern ghost small" href="/sync-jobs?tab=spotify-writeback">Bulk Spotify write-back settings</a>
                 @if (!string.IsNullOrWhiteSpace(saveStatusText))
                 {
                     <span class="writeback-save-status" role="status">@saveStatusText</span>
@@ -278,9 +314,12 @@
     [Parameter] public string PlaylistName { get; set; } = string.Empty;
     [Parameter] public bool IsSystemLiked { get; set; }
     [Parameter] public bool ShowAdvanced { get; set; }
+    [Parameter] public bool ReadBackEnabled { get; set; } = true;
+    [Parameter] public EventCallback<bool> ReadBackEnabledChanged { get; set; }
 
     private string? loadedPlaylistId;
     private bool hasCookie;
+    private bool globalTwoWayEnabled = true;
     private bool enabled;
     private string targetMode = SpotifyWriteBackModes.CreatePrivate;
     private string targetPlaylistInput = string.Empty;
@@ -288,8 +327,10 @@
     private string? boundPlaylistId;
     private string pushMode = "Additive";
     private bool autoPushEnabled = true;
-    private int pushIntervalMinutes = 60;
+    private int pushIntervalMinutes = SpotifyWriteBackService.DefaultPushIntervalMinutes;
     private SpotifyWriteBackTargetEntity? savedTarget;
+    private SpotifySoleSourceInfo? soleSpotifySource;
+    private bool autoMatchedFromSoleSource;
 
     private List<SpotifyOwnedPlaylist> ownedPlaylists = new();
     private bool loadingOwned;
@@ -298,8 +339,16 @@
     private string? saveStatusText;
     private string? error;
     private SpotifyWriteBackResult? lastResult;
+    private bool disposed;
 
+    private string PreviewKey => $"spotify-preview:{PlaylistId}";
+    private string PushKey => $"spotify-push:{PlaylistId}";
     private string SelectedOwnedId => SpotifyWebWriteClient.ParseSpotifyPlaylistId(targetPlaylistInput) ?? string.Empty;
+
+    protected override void OnInitialized()
+    {
+        Operations.Changed += OnOperationsChanged;
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -309,7 +358,9 @@
             error = null;
             lastResult = null;
             ownedPlaylists.Clear();
+            autoMatchedFromSoleSource = false;
             await LoadAsync();
+            RestoreOperationState();
         }
     }
 
@@ -317,7 +368,12 @@
     {
         if (string.IsNullOrWhiteSpace(PlaylistId)) return;
         hasCookie = await WriteBack.HasCookieAsync();
+        globalTwoWayEnabled = await Settings.GetBoolAsync("two_way_sync_enabled", true);
         savedTarget = await WriteBack.GetTargetAsync(PlaylistId);
+        soleSpotifySource = IsSystemLiked
+            ? null
+            : await WriteBack.DetectSoleSpotifyPlaylistSourceAsync(PlaylistId);
+
         if (savedTarget is not null)
         {
             enabled = savedTarget.Enabled;
@@ -328,19 +384,111 @@
             pushMode = savedTarget.PushMode;
             autoPushEnabled = savedTarget.AutoPushEnabled;
             pushIntervalMinutes = savedTarget.PushIntervalMinutes;
+            autoMatchedFromSoleSource = soleSpotifySource is not null
+                && string.Equals(targetMode, SpotifyWriteBackModes.ExistingPlaylist, StringComparison.Ordinal)
+                && string.Equals(SelectedOwnedId, soleSpotifySource.SpotifyPlaylistId, StringComparison.Ordinal);
+        }
+        else if (IsSystemLiked)
+        {
+            enabled = false;
+            targetMode = SpotifyWriteBackModes.LikedSongs;
+            boundPlaylistId = null;
+            targetPlaylistInput = string.Empty;
+            targetPlaylistName = "Liked Songs";
+            pushMode = "Additive";
+            autoPushEnabled = true;
+            pushIntervalMinutes = SpotifyWriteBackService.DefaultPushIntervalMinutes;
+        }
+        else if (soleSpotifySource is not null)
+        {
+            enabled = false;
+            targetMode = SpotifyWriteBackModes.ExistingPlaylist;
+            boundPlaylistId = null;
+            targetPlaylistInput = soleSpotifySource.SpotifyPlaylistId;
+            targetPlaylistName = soleSpotifySource.DisplayName;
+            pushMode = "Additive";
+            autoPushEnabled = true;
+            pushIntervalMinutes = SpotifyWriteBackService.DefaultPushIntervalMinutes;
+            autoMatchedFromSoleSource = true;
         }
         else
         {
             enabled = false;
-            targetMode = IsSystemLiked
-                ? SpotifyWriteBackModes.LikedSongs
-                : SpotifyWriteBackModes.CreatePrivate;
+            targetMode = SpotifyWriteBackModes.CreatePrivate;
             boundPlaylistId = null;
             targetPlaylistInput = string.Empty;
             targetPlaylistName = PlaylistName;
             pushMode = "Additive";
             autoPushEnabled = true;
-            pushIntervalMinutes = 60;
+            pushIntervalMinutes = SpotifyWriteBackService.DefaultPushIntervalMinutes;
+        }
+    }
+
+    private void OnOperationsChanged()
+    {
+        if (disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed) return;
+            var wasPushing = actionKind == "push";
+            RestoreOperationState();
+            if (wasPushing && actionKind is null)
+            {
+                savedTarget = await WriteBack.GetTargetAsync(PlaylistId);
+                boundPlaylistId = savedTarget?.SpotifyPlaylistId ?? lastResult?.SpotifyPlaylistId;
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void RestoreOperationState()
+    {
+        var previewOp = Operations.Get(PreviewKey);
+        var pushOp = Operations.Get(PushKey);
+        if (pushOp?.IsRunning == true)
+        {
+            busy = true;
+            actionKind = "push";
+        }
+        else if (previewOp?.IsRunning == true)
+        {
+            busy = true;
+            actionKind = "preview";
+        }
+        else
+        {
+            busy = false;
+            actionKind = null;
+            ManualOperationSnapshot? latest = null;
+            if (pushOp is not null && previewOp is not null)
+                latest = pushOp.StartedAtUtc >= previewOp.StartedAtUtc ? pushOp : previewOp;
+            else
+                latest = pushOp ?? previewOp;
+
+            if (latest is not null && latest.ResultAs<SpotifyWriteBackResult>() is { } res)
+            {
+                lastResult = res;
+                if (!res.Succeeded) error = res.Error;
+            }
+            else if (latest is { State: ManualOperationState.Failed })
+            {
+                error = latest.Error;
+            }
+        }
+    }
+
+    private async Task EnableReadBackAsync()
+    {
+        try
+        {
+            await Store.SetTwoWaySyncAsync(PlaylistId, true);
+            ReadBackEnabled = true;
+            if (ReadBackEnabledChanged.HasDelegate)
+                await ReadBackEnabledChanged.InvokeAsync(true);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
         }
     }
 
@@ -357,6 +505,15 @@
         {
             boundPlaylistId = null;
             targetPlaylistInput = string.Empty;
+            autoMatchedFromSoleSource = false;
+        }
+        else if (string.Equals(mode, SpotifyWriteBackModes.ExistingPlaylist, StringComparison.Ordinal)
+            && string.IsNullOrWhiteSpace(targetPlaylistInput)
+            && soleSpotifySource is not null)
+        {
+            targetPlaylistInput = soleSpotifySource.SpotifyPlaylistId;
+            targetPlaylistName = soleSpotifySource.DisplayName;
+            autoMatchedFromSoleSource = true;
         }
         targetMode = mode;
         await PersistAsync();
@@ -388,6 +545,8 @@
         var chosen = ownedPlaylists.FirstOrDefault(p => p.Id == id);
         if (chosen is not null)
             targetPlaylistName = chosen.Name;
+        autoMatchedFromSoleSource = soleSpotifySource is not null
+            && string.Equals(id, soleSpotifySource.SpotifyPlaylistId, StringComparison.Ordinal);
         await PersistAsync();
     }
 
@@ -419,13 +578,23 @@
         }
     }
 
-    private async Task LoadOwnedPlaylistsAsync()
+    private async Task LoadOwnedPlaylistsAsync(bool forceRefresh = false)
     {
         error = null;
         loadingOwned = true;
         try
         {
-            ownedPlaylists = (await WriteBack.GetOwnedPlaylistsAsync()).ToList();
+            ownedPlaylists = (await WriteBack.GetOwnedPlaylistsAsync(forceRefresh)).ToList();
+            if (string.IsNullOrWhiteSpace(targetPlaylistInput))
+            {
+                var match = SpotifyWriteBackService.FindMatchingOwnedPlaylist(PlaylistName, ownedPlaylists);
+                if (match is not null)
+                {
+                    targetPlaylistInput = match.Id;
+                    targetPlaylistName = match.Name;
+                    await PersistAsync();
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -442,41 +611,41 @@
         error = null;
         await PersistAsync();
         if (error is not null) return;
-        busy = true;
-        actionKind = "preview";
         saveStatusText = null;
-        try
-        {
-            lastResult = await WriteBack.PreviewAsync(PlaylistId);
-            if (!lastResult.Succeeded)
-                error = lastResult.Error;
-        }
-        finally
-        {
-            actionKind = null;
-            busy = false;
-        }
+        var targetId = PlaylistId;
+        Operations.TryStart(
+            PreviewKey,
+            $"Preview Spotify sync-back for {PlaylistName}",
+            async (sp, _, ct) =>
+            {
+                var svc = sp.GetRequiredService<SpotifyWriteBackService>();
+                return await svc.PreviewAsync(targetId, ct);
+            },
+            res => res.Summary);
+        RestoreOperationState();
     }
 
     private async Task PushAsync(bool allowLargeRemovalsOnce)
     {
         await PersistAsync();
         if (error is not null) return;
-        busy = true;
-        actionKind = "push";
         saveStatusText = null;
-        try
-        {
-            lastResult = await WriteBack.PushAsync(PlaylistId, allowLargeRemovalsOnce);
-            savedTarget = await WriteBack.GetTargetAsync(PlaylistId);
-            boundPlaylistId = savedTarget?.SpotifyPlaylistId ?? lastResult.SpotifyPlaylistId;
-            if (!lastResult.Succeeded)
-                error = lastResult.Error;
-        }
-        finally
-        {
-            actionKind = null;
-            busy = false;
-        }
+        var targetId = PlaylistId;
+        Operations.TryStart(
+            PushKey,
+            $"Push {PlaylistName} to Spotify",
+            async (sp, _, ct) =>
+            {
+                var svc = sp.GetRequiredService<SpotifyWriteBackService>();
+                return await svc.PushAsync(targetId, allowLargeRemovalsOnce, ct);
+            },
+            res => res.Summary);
+        RestoreOperationState();
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        Operations.Changed -= OnOperationsChanged;
     }
 }

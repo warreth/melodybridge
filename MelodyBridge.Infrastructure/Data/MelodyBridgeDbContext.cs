@@ -568,6 +568,9 @@ public class PlaylistEntity
     /// <summary>Media connection profile whose managed Jellyfin library gets
     /// the hard link for a finished Downloads track. Null means none.</summary>
     public string? DownloadsManagedConnectionId { get; set; }
+    /// <summary>Optional preferred downloader plugin id for the built-in Downloads playlist
+    /// (for example "ytdlp"). Ignored for regular playlists.</summary>
+    public string? PreferredDownloaderId { get; set; }
     /// <summary>Opt out of the 2-way sync poller for this playlist. On by
     /// default; a global switch also exists.</summary>
     public bool TwoWaySyncEnabled { get; set; } = true;
@@ -952,7 +955,8 @@ public class SpotifyWriteBackTargetEntity
     public string PushMode { get; set; } = "Additive";
     public bool AllowLargeRemovals { get; set; }
     public bool AutoPushEnabled { get; set; } = true;
-    public int PushIntervalMinutes { get; set; } = 60;
+    public int PushIntervalMinutes { get; set; } = 1440;
+    public string? LastLocalFingerprint { get; set; }
     public DateTime? LastPushedAt { get; set; }
     public DateTime? LastAttemptAt { get; set; }
     public string? LastStatus { get; set; }
@@ -965,10 +969,12 @@ public class SpotifyWriteBackTargetEntity
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
-/// <summary>Cached MelodyId to Spotify track id resolution used by Spotify write-back.</summary>
+/// <summary>Cached MelodyId to Spotify track id resolution used by Spotify write-back.
+/// An empty SpotifyTrackId with IsNotFound = true represents a negative match cache hit.</summary>
 public class SpotifyTrackMatchEntity
 {
     public string MelodyId { get; set; } = string.Empty;
     public string SpotifyTrackId { get; set; } = string.Empty;
+    public bool IsNotFound { get; set; }
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

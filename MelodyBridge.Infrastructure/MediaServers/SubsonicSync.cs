@@ -284,11 +284,33 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
         }
     }
 
-    /// <summary>Stars liked songs (the Subsonic favorite heart).</summary>
+    /// <summary>Stars liked songs (the Subsonic favorite heart), skipping already-starred IDs.</summary>
     private async Task<bool> StarAsync(string baseUrl, string username, string password, List<string> likedIds, CancellationToken ct)
     {
-        var starred = 0;
-        foreach (var id in likedIds)
+        if (likedIds.Count == 0) return true;
+        var alreadyStarred = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            var starredRoot = await GetJsonAsync(AuthUrl(baseUrl, username, password, "getStarred2", ""), ct);
+            if (starredRoot.TryGetProperty("starred2", out var starred2)
+                && starred2.TryGetProperty("song", out var songs)
+                && songs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var song in songs.EnumerateArray())
+                {
+                    if (song.TryGetProperty("id", out var idProp) && idProp.GetString() is { Length: > 0 } existingId)
+                        alreadyStarred.Add(existingId);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Subsonic getStarred2 pre-check failed; proceeding to star all candidates");
+        }
+
+        var toStar = likedIds.Where(id => !alreadyStarred.Contains(id)).ToList();
+        var starred = alreadyStarred.Intersect(likedIds, StringComparer.Ordinal).Count();
+        foreach (var id in toStar)
         {
             try
             {
@@ -297,8 +319,8 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
             }
             catch (Exception ex) { _logger.LogDebug(ex, "Subsonic star failed for {id}", id); }
         }
-        if (likedIds.Count > 0)
-            _logger.LogInformation("Starred {Starred}/{Total} liked songs on the Subsonic server", starred, likedIds.Count);
+        if (toStar.Count > 0)
+            _logger.LogInformation("Starred {Starred}/{Total} liked songs on the Subsonic server ({Skipped} already starred)", starred, likedIds.Count, likedIds.Count - toStar.Count);
         return starred >= likedIds.Count;
     }
 

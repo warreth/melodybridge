@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using MelodyBridge.Core;
 using MelodyBridge.Infrastructure.Accounts;
 using MelodyBridge.Infrastructure.Data;
@@ -24,12 +26,20 @@ public sealed record SpotifyWriteBackResult(
     string Summary,
     string? Error);
 
+/// <summary>Auto-detected sole Spotify playlist source for zero-API write-back defaults.</summary>
+public sealed record SpotifySoleSourceInfo(
+    string SpotifyPlaylistId,
+    string DisplayName,
+    string SourceUrl);
+
 /// <summary>Outcome of a scheduled or manual sweep across enabled Spotify write-back targets.</summary>
 public sealed record SpotifyWriteBackCycleResult(
     int Pushed,
     int Blocked,
     int Failed,
-    int SkippedNoCookie);
+    int SkippedNoCookie,
+    int SkippedUnchanged = 0,
+    bool RateLimited = false);
 
 /// <summary>
 /// Strictly opt-in 2-way write-back that pushes a MelodyBridge playlist or Liked Songs
@@ -41,6 +51,13 @@ public sealed class SpotifyWriteBackService
 {
     public const int BulkDeleteMaxAbsolute = 50;
     public const double BulkDeleteMaxFraction = 0.25;
+    public const int DefaultPushIntervalMinutes = 1440;
+    public static readonly TimeSpan NegativeCacheTtl = TimeSpan.FromDays(7);
+    public static readonly TimeSpan MirrorPeriodicRefreshInterval = TimeSpan.FromDays(7);
+
+    /// <summary>Optional pause between targets during scheduled sweeps (set to zero in tests).</summary>
+    internal TimeSpan InterTargetJitterMin { get; set; } = TimeSpan.FromSeconds(1);
+    internal TimeSpan InterTargetJitterMax { get; set; } = TimeSpan.FromSeconds(3);
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.Ordinal);
 
@@ -68,7 +85,121 @@ public sealed class SpotifyWriteBackService
         => _client.HasCookieAsync(ct);
 
     public Task<IReadOnlyList<SpotifyOwnedPlaylist>> GetOwnedPlaylistsAsync(CancellationToken ct = default)
-        => _client.GetOwnedPlaylistsAsync(ct);
+        => _client.GetOwnedPlaylistsAsync(forceRefresh: false, ct);
+
+    public Task<IReadOnlyList<SpotifyOwnedPlaylist>> GetOwnedPlaylistsAsync(
+        bool forceRefresh, CancellationToken ct = default)
+        => _client.GetOwnedPlaylistsAsync(forceRefresh, ct);
+
+    /// <summary>Returns the owned Spotify playlist whose name matches the MelodyBridge playlist name.</summary>
+    public static SpotifyOwnedPlaylist? FindMatchingOwnedPlaylist(
+        string? playlistName, IReadOnlyList<SpotifyOwnedPlaylist> owned)
+    {
+        var wanted = playlistName?.Trim();
+        if (string.IsNullOrEmpty(wanted) || owned.Count == 0)
+            return null;
+        return owned.FirstOrDefault(p =>
+            string.Equals(p.Name?.Trim(), wanted, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Returns all saved Spotify write-back targets keyed by MelodyBridge playlist id.</summary>
+    public async Task<Dictionary<string, SpotifyWriteBackTargetEntity>> GetAllTargetsAsync(
+        CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await db.SpotifyWriteBackTargets.AsNoTracking()
+            .ToDictionaryAsync(t => t.PlaylistEntityId, StringComparer.Ordinal, ct);
+    }
+
+    /// <summary>Detects if a playlist's sole pull source is a Spotify playlist (zero API calls).</summary>
+    public async Task<SpotifySoleSourceInfo?> DetectSoleSpotifyPlaylistSourceAsync(
+        string playlistId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var playlist = await db.Playlists.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == playlistId, ct);
+        if (playlist is null || playlist.IsSystem || playlist.IsManualImport)
+            return null;
+
+        var rows = await db.PlaylistSources.AsNoTracking()
+            .Where(s => s.PlaylistEntityId == playlistId && !s.SourceUrl.StartsWith("media:"))
+            .ToListAsync(ct);
+        return ResolveSoleSpotifySource(playlist, rows);
+    }
+
+    /// <summary>Batch-detects sole Spotify playlist sources across all eligible playlists (zero API calls).</summary>
+    public async Task<Dictionary<string, SpotifySoleSourceInfo>> GetSoleSpotifyPlaylistSourcesAsync(
+        CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var playlists = await db.Playlists.AsNoTracking()
+            .Where(p => !p.IsSystemDownloads && !p.IsSystemLiked)
+            .ToListAsync(ct);
+        var sourcesByPlaylist = (await db.PlaylistSources.AsNoTracking()
+                .Where(s => !s.SourceUrl.StartsWith("media:"))
+                .ToListAsync(ct))
+            .GroupBy(s => s.PlaylistEntityId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<PlaylistSourceEntity>)g.ToList(), StringComparer.Ordinal);
+
+        var result = new Dictionary<string, SpotifySoleSourceInfo>(StringComparer.Ordinal);
+        foreach (var pl in playlists)
+        {
+            if (pl.IsManualImport) continue;
+            var rows = sourcesByPlaylist.TryGetValue(pl.Id, out var list)
+                ? list
+                : Array.Empty<PlaylistSourceEntity>();
+            var info = ResolveSoleSpotifySource(pl, rows);
+            if (info is not null)
+                result[pl.Id] = info;
+        }
+        return result;
+    }
+
+    private static SpotifySoleSourceInfo? ResolveSoleSpotifySource(
+        PlaylistEntity playlist, IReadOnlyList<PlaylistSourceEntity> nonMediaSources)
+    {
+        if (nonMediaSources.Count > 1)
+            return null;
+
+        string? provider;
+        string? sourceUrl;
+        string? displayName;
+        if (nonMediaSources.Count == 1)
+        {
+            var src = nonMediaSources[0];
+            provider = src.Provider;
+            sourceUrl = src.SourceUrl;
+            displayName = string.IsNullOrWhiteSpace(src.DisplayName) ? playlist.Name : src.DisplayName;
+        }
+        else
+        {
+            if (playlist.SourcePlatform != Platform.Spotify)
+                return null;
+            provider = "spotify";
+            sourceUrl = playlist.SourceUrl;
+            displayName = playlist.Name;
+        }
+
+        if (!string.Equals(provider, "spotify", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (string.IsNullOrWhiteSpace(sourceUrl))
+            return null;
+        if (sourceUrl.Equals("spotify:liked", StringComparison.OrdinalIgnoreCase)
+            || sourceUrl.Equals("spotify:web-liked", StringComparison.OrdinalIgnoreCase)
+            || sourceUrl.Contains(":liked", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var id = SpotifyWebWriteClient.ParseSpotifyPlaylistId(sourceUrl)
+            ?? (playlist.SourcePlatform == Platform.Spotify
+                ? SpotifyWebWriteClient.ParseSpotifyPlaylistId(playlist.ExternalId)
+                : null);
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+
+        return new SpotifySoleSourceInfo(id, displayName ?? playlist.Name, sourceUrl);
+    }
 
     public async Task<int> GetEnabledCountAsync(CancellationToken ct = default)
     {
@@ -94,7 +225,7 @@ public sealed class SpotifyWriteBackService
         string pushMode,
         bool allowLargeRemovals = false,
         bool autoPushEnabled = true,
-        int pushIntervalMinutes = 60,
+        int pushIntervalMinutes = DefaultPushIntervalMinutes,
         CancellationToken ct = default)
     {
         return await SqliteDatabase.RetryBusyAsync(async () =>
@@ -159,16 +290,16 @@ public sealed class SpotifyWriteBackService
 
     public Task<SpotifyWriteBackResult> PreviewAsync(
         string playlistId, CancellationToken ct = default)
-        => RunCoreAsync(playlistId, dryRun: true, allowLargeRemovalsOnce: false, ct);
+        => RunCoreAsync(playlistId, dryRun: true, allowLargeRemovalsOnce: false, isScheduled: false, ct);
 
     public Task<SpotifyWriteBackResult> PushAsync(
         string playlistId, bool allowLargeRemovalsOnce = false, CancellationToken ct = default)
-        => RunCoreAsync(playlistId, dryRun: false, allowLargeRemovalsOnce, ct);
+        => RunCoreAsync(playlistId, dryRun: false, allowLargeRemovalsOnce, isScheduled: false, ct);
 
     /// <summary>
     /// Pushes all enabled Spotify write-back targets whose schedule interval has elapsed
     /// (or every enabled target when <paramref name="forceAll"/> is true). Never overrides
-    /// bulk-deletion safety guards automatically.
+    /// bulk-deletion safety guards automatically. Stops the cycle early on HTTP 429.
     /// </summary>
     public async Task<SpotifyWriteBackCycleResult> PushDueTargetsAsync(
         CancellationToken ct = default, bool forceAll = false)
@@ -192,6 +323,9 @@ public sealed class SpotifyWriteBackService
         var pushed = 0;
         var blocked = 0;
         var failed = 0;
+        var skippedUnchanged = 0;
+        var rateLimited = false;
+        var attemptedAny = false;
 
         foreach (var target in enabledTargets)
         {
@@ -208,8 +342,29 @@ public sealed class SpotifyWriteBackService
                     continue;
             }
 
-            var res = await PushAsync(target.PlaylistEntityId, allowLargeRemovalsOnce: false, ct);
-            if (res.Succeeded)
+            if (attemptedAny && InterTargetJitterMax > TimeSpan.Zero)
+            {
+                var minMs = Math.Max(0, (int)InterTargetJitterMin.TotalMilliseconds);
+                var maxMs = Math.Max(minMs, (int)InterTargetJitterMax.TotalMilliseconds);
+                var pauseMs = maxMs > minMs ? Random.Shared.Next(minMs, maxMs + 1) : minMs;
+                if (pauseMs > 0)
+                    await Task.Delay(pauseMs, ct);
+            }
+            attemptedAny = true;
+
+            var res = await RunCoreAsync(
+                target.PlaylistEntityId, dryRun: false, allowLargeRemovalsOnce: false, isScheduled: !forceAll, ct);
+            if (res.Error is { Length: > 0 } err
+                && err.Contains("rate limit (HTTP 429)", StringComparison.OrdinalIgnoreCase))
+            {
+                failed++;
+                rateLimited = true;
+                _logger.LogWarning("Spotify write-back cycle paused early after HTTP 429 on playlist {Playlist}", target.PlaylistEntityId);
+                break;
+            }
+            if (res.Summary.StartsWith("Skipped:", StringComparison.Ordinal))
+                skippedUnchanged++;
+            else if (res.Succeeded)
                 pushed++;
             else if (res.BlockedBySafetyGuard)
                 blocked++;
@@ -217,7 +372,7 @@ public sealed class SpotifyWriteBackService
                 failed++;
         }
 
-        return new SpotifyWriteBackCycleResult(pushed, blocked, failed, 0);
+        return new SpotifyWriteBackCycleResult(pushed, blocked, failed, 0, skippedUnchanged, rateLimited);
     }
 
     /// <summary>Best-effort automatic push immediately after a playlist pull finishes.</summary>
@@ -236,6 +391,7 @@ public sealed class SpotifyWriteBackService
         string playlistId,
         bool dryRun,
         bool allowLargeRemovalsOnce,
+        bool isScheduled,
         CancellationToken ct)
     {
         var gate = GateFor(playlistId);
@@ -246,7 +402,9 @@ public sealed class SpotifyWriteBackService
             SpotifyWriteBackTargetEntity? target;
             List<TrackEntity> tracks;
             Dictionary<int, List<string>> sourceSpotifyIds;
-            Dictionary<string, string> cachedMatches;
+            Dictionary<string, SpotifyTrackMatchEntity> cachedMatches;
+            Dictionary<string, string> crossPlaylistByMelody;
+            Dictionary<string, string> crossPlaylistByIsrc;
 
             await using (var db = await _dbFactory.CreateDbContextAsync(ct))
             {
@@ -285,6 +443,35 @@ public sealed class SpotifyWriteBackService
                     .ThenBy(t => t.Id)
                     .ToListAsync(ct);
 
+                var currentFingerprint = ComputeLocalFingerprint(tracks, target);
+                if (isScheduled && !dryRun && !string.IsNullOrWhiteSpace(target.LastLocalFingerprint)
+                    && string.Equals(target.LastStatus, "succeeded", StringComparison.Ordinal)
+                    && string.Equals(target.LastLocalFingerprint, currentFingerprint, StringComparison.Ordinal))
+                {
+                    var isMirror = string.Equals(target.PushMode, "Mirror", StringComparison.OrdinalIgnoreCase);
+                    var freshEnough = !isMirror
+                        || (target.LastPushedAt is { } lp && DateTime.UtcNow - lp < MirrorPeriodicRefreshInterval);
+                    if (freshEnough)
+                    {
+                        await StampSkippedAttemptAsync(playlistId, ct);
+                        return new SpotifyWriteBackResult(
+                            Succeeded: true,
+                            DryRun: false,
+                            BlockedBySafetyGuard: false,
+                            RequiresBulkDeleteConfirm: false,
+                            SpotifyPlaylistId: target.SpotifyPlaylistId,
+                            SpotifyPlaylistName: target.SpotifyPlaylistName,
+                            LocalTotal: tracks.Count,
+                            ResolvedCount: Math.Max(0, tracks.Count - target.LastUnresolvedCount),
+                            RemoteTotal: 0,
+                            AddedCount: 0,
+                            RemovedCount: 0,
+                            UnresolvedTracks: Array.Empty<string>(),
+                            Summary: "Skipped: no local changes since last push",
+                            Error: null);
+                    }
+                }
+
                 var trackIds = tracks.Select(t => t.Id).ToList();
                 var spotifySources = await db.PlaylistSources.AsNoTracking()
                     .Where(s => s.PlaylistEntityId == playlistId && s.Provider == "spotify")
@@ -318,16 +505,47 @@ public sealed class SpotifyWriteBackService
                     .Distinct(StringComparer.Ordinal)
                     .ToList();
                 cachedMatches = melodies.Count == 0
-                    ? new Dictionary<string, string>(StringComparer.Ordinal)
+                    ? new Dictionary<string, SpotifyTrackMatchEntity>(StringComparer.Ordinal)
                     : await db.SpotifyTrackMatches.AsNoTracking()
                         .Where(m => melodies.Contains(m.MelodyId))
-                        .ToDictionaryAsync(m => m.MelodyId, m => m.SpotifyTrackId, StringComparer.Ordinal, ct);
+                        .ToDictionaryAsync(m => m.MelodyId, StringComparer.Ordinal, ct);
+
+                // Cross-playlist reuse: find known Spotify track IDs from any other playlist
+                // by MelodyId or normalized ISRC before spending live Spotify search calls.
+                crossPlaylistByMelody = new Dictionary<string, string>(StringComparer.Ordinal);
+                crossPlaylistByIsrc = new Dictionary<string, string>(StringComparer.Ordinal);
+                var isrcs = tracks
+                    .Select(t => MelodyIds.NormalizeIsrc(t.Isrc))
+                    .Where(i => i.Length > 0)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                if (melodies.Count > 0 || isrcs.Count > 0)
+                {
+                    var otherSpotifyTracks = await db.Tracks.AsNoTracking()
+                        .Where(t => t.ExternalPlatform == nameof(Platform.Spotify)
+                            && t.ExternalId != null
+                            && ((t.MelodyId != null && melodies.Contains(t.MelodyId))
+                                || (t.Isrc != null && isrcs.Contains(t.Isrc))))
+                        .Select(t => new { t.MelodyId, t.Isrc, t.ExternalId })
+                        .ToListAsync(ct);
+                    foreach (var row in otherSpotifyTracks)
+                    {
+                        var parsed = SpotifyWebWriteClient.ParseSpotifyTrackId(row.ExternalId);
+                        if (parsed is null) continue;
+                        if (!string.IsNullOrWhiteSpace(row.MelodyId))
+                            crossPlaylistByMelody.TryAdd(row.MelodyId, parsed);
+                        var normIsrc = MelodyIds.NormalizeIsrc(row.Isrc);
+                        if (normIsrc.Length > 0)
+                            crossPlaylistByIsrc.TryAdd(normIsrc, parsed);
+                    }
+                }
             }
 
             var desiredOrder = new List<string>();
             var seenDesired = new HashSet<string>(StringComparer.Ordinal);
             var unresolved = new List<string>();
-            var newCacheMatches = new Dictionary<string, string>(StringComparer.Ordinal);
+            var newCacheMatches = new Dictionary<string, (string SpotifyId, bool IsNotFound)>(StringComparer.Ordinal);
+            var nowUtc = DateTime.UtcNow;
 
             try
             {
@@ -335,6 +553,7 @@ public sealed class SpotifyWriteBackService
                 {
                     ct.ThrowIfCancellationRequested();
                     string? spotifyId = null;
+                    var negativeHit = false;
 
                     if (string.Equals(track.ExternalPlatform, nameof(Platform.Spotify), StringComparison.OrdinalIgnoreCase)
                         && !string.IsNullOrWhiteSpace(track.ExternalId))
@@ -346,17 +565,42 @@ public sealed class SpotifyWriteBackService
                         spotifyId = fromClaim[0];
 
                     if (spotifyId is null && !string.IsNullOrWhiteSpace(track.MelodyId)
-                        && cachedMatches.TryGetValue(track.MelodyId, out var cachedId))
+                        && cachedMatches.TryGetValue(track.MelodyId, out var cachedRow))
                     {
-                        spotifyId = cachedId;
+                        if (!cachedRow.IsNotFound && !string.IsNullOrWhiteSpace(cachedRow.SpotifyTrackId))
+                            spotifyId = cachedRow.SpotifyTrackId;
+                        else if (cachedRow.IsNotFound && nowUtc - cachedRow.UpdatedAt < NegativeCacheTtl)
+                            negativeHit = true;
+                    }
+
+                    if (spotifyId is null && !string.IsNullOrWhiteSpace(track.MelodyId)
+                        && crossPlaylistByMelody.TryGetValue(track.MelodyId, out var crossByMelody))
+                    {
+                        spotifyId = crossByMelody;
+                        newCacheMatches[track.MelodyId] = (spotifyId, false);
                     }
 
                     if (spotifyId is null)
                     {
+                        var normIsrc = MelodyIds.NormalizeIsrc(track.Isrc);
+                        if (normIsrc.Length > 0 && crossPlaylistByIsrc.TryGetValue(normIsrc, out var crossByIsrc))
+                        {
+                            spotifyId = crossByIsrc;
+                            if (!string.IsNullOrWhiteSpace(track.MelodyId))
+                                newCacheMatches[track.MelodyId] = (spotifyId, false);
+                        }
+                    }
+
+                    if (spotifyId is null && !negativeHit)
+                    {
                         spotifyId = await _client.SearchTrackIdAsync(
                             track.Isrc, track.Title, track.Artist, track.DurationMs, ct);
-                        if (spotifyId is not null && !string.IsNullOrWhiteSpace(track.MelodyId))
-                            newCacheMatches[track.MelodyId] = spotifyId;
+                        if (!string.IsNullOrWhiteSpace(track.MelodyId))
+                        {
+                            newCacheMatches[track.MelodyId] = spotifyId is not null
+                                ? (spotifyId, false)
+                                : (string.Empty, true);
+                        }
                     }
 
                     if (spotifyId is null)
@@ -490,7 +734,12 @@ public sealed class SpotifyWriteBackService
 
             var summary = BuildSummary(dryRun, toAdd.Count, toRemove.Count, unresolved.Count);
             if (!dryRun)
-                await RecordSuccessAsync(playlistId, targetPlaylistId, targetPlaylistName, toAdd.Count, toRemove.Count, unresolved.Count, summary, ct);
+            {
+                var updatedTarget = target;
+                updatedTarget.SpotifyPlaylistId = targetPlaylistId;
+                var fingerprint = ComputeLocalFingerprint(tracks, updatedTarget);
+                await RecordSuccessAsync(playlistId, targetPlaylistId, targetPlaylistName, toAdd.Count, toRemove.Count, unresolved.Count, summary, fingerprint, ct);
+            }
 
             return new SpotifyWriteBackResult(
                 Succeeded: true,
@@ -521,7 +770,7 @@ public sealed class SpotifyWriteBackService
     }
 
     private async Task PersistTrackMatchCacheAsync(
-        Dictionary<string, string> matches, CancellationToken ct)
+        Dictionary<string, (string SpotifyId, bool IsNotFound)> matches, CancellationToken ct)
     {
         try
         {
@@ -533,11 +782,12 @@ public sealed class SpotifyWriteBackService
                     .Where(m => keys.Contains(m.MelodyId))
                     .ToDictionaryAsync(m => m.MelodyId, StringComparer.Ordinal, ct);
                 var now = DateTime.UtcNow;
-                foreach (var (melodyId, spotifyId) in matches)
+                foreach (var (melodyId, entry) in matches)
                 {
                     if (existing.TryGetValue(melodyId, out var row))
                     {
-                        row.SpotifyTrackId = spotifyId;
+                        row.SpotifyTrackId = entry.SpotifyId;
+                        row.IsNotFound = entry.IsNotFound;
                         row.UpdatedAt = now;
                     }
                     else
@@ -545,7 +795,8 @@ public sealed class SpotifyWriteBackService
                         db.SpotifyTrackMatches.Add(new SpotifyTrackMatchEntity
                         {
                             MelodyId = melodyId,
-                            SpotifyTrackId = spotifyId,
+                            SpotifyTrackId = entry.SpotifyId,
+                            IsNotFound = entry.IsNotFound,
                             UpdatedAt = now,
                         });
                     }
@@ -557,6 +808,48 @@ public sealed class SpotifyWriteBackService
         catch
         {
             // Match caching is best-effort only.
+        }
+    }
+
+    private static string ComputeLocalFingerprint(
+        IReadOnlyList<TrackEntity> tracks, SpotifyWriteBackTargetEntity target)
+    {
+        var sb = new StringBuilder();
+        sb.Append(target.TargetMode).Append('|')
+          .Append(target.PushMode).Append('|')
+          .Append(target.SpotifyPlaylistId ?? string.Empty).Append('|')
+          .Append(tracks.Count).Append('\n');
+        foreach (var track in tracks)
+        {
+            sb.Append(track.Id).Append('|')
+              .Append(track.MelodyId ?? string.Empty).Append('|')
+              .Append(track.ExternalId ?? string.Empty).Append('|')
+              .Append(track.Isrc ?? string.Empty).Append('\n');
+        }
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(bytes);
+    }
+
+    private async Task StampSkippedAttemptAsync(string playlistId, CancellationToken ct)
+    {
+        try
+        {
+            await SqliteDatabase.RetryBusyAsync(async () =>
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync(ct);
+                var row = await db.SpotifyWriteBackTargets
+                    .FirstOrDefaultAsync(t => t.PlaylistEntityId == playlistId, ct);
+                if (row is not null)
+                {
+                    row.LastAttemptAt = DateTime.UtcNow;
+                    await db.SaveChangesAsync(ct);
+                }
+                return true;
+            }, ct: ct);
+        }
+        catch
+        {
+            // Best-effort stamp only.
         }
     }
 
@@ -587,6 +880,7 @@ public sealed class SpotifyWriteBackService
         int removed,
         int unresolved,
         string summary,
+        string localFingerprint,
         CancellationToken ct)
     {
         await SqliteDatabase.RetryBusyAsync(async () =>
@@ -602,6 +896,7 @@ public sealed class SpotifyWriteBackService
                     row.SpotifyPlaylistName = spotifyPlaylistName;
                 row.LastPushedAt = DateTime.UtcNow;
                 row.LastAttemptAt = DateTime.UtcNow;
+                row.LastLocalFingerprint = localFingerprint;
                 row.LastStatus = "succeeded";
                 row.LastSummary = summary;
                 row.LastError = null;

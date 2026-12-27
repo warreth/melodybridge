@@ -17,6 +17,12 @@ public sealed record SpotifyOwnedPlaylist(
     int TrackCount,
     bool IsPublic);
 
+/// <summary>Raised when Spotify continues returning HTTP 429 after retries.</summary>
+public sealed class SpotifyRateLimitedException : InvalidOperationException
+{
+    public SpotifyRateLimitedException(string message) : base(message) { }
+}
+
 /// <summary>Snapshot of tracks currently in a remote Spotify playlist or Liked Songs.</summary>
 public sealed record SpotifyRemoteTrackSet(
     HashSet<string> TrackIds,
@@ -53,22 +59,29 @@ public sealed class SpotifyWebWriteClient
     private readonly IEndpointCatalog? _endpoints;
     private readonly ILogger<SpotifyWebWriteClient> _logger;
     private readonly TimeSpan _requestDelay;
+    private readonly bool _useJitter;
+    private readonly object _ownedCacheLock = new();
+    private IReadOnlyList<SpotifyOwnedPlaylist>? _ownedCache;
+    private DateTime _ownedCacheAtUtc;
+    private static readonly TimeSpan OwnedPlaylistsCacheTtl = TimeSpan.FromMinutes(10);
 
     public SpotifyWebWriteClient(
         AccountTokenStore tokens,
         ILogger<SpotifyWebWriteClient> logger,
         IEndpointCatalog? endpoints = null,
-        SettingsStore? settingsStore = null)
+        SettingsStore? settingsStore = null,
+        SpotifyWebSession? session = null)
         : this(
             tokens,
-            new SpotifyWebSession(
+            session ?? new SpotifyWebSession(
                 SpotifyWebSession.CreateCookielessHttpClient(),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SpotifyWebSession>.Instance),
             SpotifyWebSession.CreateCookielessHttpClient(),
             logger,
             endpoints,
             settingsStore,
-            requestDelay: TimeSpan.FromMilliseconds(150))
+            requestDelay: TimeSpan.FromMilliseconds(250),
+            useJitter: true)
     {
     }
 
@@ -79,7 +92,8 @@ public sealed class SpotifyWebWriteClient
         ILogger<SpotifyWebWriteClient> logger,
         IEndpointCatalog? endpoints = null,
         SettingsStore? settingsStore = null,
-        TimeSpan? requestDelay = null)
+        TimeSpan? requestDelay = null,
+        bool useJitter = false)
     {
         _tokens = tokens;
         _session = session;
@@ -88,10 +102,19 @@ public sealed class SpotifyWebWriteClient
         _endpoints = endpoints;
         _settingsStore = settingsStore;
         _requestDelay = requestDelay ?? TimeSpan.Zero;
+        _useJitter = useJitter;
     }
 
-    /// <summary>Clears the cached Spotify web access token so the next request re-authenticates.</summary>
-    public void ForgetSession() => _session.ForgetToken();
+    /// <summary>Clears the cached Spotify web access token and playlist cache so the next request re-authenticates.</summary>
+    public void ForgetSession()
+    {
+        _session.ForgetToken();
+        lock (_ownedCacheLock)
+        {
+            _ownedCache = null;
+            _ownedCacheAtUtc = DateTime.MinValue;
+        }
+    }
 
     /// <summary>True when a non-empty sp_dc cookie is stored in AccountTokenStore or fallback settings.</summary>
     public async Task<bool> HasCookieAsync(CancellationToken ct = default)
@@ -149,8 +172,21 @@ public sealed class SpotifyWebWriteClient
         throw new InvalidOperationException("Spotify did not return the current user profile.");
     }
 
-    public async Task<IReadOnlyList<SpotifyOwnedPlaylist>> GetOwnedPlaylistsAsync(CancellationToken ct = default)
+    public Task<IReadOnlyList<SpotifyOwnedPlaylist>> GetOwnedPlaylistsAsync(CancellationToken ct = default)
+        => GetOwnedPlaylistsAsync(forceRefresh: false, ct);
+
+    public async Task<IReadOnlyList<SpotifyOwnedPlaylist>> GetOwnedPlaylistsAsync(
+        bool forceRefresh, CancellationToken ct = default)
     {
+        if (!forceRefresh)
+        {
+            lock (_ownedCacheLock)
+            {
+                if (_ownedCache is not null && DateTime.UtcNow - _ownedCacheAtUtc < OwnedPlaylistsCacheTtl)
+                    return _ownedCache;
+            }
+        }
+
         var userId = await GetCurrentUserIdAsync(ct);
         var owned = new List<SpotifyOwnedPlaylist>();
         var offset = 0;
@@ -193,6 +229,11 @@ public sealed class SpotifyWebWriteClient
             offset += page.Count;
         }
 
+        lock (_ownedCacheLock)
+        {
+            _ownedCache = owned;
+            _ownedCacheAtUtc = DateTime.UtcNow;
+        }
         return owned;
     }
 
@@ -542,6 +583,9 @@ public sealed class SpotifyWebWriteClient
             return null;
         }
 
+        string? bestId = null;
+        double bestScore = double.NegativeInfinity;
+
         foreach (var trackNode in decorated.EnumerateArray())
         {
             if (trackNode.ValueKind != JsonValueKind.Object) continue;
@@ -563,18 +607,36 @@ public sealed class SpotifyWebWriteClient
                 continue;
             }
 
+            var name = SpotifyWebGraphQl.StringField(trackNode, "name");
+            var candidateArtists = ExtractArtistNames(trackNode);
+            double score = 1.0;
+
             if (strictMeta)
             {
-                var name = SpotifyWebGraphQl.StringField(trackNode, "name");
                 if (!TitlesCompatible(expectedTitle, name)) continue;
-                var candidateArtists = ExtractArtistNames(trackNode);
                 if (!ArtistsCompatible(expectedArtist, candidateArtists)) continue;
+
+                var titleScore = FuzzyMatcher.Similarity(StripTitleNoise(expectedTitle), StripTitleNoise(name));
+                var artistScore = BestArtistSimilarity(expectedArtist, candidateArtists);
+                if (titleScore < 0.72 || artistScore < 0.65)
+                    continue;
+                score = titleScore * 0.6 + artistScore * 0.4;
             }
 
-            return id;
+            if (durationMs is > 0 && candidateDuration is > 0)
+            {
+                var diffMs = Math.Abs(durationMs.Value - candidateDuration.Value);
+                score += Math.Max(0, 0.25 - (diffMs / 40_000.0));
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestId = id;
+            }
         }
 
-        return null;
+        return bestId;
     }
 
     private async Task<JsonDocument> QueryGraphQlAsync(string jsonBody, CancellationToken ct)
@@ -640,7 +702,12 @@ public sealed class SpotifyWebWriteClient
         }
 
         if (_requestDelay > TimeSpan.Zero)
-            await Task.Delay(_requestDelay, ct);
+        {
+            var delay = _useJitter
+                ? _requestDelay + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 400))
+                : _requestDelay;
+            await Task.Delay(delay, ct);
+        }
 
         var rateLimitRetries = 0;
         for (var attempt = 0; attempt < 3; attempt++)
@@ -660,15 +727,21 @@ public sealed class SpotifyWebWriteClient
                 _session.ForgetToken();
                 continue;
             }
-            if ((int)response.StatusCode == 429 && rateLimitRetries < 2)
+            if ((int)response.StatusCode == 429)
             {
-                rateLimitRetries++;
-                var delaySeconds = 2 * rateLimitRetries;
-                if (response.Headers.RetryAfter?.Delta is { } delta)
-                    delaySeconds = (int)Math.Clamp(delta.TotalSeconds, 1, 15);
+                if (rateLimitRetries < 2)
+                {
+                    rateLimitRetries++;
+                    var delaySeconds = 2 * rateLimitRetries;
+                    if (response.Headers.RetryAfter?.Delta is { } delta)
+                        delaySeconds = (int)Math.Clamp(delta.TotalSeconds, 1, 20);
+                    response.Dispose();
+                    await Task.Delay(TimeSpan.FromSeconds(delaySeconds), ct);
+                    continue;
+                }
                 response.Dispose();
-                await Task.Delay(TimeSpan.FromSeconds(delaySeconds), ct);
-                continue;
+                _logger.LogWarning("Spotify write-back rate limited (429) on {Url}; backing off for this cycle", url);
+                throw new SpotifyRateLimitedException("Spotify rate limit (HTTP 429) reached; pausing write-back until the next cycle.");
             }
             if (!response.IsSuccessStatusCode)
             {
@@ -729,12 +802,65 @@ public sealed class SpotifyWebWriteClient
         return parts.Length > 0 ? parts[0].Trim() : artist.Trim();
     }
 
+    private static readonly Regex NoiseSuffixRegex = new(
+        @"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|remaster(?:ed)?(?:\s+\d{4})?|radio edit|single version|album version|explicit|clean|bonus track|deluxe(?:\s+edition)?)\b[^\)\]]*[\)\]]|\s+-\s+(?:remaster(?:ed)?(?:\s+\d{4})?|radio edit|single version|album version)\b.*$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex VariantMarkerRegex = new(
+        @"\b(remix|live|acoustic|instrumental|karaoke|sped up|slowed|demo|vip|bootleg|edit)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string StripTitleNoise(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return string.Empty;
+        var cleaned = NoiseSuffixRegex.Replace(title.Trim(), string.Empty).Trim();
+        return cleaned.Length > 0 ? cleaned : title.Trim();
+    }
+
+    private static double BestArtistSimilarity(string? expected, IReadOnlyList<string> candidates)
+    {
+        if (string.IsNullOrWhiteSpace(expected)) return 1.0;
+        var expectedParts = expected
+            .Split(new[] { ",", ";", " feat.", " ft.", "&", "/" }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => NormalizeToken(p))
+            .Where(p => p.Length > 0)
+            .ToList();
+        if (expectedParts.Count == 0) return 1.0;
+
+        var best = 0.0;
+        foreach (var part in expectedParts)
+        {
+            foreach (var cand in candidates)
+            {
+                var normCand = NormalizeToken(cand);
+                if (normCand.Length == 0) continue;
+                var sim = part == normCand ? 1.0 : FuzzyMatcher.Similarity(part, normCand);
+                if (sim > best) best = sim;
+            }
+        }
+        return best;
+    }
+
     private static bool TitlesCompatible(string? expected, string? candidate)
     {
-        var a = NormalizeToken(expected);
-        var b = NormalizeToken(candidate);
+        var a = NormalizeToken(StripTitleNoise(expected));
+        var b = NormalizeToken(StripTitleNoise(candidate));
         if (a.Length == 0 || b.Length == 0) return false;
-        return a == b || a.Contains(b, StringComparison.Ordinal) || b.Contains(a, StringComparison.Ordinal);
+
+        // Avoid matching a remix/live/acoustic version to an original (or vice versa).
+        var expVariant = VariantMarkerRegex.Match(expected ?? string.Empty);
+        var candVariant = VariantMarkerRegex.Match(candidate ?? string.Empty);
+        if (expVariant.Success != candVariant.Success)
+        {
+            // "radio edit" is stripped above, so allow if the only difference is radio edit.
+            var expIsRadioOnly = expVariant.Success && string.Equals(expVariant.Groups[1].Value, "edit", StringComparison.OrdinalIgnoreCase);
+            var candIsRadioOnly = candVariant.Success && string.Equals(candVariant.Groups[1].Value, "edit", StringComparison.OrdinalIgnoreCase);
+            if (!expIsRadioOnly && !candIsRadioOnly)
+                return false;
+        }
+
+        if (a == b) return true;
+        return FuzzyMatcher.Similarity(a, b) >= 0.72;
     }
 
     private static bool ArtistsCompatible(string? expected, IReadOnlyList<string> candidates)
@@ -742,13 +868,7 @@ public sealed class SpotifyWebWriteClient
         if (string.IsNullOrWhiteSpace(expected)) return true;
         var normExpected = NormalizeToken(PrimaryArtist(expected));
         if (normExpected.Length == 0) return true;
-        return candidates.Any(c =>
-        {
-            var normCandidate = NormalizeToken(c);
-            return normCandidate == normExpected
-                || normCandidate.Contains(normExpected, StringComparison.Ordinal)
-                || normExpected.Contains(normCandidate, StringComparison.Ordinal);
-        });
+        return BestArtistSimilarity(expected, candidates) >= 0.65;
     }
 
     private static string NormalizeToken(string? text)

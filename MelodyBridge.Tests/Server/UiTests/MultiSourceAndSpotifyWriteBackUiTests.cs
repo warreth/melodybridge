@@ -196,11 +196,15 @@ public class MultiSourceAndSpotifyWriteBackUiTests
         var pushBtn = cut.FindAll("button").First(b => b.TextContent.Contains("Push to Spotify now"));
         await cut.InvokeAsync(() => pushBtn.Click());
 
-        cut.WaitForAssertion(() =>
+        cut.WaitForState(() =>
+            cut.Markup.Contains("Bulk deletion blocked by safety guard")
+            && cut.Markup.Contains("Confirm and push removals once"),
+            TimeSpan.FromSeconds(10));
+        Assert.Multiple(() =>
         {
             Assert.That(cut.Markup, Does.Contain("Bulk deletion blocked by safety guard"));
             Assert.That(cut.Markup, Does.Contain("Confirm and push removals once"));
-        }, TimeSpan.FromSeconds(5));
+        });
     }
 
     [Test]
@@ -250,11 +254,12 @@ public class MultiSourceAndSpotifyWriteBackUiTests
         var previewBtn = cut.FindAll("button").First(b => b.TextContent.Contains("Preview changes"));
         await cut.InvokeAsync(() => previewBtn.Click());
 
-        cut.WaitForAssertion(() =>
+        cut.WaitForState(() => cut.Markup.Contains("Preview:"), TimeSpan.FromSeconds(10));
+        Assert.Multiple(() =>
         {
             Assert.That(cut.Markup, Does.Not.Contain("Configure Spotify write-back settings first"));
             Assert.That(cut.Markup, Does.Contain("Preview:"));
-        }, TimeSpan.FromSeconds(5));
+        });
     }
 
     private sealed class FakeBulkBlockHttp : HttpMessageHandler

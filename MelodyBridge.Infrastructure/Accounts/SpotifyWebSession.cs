@@ -62,7 +62,7 @@ public class SpotifyWebSession
     /// Spotify's open.spotify.com HEAD/GET endpoints emit anonymous Set-Cookie headers
     /// that poison a default CookieContainer and override explicit Cookie headers.
     /// </summary>
-    internal static HttpClient CreateCookielessHttpClient(TimeSpan? timeout = null)
+    public static HttpClient CreateCookielessHttpClient(TimeSpan? timeout = null)
         => new(new HttpClientHandler { UseCookies = false })
         {
             Timeout = timeout ?? TimeSpan.FromSeconds(30),

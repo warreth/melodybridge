@@ -11,6 +11,35 @@ using Microsoft.Extensions.Logging;
 
 namespace MelodyBridge.Infrastructure.Services;
 
+/// <summary>One media server binding connecting a local playlist to a server list.</summary>
+public sealed record TwoWaySyncBinding(
+    string PlaylistId,
+    string ConnectionId,
+    string ConnectionName,
+    string ConnectionKind,
+    string ServerPlaylistName);
+
+/// <summary>Read-only preview outcome for one playlist on one media server connection.</summary>
+public sealed record TwoWaySyncPreviewItem(
+    string PlaylistId,
+    string PlaylistName,
+    string ConnectionName,
+    string ServerPlaylistName,
+    int ToAddCount,
+    int ToRemoveCount,
+    IReadOnlyList<string> ToAddLabels,
+    IReadOnlyList<string> ToRemoveLabels,
+    bool Complete,
+    bool SkippedUnchanged,
+    string? Error);
+
+/// <summary>Summary returned by an on-demand read-back poll.</summary>
+public sealed record TwoWaySyncPollResult(
+    int PlaylistsChecked,
+    int Added,
+    int Removed,
+    IReadOnlyList<string> Warnings);
+
 /// <summary>
 /// The 2-way half of a published playlist: reads favorites and playlist
 /// items from a media server, adds unseen tracks locally with
@@ -78,6 +107,216 @@ public sealed class TwoWaySyncService
     /// <summary>True while a poll (scheduled or manual) holds the poll gate.</summary>
     public static bool IsRunning => PollGate.CurrentCount == 0;
 
+    /// <summary>Returns the Jellyfin and Subsonic/Navidrome sync-job bindings for playlists.</summary>
+    public async Task<IReadOnlyList<TwoWaySyncBinding>> GetPublishBindingsAsync(
+        CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var profiles = await _profiles.GetAllAsync(ct);
+        var jobs = await db.SyncJobs.AsNoTracking().ToListAsync(ct);
+        var publishProfiles = await _publishProfiles.GetAllAsync(ct);
+        var connections = BuildConnections(profiles, jobs);
+        if (connections.Count == 0) return Array.Empty<TwoWaySyncBinding>();
+
+        var result = new List<TwoWaySyncBinding>();
+        foreach (var job in jobs)
+        {
+            if (job.SourceId is not { Length: > 0 } playlistId) continue;
+            var domain = SyncJobMapping.MapToDomain(job, publishProfiles);
+            foreach (var target in domain.Targets)
+            {
+                if (target.Kind is not (OutputTargetType.JellyfinApi or OutputTargetType.SubsonicApi))
+                    continue;
+                var kind = target.Kind == OutputTargetType.JellyfinApi
+                    ? MediaServerKinds.Jellyfin
+                    : MediaServerKinds.Subsonic;
+                var connection = FindConnection(target.ProfileId, job, kind, connections);
+                if (connection is null) continue;
+                var name = string.IsNullOrWhiteSpace(target.PlaylistName) ? job.Name : target.PlaylistName;
+                if (!string.IsNullOrWhiteSpace(name))
+                    result.Add(new TwoWaySyncBinding(playlistId, connection.Id, connection.Name, connection.Kind, name));
+            }
+        }
+        return result
+            .DistinctBy(b => (b.PlaylistId, b.ConnectionId, b.ServerPlaylistName))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Strictly read-only preview of what two-way sync would add or remove from
+    /// connected media servers. Never writes to SQLite, downloads, or scans.
+    /// </summary>
+    public async Task<IReadOnlyList<TwoWaySyncPreviewItem>> PreviewAsync(
+        string? playlistId = null, CancellationToken ct = default)
+    {
+        List<PlaylistEntity> playlists;
+        List<MediaServerProfile> connections;
+        List<(PlaylistEntity Playlist, string ConnectionId, string ServerPlaylistName)> published;
+        Dictionary<string, ServerPathMap> pathMaps;
+        Dictionary<string, LikedPlaylistConnectionEntity> likedConnections;
+
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            var query = db.Playlists.AsNoTracking().Where(p => !p.IsSystemDownloads);
+            if (!string.IsNullOrWhiteSpace(playlistId))
+                query = query.Where(p => p.Id == playlistId);
+            playlists = (await query.ToListAsync(ct))
+                .Where(p => !p.IsManualImport)
+                .ToList();
+            if (playlists.Count == 0) return Array.Empty<TwoWaySyncPreviewItem>();
+
+            var likedRows = await db.LikedPlaylistConnections.AsNoTracking()
+                .Where(connection => connection.PlaylistEntityId == SystemPlaylists.LikedId)
+                .ToListAsync(ct);
+            likedConnections = likedRows.ToDictionary(
+                connection => connection.MediaServerProfileId,
+                connection => connection, StringComparer.Ordinal);
+
+            var profiles = await _profiles.GetAllAsync(ct);
+            var jobs = await db.SyncJobs.AsNoTracking().ToListAsync(ct);
+            var publishProfiles = await _publishProfiles.GetAllAsync(ct);
+            connections = BuildConnections(profiles, jobs);
+            if (connections.Count == 0) return Array.Empty<TwoWaySyncPreviewItem>();
+
+            pathMaps = BuildPathMaps(connections, publishProfiles);
+            published = new();
+            foreach (var job in jobs)
+            {
+                if (job.SourceId is not { Length: > 0 } jobPlaylistId) continue;
+                var playlist = playlists.FirstOrDefault(p =>
+                    string.Equals(p.Id, jobPlaylistId, StringComparison.Ordinal));
+                if (playlist is null) continue;
+                var domain = SyncJobMapping.MapToDomain(job, publishProfiles);
+                foreach (var target in domain.Targets)
+                {
+                    if (target.Kind is not (OutputTargetType.JellyfinApi or OutputTargetType.SubsonicApi))
+                        continue;
+                    var kind = target.Kind == OutputTargetType.JellyfinApi
+                        ? MediaServerKinds.Jellyfin
+                        : MediaServerKinds.Subsonic;
+                    var connection = FindConnection(target.ProfileId, job, kind, connections);
+                    if (connection is null) continue;
+                    var name = string.IsNullOrWhiteSpace(target.PlaylistName) ? job.Name : target.PlaylistName;
+                    if (!string.IsNullOrWhiteSpace(name))
+                        published.Add((playlist, connection.Id, name));
+                }
+            }
+        }
+
+        var items = new List<TwoWaySyncPreviewItem>();
+        var states = new Dictionary<string, PlaylistPollState>(StringComparer.Ordinal);
+        var likedPlaylists = playlists.Where(IsLikedPlaylist).ToList();
+
+        foreach (var connection in connections)
+        {
+            ct.ThrowIfCancellationRequested();
+            var reader = _readers.For(connection.Kind);
+            if (reader is null) continue;
+            var userId = await UserIdForAsync(connection, ct);
+            var mediaConnection = new MediaServerConnection(connection.BaseUrl, connection.ApiKey, userId);
+            var pathMap = pathMaps.TryGetValue(connection.Id, out var map) ? map : ServerPathMap.Empty;
+
+            foreach (var liked in likedPlaylists)
+            {
+                if (liked.IsSystemLiked
+                    && !(likedConnections.TryGetValue(connection.Id, out var setting) && setting.TwoWaySyncEnabled)
+                    && string.IsNullOrWhiteSpace(playlistId))
+                {
+                    continue;
+                }
+                try
+                {
+                    var state = await GetStateAsync(liked, states, ct);
+                    if (state is null) continue;
+                    var read = await reader.ReadFavoritesAsync(mediaConnection, ct);
+                    var toAdd = new List<string>();
+                    foreach (var track in DeduplicateServerTracks(read.Tracks))
+                    {
+                        if (string.IsNullOrWhiteSpace(track.Title)) continue;
+                        var extMelody = MelodyIds.ForExternal(track.RecordingMbid, track.Isrc, track.Artist, track.Title, track.Duration);
+                        var mappedPath = pathMap.ToApp(track.Path);
+                        if (state.Find(track, extMelody, mappedPath) is null)
+                            toAdd.Add(FormatServerTrackLabel(track));
+                    }
+                    var toRemove = new List<string>();
+                    if (read.Complete && liked.IsSystemLiked)
+                    {
+                        var serverSourceUrl = $"media:{connection.Kind.ToLowerInvariant()}:{connection.Id}:favorites";
+                        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+                        var sourceId = await db.PlaylistSources.AsNoTracking()
+                            .Where(s => s.PlaylistEntityId == liked.Id && s.SourceUrl == serverSourceUrl)
+                            .Select(s => s.Id)
+                            .FirstOrDefaultAsync(ct);
+                        if (sourceId is not null)
+                        {
+                            var linked = (await db.PlaylistTrackSources.AsNoTracking()
+                                    .Where(l => l.PlaylistSourceId == sourceId)
+                                    .Select(l => l.TrackId)
+                                    .ToListAsync(ct))
+                                .ToHashSet();
+                            var serverIndex = ServerTrackIndex.Build(read.Tracks, pathMap);
+                            foreach (var row in state.Rows.Where(r => linked.Contains(r.Id) && !serverIndex.Has(r)))
+                                toRemove.Add(FormatLocalTrackLabel(row));
+                        }
+                    }
+                    items.Add(new TwoWaySyncPreviewItem(
+                        liked.Id, liked.Name, connection.Name, "Favorites",
+                        toAdd.Count, toRemove.Count,
+                        toAdd.Take(25).ToList(), toRemove.Take(25).ToList(),
+                        read.Complete, SkippedUnchanged: false, Error: null));
+                }
+                catch (Exception ex)
+                {
+                    items.Add(new TwoWaySyncPreviewItem(
+                        liked.Id, liked.Name, connection.Name, "Favorites",
+                        0, 0, Array.Empty<string>(), Array.Empty<string>(),
+                        Complete: false, SkippedUnchanged: false, Error: ex.Message));
+                }
+            }
+
+            foreach (var (playlist, connectionId, serverName) in published
+                         .Where(e => string.Equals(e.ConnectionId, connection.Id, StringComparison.Ordinal))
+                         .DistinctBy(e => (e.Playlist.Id, e.ServerPlaylistName)))
+            {
+                try
+                {
+                    var state = await GetStateAsync(playlist, states, ct);
+                    if (state is null) continue;
+                    var read = await reader.ReadPlaylistAsync(mediaConnection, serverName, ct);
+                    var toAdd = new List<string>();
+                    foreach (var track in DeduplicateServerTracks(read.Tracks))
+                    {
+                        if (string.IsNullOrWhiteSpace(track.Title)) continue;
+                        var extMelody = MelodyIds.ForExternal(track.RecordingMbid, track.Isrc, track.Artist, track.Title, track.Duration);
+                        var mappedPath = pathMap.ToApp(track.Path);
+                        if (state.Find(track, extMelody, mappedPath) is null)
+                            toAdd.Add(FormatServerTrackLabel(track));
+                    }
+                    var toRemove = new List<string>();
+                    if (read.Complete)
+                    {
+                        var serverIndex = ServerTrackIndex.Build(read.Tracks, pathMap);
+                        foreach (var row in state.Rows.Where(r => string.Equals(r.Origin, TrackOrigins.MediaServer, StringComparison.Ordinal) && !serverIndex.Has(r)))
+                            toRemove.Add(FormatLocalTrackLabel(row));
+                    }
+                    items.Add(new TwoWaySyncPreviewItem(
+                        playlist.Id, playlist.Name, connection.Name, serverName,
+                        toAdd.Count, toRemove.Count,
+                        toAdd.Take(25).ToList(), toRemove.Take(25).ToList(),
+                        read.Complete, SkippedUnchanged: false, Error: null));
+                }
+                catch (Exception ex)
+                {
+                    items.Add(new TwoWaySyncPreviewItem(
+                        playlist.Id, playlist.Name, connection.Name, serverName,
+                        0, 0, Array.Empty<string>(), Array.Empty<string>(),
+                        Complete: false, SkippedUnchanged: false, Error: ex.Message));
+                }
+            }
+        }
+        return items;
+    }
+
     /// <summary>One poll over every enabled connection and playlist.</summary>
     public async Task PollAsync(CancellationToken ct = default)
     {
@@ -85,7 +324,7 @@ public sealed class TwoWaySyncService
         if (!await PollGate.WaitAsync(0, ct)) return;
         try
         {
-            await PollCoreAsync(ct);
+            await PollCoreAsync(onlyPlaylistId: null, bypassGlobalCheck: false, ct);
         }
         finally
         {
@@ -93,23 +332,49 @@ public sealed class TwoWaySyncService
         }
     }
 
-    private async Task PollCoreAsync(CancellationToken ct)
+    /// <summary>Runs an explicit read-back poll for a single playlist on demand.</summary>
+    public async Task<TwoWaySyncPollResult> PollPlaylistAsync(
+        string playlistId, CancellationToken ct = default)
     {
+        await PollGate.WaitAsync(ct);
+        try
+        {
+            return await PollCoreAsync(onlyPlaylistId: playlistId, bypassGlobalCheck: true, ct);
+        }
+        finally
+        {
+            PollGate.Release();
+        }
+    }
+
+    private async Task<TwoWaySyncPollResult> PollCoreAsync(
+        string? onlyPlaylistId, bool bypassGlobalCheck, CancellationToken ct)
+    {
+        var warnings = new List<string>();
+        var playlistsChecked = 0;
+        var addedTotal = 0;
+        var removedTotal = 0;
+
         List<PlaylistEntity> playlists;
         List<MediaServerProfile> connections;
         List<(PlaylistEntity Playlist, string ConnectionId, string ServerPlaylistName)> published;
         Dictionary<string, ServerPathMap> pathMaps;
         Dictionary<string, LikedPlaylistConnectionEntity> likedConnections;
-        LocalLibraryIndex library;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
-            playlists = (await db.Playlists.AsNoTracking()
-                    .Where(p => (p.TwoWaySyncEnabled || p.IsSystemLiked)
-                        && !p.IsSystemDownloads)
-                    .ToListAsync(ct))
-                .Where(p => !p.IsManualImport)
+            var query = db.Playlists.AsNoTracking().Where(p => !p.IsSystemDownloads);
+            if (!string.IsNullOrWhiteSpace(onlyPlaylistId))
+            {
+                query = query.Where(p => p.Id == onlyPlaylistId);
+            }
+            else
+            {
+                query = query.Where(p => p.TwoWaySyncEnabled || p.IsSystemLiked);
+            }
+            playlists = (await query.ToListAsync(ct))
+                .Where(p => !p.IsManualImport && (bypassGlobalCheck || p.TwoWaySyncEnabled || p.IsSystemLiked))
                 .ToList();
-            if (playlists.Count == 0) return;
+            if (playlists.Count == 0) return new TwoWaySyncPollResult(0, 0, 0, warnings);
 
             // The built-in Liked Songs playlist is polled only for the
             // media connections whose favorite sync is switched on.
@@ -124,7 +389,7 @@ public sealed class TwoWaySyncService
             var jobs = await db.SyncJobs.AsNoTracking().ToListAsync(ct);
             var publishProfiles = await _publishProfiles.GetAllAsync(ct);
             connections = BuildConnections(profiles, jobs);
-            if (connections.Count == 0) return;
+            if (connections.Count == 0) return new TwoWaySyncPollResult(0, 0, 0, warnings);
 
             pathMaps = BuildPathMaps(connections, publishProfiles);
             published = new();
@@ -151,8 +416,17 @@ public sealed class TwoWaySyncService
                         published.Add((playlist, connection.Id, name));
                 }
             }
+        }
 
-            library = await BuildLibraryIndexAsync(db, ct);
+        // Lazy library index: skip scanning all downloaded tracks in SQLite
+        // when every playlist on this poll is unchanged.
+        LocalLibraryIndex? cachedLibrary = null;
+        async Task<LocalLibraryIndex> GetLibraryAsync()
+        {
+            if (cachedLibrary is not null) return cachedLibrary;
+            await using var libDb = await _dbFactory.CreateDbContextAsync(ct);
+            cachedLibrary = await BuildLibraryIndexAsync(libDb, ct);
+            return cachedLibrary;
         }
 
         var states = new Dictionary<string, PlaylistPollState>(StringComparer.Ordinal);
@@ -173,9 +447,6 @@ public sealed class TwoWaySyncService
             foreach (var liked in likedPlaylists)
             {
                 var systemLiked = liked.IsSystemLiked;
-                // A legacy Liked playlist polls every connection (the old
-                // behaviour) until it is migrated. The built-in one follows
-                // its explicit toggles.
                 var pollFavorites = !systemLiked
                     || (likedConnections.TryGetValue(connection.Id, out var setting)
                         && setting.TwoWaySyncEnabled);
@@ -185,22 +456,38 @@ public sealed class TwoWaySyncService
                     var source = systemLiked
                         ? await EnsureServerSourceAsync(connection, ct)
                         : null;
-                    var read = await reader.ReadFavoritesAsync(mediaConnection, ct);
+                    var skipUnchangedFav = string.IsNullOrWhiteSpace(onlyPlaylistId);
+                    var read = reader is JellyfinLibraryReader jfFavReader
+                        ? await jfFavReader.ReadFavoritesAsync(mediaConnection, skipIfUnchanged: skipUnchangedFav, ct)
+                        : await reader.ReadFavoritesAsync(mediaConnection, ct);
+                    playlistsChecked++;
+                    var stateBefore = (await GetStateAsync(liked, states, ct))?.Rows.Count ?? 0;
                     if (read.Complete)
                     {
                         await RemoveMissingAsync(
                             liked, connection, read.Tracks, pathMap, states,
                             source, ct);
+                        var afterRem = (await GetStateAsync(liked, states, ct))?.Rows.Count ?? 0;
+                        removedTotal += Math.Max(0, stateBefore - afterRem);
+                        stateBefore = afterRem;
                     }
-                    foreach (var track in DeduplicateServerTracks(read.Tracks))
+                    var deduped = DeduplicateServerTracks(read.Tracks);
+                    if (deduped.Count > 0)
                     {
-                        await PromoteAsync(
-                            liked, connection, track, isLiked: true, library,
-                            pathMap, states, source, changedConnections, ct);
+                        var library = await GetLibraryAsync();
+                        foreach (var track in deduped)
+                        {
+                            await PromoteAsync(
+                                liked, connection, track, isLiked: true, library,
+                                pathMap, states, source, changedConnections, ct);
+                        }
+                        var afterAdd = (await GetStateAsync(liked, states, ct))?.Rows.Count ?? 0;
+                        addedTotal += Math.Max(0, afterAdd - stateBefore);
                     }
                 }
                 catch (Exception ex)
                 {
+                    warnings.Add($"{connection.Name} ({liked.Name}): {ex.Message}");
                     _logger.LogWarning(ex,
                         "Reading favorites from {Name} for '{Playlist}' failed; the next poll retries",
                         connection.Name, liked.Name);
@@ -214,20 +501,38 @@ public sealed class TwoWaySyncService
             {
                 try
                 {
+                    var skipUnchanged = string.IsNullOrWhiteSpace(onlyPlaylistId);
                     var read = reader is JellyfinLibraryReader jfReader
-                        ? await jfReader.ReadPlaylistAsync(mediaConnection, serverName, skipIfUnchanged: true, ct)
+                        ? await jfReader.ReadPlaylistAsync(mediaConnection, serverName, skipIfUnchanged: skipUnchanged, ct)
                         : await reader.ReadPlaylistAsync(mediaConnection, serverName, ct);
+                    playlistsChecked++;
+                    var stateBefore = (await GetStateAsync(playlist, states, ct))?.Rows.Count ?? 0;
                     if (read.Complete)
+                    {
                         await RemoveMissingAsync(
                             playlist, connection, read.Tracks, pathMap, states,
                             source: null, ct);
-                    foreach (var track in DeduplicateServerTracks(read.Tracks))
-                        await PromoteAsync(
-                            playlist, connection, track, isLiked: false, library,
-                            pathMap, states, source: null, changedConnections, ct);
+                        var afterRem = (await GetStateAsync(playlist, states, ct))?.Rows.Count ?? 0;
+                        removedTotal += Math.Max(0, stateBefore - afterRem);
+                        stateBefore = afterRem;
+                    }
+                    var deduped = DeduplicateServerTracks(read.Tracks);
+                    if (deduped.Count > 0)
+                    {
+                        var library = await GetLibraryAsync();
+                        foreach (var track in deduped)
+                        {
+                            await PromoteAsync(
+                                playlist, connection, track, isLiked: false, library,
+                                pathMap, states, source: null, changedConnections, ct);
+                        }
+                        var afterAdd = (await GetStateAsync(playlist, states, ct))?.Rows.Count ?? 0;
+                        addedTotal += Math.Max(0, afterAdd - stateBefore);
+                    }
                 }
                 catch (Exception ex)
                 {
+                    warnings.Add($"{connection.Name} ({serverName}): {ex.Message}");
                     _logger.LogWarning(ex,
                         "Reading playlist '{Playlist}' from {Name} failed; the next poll retries",
                         serverName, connection.Name);
@@ -237,7 +542,19 @@ public sealed class TwoWaySyncService
             if (changedConnections.Contains(connection.Id) && _library is not null)
                 await _library.TriggerScanAsync(connection.Id, ct);
         }
+
+        return new TwoWaySyncPollResult(playlistsChecked, addedTotal, removedTotal, warnings);
     }
+
+    private static string FormatServerTrackLabel(MediaServerLibraryTrack track)
+        => string.IsNullOrWhiteSpace(track.Artist)
+            ? (track.Title ?? "Untitled")
+            : $"{track.Artist} - {track.Title}";
+
+    private static string FormatLocalTrackLabel(TrackEntity track)
+        => string.IsNullOrWhiteSpace(track.Artist)
+            ? (track.Title ?? "Untitled")
+            : $"{track.Artist} - {track.Title}";
 
     /// <summary>True for the Liked Songs row regardless of which account source made it.</summary>
     public static bool IsLikedPlaylist(PlaylistEntity playlist)
@@ -298,8 +615,10 @@ public sealed class TwoWaySyncService
 
         // Fast path in memory before opening a SQLite DbContext: unchanged
         // source rows that already satisfy quality or already tried one
-        // automatic upgrade need zero DB round-trips per poll.
-        if (existing is not null && source is null)
+        // automatic upgrade need zero DB round-trips per poll (including
+        // Liked Songs once the server source claim is already loaded).
+        if (existing is not null
+            && (source is null || state.HasSourceClaim(source.Id, existing.Id)))
         {
             var nextOriginFast = existing.Origin ?? TrackOrigins.Source;
             var nextPinnedFast = isLiked
@@ -419,6 +738,13 @@ public sealed class TwoWaySyncService
             }
             else
             {
+                // Shift existing rows down so newly added tracks sit at the top.
+                await db.Tracks
+                    .Where(t => t.PlaylistEntityId == playlist.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.Position, t => (t.Position ?? 0) + 1), ct);
+                foreach (var existingRow in state.Rows)
+                    existingRow.Position = (existingRow.Position ?? 0) + 1;
+
                 row = new TrackEntity
                 {
                     MelodyId = melodyId,
@@ -427,7 +753,7 @@ public sealed class TwoWaySyncService
                     Album = external.Album,
                     DurationMs = (long?)external.Duration?.TotalMilliseconds,
                     MediaType = found.Format,
-                    Position = state.NextPosition,
+                    Position = 0,
                     DownloadStatus = "pending",
                     PlaylistEntityId = playlist.Id,
                     Isrc = external.Isrc,
@@ -450,6 +776,7 @@ public sealed class TwoWaySyncService
                     db, row.Id, source.Id, external.ItemId, ct);
                 if (db.ChangeTracker.HasChanges())
                     await SaveAsync(db, ct);
+                state.AddSourceClaim(source.Id, row.Id);
             }
             if (existing is null)
             {
@@ -790,7 +1117,19 @@ public sealed class TwoWaySyncService
         var tombstones = await db.SyncTombstones.AsNoTracking()
             .Where(tombstone => tombstone.PlaylistEntityId == playlist.Id)
             .ToListAsync(ct);
-        var state = new PlaylistPollState(row, tracks, tombstones);
+        var sourceIds = await db.PlaylistSources.AsNoTracking()
+            .Where(s => s.PlaylistEntityId == playlist.Id)
+            .Select(s => s.Id)
+            .ToListAsync(ct);
+        var sourceClaims = sourceIds.Count == 0
+            ? new Dictionary<string, HashSet<int>>(StringComparer.Ordinal)
+            : (await db.PlaylistTrackSources.AsNoTracking()
+                .Where(l => sourceIds.Contains(l.PlaylistSourceId))
+                .Select(l => new { l.PlaylistSourceId, l.TrackId })
+                .ToListAsync(ct))
+                .GroupBy(l => l.PlaylistSourceId, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.TrackId).ToHashSet(), StringComparer.Ordinal);
+        var state = new PlaylistPollState(row, tracks, tombstones, sourceClaims);
         states[playlist.Id] = state;
         return state;
     }
@@ -1798,6 +2137,7 @@ public sealed class TwoWaySyncService
         private readonly Dictionary<string, TrackEntity> _byPath;
         private readonly HashSet<string> _tombstoneKeys = new(StringComparer.Ordinal);
         private readonly HashSet<string> _tombstoneItems = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<int>> _sourceClaims;
 
         public PlaylistEntity Playlist { get; }
         public List<TrackEntity> Rows { get; }
@@ -1805,12 +2145,27 @@ public sealed class TwoWaySyncService
             ? 0
             : Rows.Max(track => track.Position ?? 0) + 1;
 
+        public bool HasSourceClaim(string sourceId, int trackId)
+            => _sourceClaims.TryGetValue(sourceId, out var set) && set.Contains(trackId);
+
+        public void AddSourceClaim(string sourceId, int trackId)
+        {
+            if (!_sourceClaims.TryGetValue(sourceId, out var set))
+            {
+                set = new HashSet<int>();
+                _sourceClaims[sourceId] = set;
+            }
+            set.Add(trackId);
+        }
+
         public PlaylistPollState(
             PlaylistEntity playlist, List<TrackEntity> rows,
-            IReadOnlyList<SyncTombstoneEntity> tombstones)
+            IReadOnlyList<SyncTombstoneEntity> tombstones,
+            Dictionary<string, HashSet<int>>? sourceClaims = null)
         {
             Playlist = playlist;
             Rows = rows;
+            _sourceClaims = sourceClaims ?? new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
             _byPath = new Dictionary<string, TrackEntity>(PathComparer);
             foreach (var row in rows) Index(row);
             foreach (var tombstone in tombstones)
