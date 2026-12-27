@@ -90,6 +90,68 @@ public class LikedSongsTwoWayTests
     }
 
     [Test]
+    public async Task Favorite_ProtectedFromFifoSizeCapEviction_AndUpgradedOnce()
+    {
+        _rig = DownloadsTestRig.Create();
+        await _rig.Liked.EnsureAsync();
+        await _rig.Store.UpdateScheduleAsync(
+            SystemPlaylists.LikedId, null, ScanSchedule.Manual,
+            preferredFormat: "preset:lossless");
+        await _rig.Liked.SetConnectionAsync(
+            _rig.Connection.Id, pushFavorites: false, twoWaySync: true);
+
+        var oldestUnliked = _rig.AudioFile("fifo-oldest-unliked", "opus");
+        var promotedPreview = _rig.AudioFile("fifo-promoted-preview", "opus");
+        var newestUnliked = _rig.AudioFile("fifo-newest-unliked", "opus");
+        var sizeEach = new FileInfo(oldestUnliked).Length;
+        // Budget fits slightly more than 1 file so FIFO must evict the oldest unliked tracks.
+        await _rig.Downloads.UpdateSettingsAsync(
+            retentionDays: 0, maxBytes: sizeEach + 1);
+
+        await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Old Unliked", "isrc:USFIFO0001",
+            oldestUnliked, isrc: "USFIFO0001", mediaType: "opus", bitrate: 96,
+            addedAt: DateTime.UtcNow.AddMinutes(-30));
+        await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "Promoted Heart", "isrc:USFIFO0002",
+            promotedPreview, isrc: "USFIFO0002", mediaType: "opus", bitrate: 96,
+            addedAt: DateTime.UtcNow.AddMinutes(-20));
+        await _rig.AddTrackAsync(
+            SystemPlaylists.DownloadsId, "Artist", "New Unliked", "isrc:USFIFO0003",
+            newestUnliked, isrc: "USFIFO0003", mediaType: "opus", bitrate: 96,
+            addedAt: DateTime.UtcNow.AddMinutes(-10));
+
+        _rig.Reader.Favorites.Add(new MediaServerLibraryTrack(
+            "item-fifo-liked", "Promoted Heart", "Artist", null, TimeSpan.FromSeconds(3),
+            promotedPreview, "USFIFO0002", null, true));
+        var flac = _rig.AudioFile("fifo-promoted-flac", "flac");
+        _rig.DownloadManager.Producer = (_, directory, melodyId) =>
+            DownloadsTestRig.Place(
+                flac, directory, (melodyId ?? "track") + ".flac", melodyId!);
+
+        await _rig.TwoWay.PollAsync();
+        await _rig.Cleanup.RunAsync();
+
+        await using var db = await _rig.DbFactory.CreateDbContextAsync();
+        var liked = await db.Tracks.AsNoTracking()
+            .SingleAsync(track => track.PlaylistEntityId == SystemPlaylists.LikedId);
+        var remainingDownloads = await db.Tracks.AsNoTracking()
+            .Where(track => track.PlaylistEntityId == SystemPlaylists.DownloadsId)
+            .Select(track => track.Title)
+            .ToListAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_rig.DownloadManager.DownloadCalls, Is.EqualTo(1));
+            Assert.That(liked.Title, Is.EqualTo("Promoted Heart"));
+            Assert.That(liked.CurrentPath, Does.EndWith(".flac"));
+            Assert.That(File.Exists(liked.CurrentPath), Is.True);
+            Assert.That(remainingDownloads, Is.EqualTo(new[] { "New Unliked" }),
+                "FIFO size-cap cleanup evicts oldest unliked previews and keeps the promoted Liked track");
+        });
+    }
+
+    [Test]
     public async Task Republish_RunsOnlyTheJobsForTheTargetConnection()
     {
         _rig = DownloadsTestRig.Create();

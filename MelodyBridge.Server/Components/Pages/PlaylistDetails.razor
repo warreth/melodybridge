@@ -330,7 +330,9 @@ else
                         Maximum Downloads size (GB)
                         <input type="number" min="0" max="100000" step="0.5"
                                @bind="editMaxGigabytes" @bind:after="SaveNow" />
-                        <small class="text-muted">0 turns the size rule off. The oldest files go first.</small>
+                        <small class="text-muted">
+                            0 turns the size rule off. When full, hourly cleanup removes the oldest unliked previews first (FIFO) instead of pausing new prefetches. Hearting a track moves it to Liked Songs and protects it from cleanup.
+                        </small>
                     </label>
                 </div>
             </div>

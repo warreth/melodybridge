@@ -33,6 +33,7 @@ public sealed class ApiV1Controller : ControllerBase
     private readonly DownloadsLibraryService? _downloadsLibrary;
     private readonly AutoPublishService? _autoPublish;
     private readonly ApiJobQueue? _jobQueue;
+    private readonly StartupPreflightService? _preflight;
     private readonly IDbContextFactory<MelodyBridgeDbContext> _dbFactory;
     private readonly ILogger<ApiV1Controller> _logger;
 
@@ -52,7 +53,8 @@ public sealed class ApiV1Controller : ControllerBase
         ArchiveProfileStore? archiveProfiles = null,
         DownloadsLibraryService? downloadsLibrary = null,
         AutoPublishService? autoPublish = null,
-        ApiJobQueue? jobQueue = null)
+        ApiJobQueue? jobQueue = null,
+        StartupPreflightService? preflight = null)
     {
         _tracks = tracks;
         _store = store;
@@ -68,6 +70,7 @@ public sealed class ApiV1Controller : ControllerBase
         _downloadsLibrary = downloadsLibrary;
         _autoPublish = autoPublish;
         _jobQueue = jobQueue;
+        _preflight = preflight;
         _dbFactory = dbFactory;
         _logger = logger;
     }
@@ -77,6 +80,16 @@ public sealed class ApiV1Controller : ControllerBase
     {
         await _downloads.EnsureAsync(ct);
         if (_liked is not null) await _liked.EnsureAsync(ct);
+        var warnings = _preflight?.Latest.Warnings
+            .Select(w => new
+            {
+                code = w.Code,
+                title = w.Title,
+                message = w.Message,
+                path = w.Path,
+                secondary_path = w.SecondaryPath,
+            })
+            .ToArray();
         return Ok(new
         {
             status = "ok",
@@ -90,6 +103,7 @@ public sealed class ApiV1Controller : ControllerBase
                 "two_way_sync", "liked_songs", "liked_sources",
                 "jellyfin_sync",
             },
+            preflight_warnings = warnings ?? Array.Empty<object>(),
         });
     }
 
@@ -618,6 +632,17 @@ public sealed class ApiV1Controller : ControllerBase
         var playlistFolders = await _settings.GetBoolAsync("playlist_folders", true, ct);
         var effectiveDirectory = PlaylistStore.EffectivePlaylistFolder(
             playlist, musicPath, playlistFolders);
+        long usedBytes = 0;
+        int trackCount = 0;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            var downloadedSizes = await db.Tracks.AsNoTracking()
+                .Where(t => t.PlaylistEntityId == playlist.Id && t.DownloadStatus == "downloaded")
+                .Select(t => t.FileSizeBytes ?? 0L)
+                .ToListAsync(ct);
+            trackCount = downloadedSizes.Count;
+            usedBytes = downloadedSizes.Sum();
+        }
         return new
         {
             playlist_id = playlist.Id,
@@ -626,6 +651,9 @@ public sealed class ApiV1Controller : ControllerBase
             max_gb = Math.Round(
                 DownloadsPlaylistService.EffectiveMaxBytes(playlist) / 1024d / 1024d / 1024d, 2),
             max_bytes = DownloadsPlaylistService.EffectiveMaxBytes(playlist),
+            used_bytes = usedBytes,
+            track_count = trackCount,
+            eviction_policy = "fifo_oldest_unliked",
             quality = playlist.PreferredFormat,
             quality_name = ApiTrackFormats.QualityName(playlist.PreferredFormat),
             preferred_downloader = playlist.PreferredDownloaderId,
