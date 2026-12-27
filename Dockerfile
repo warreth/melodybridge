@@ -1,18 +1,31 @@
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
+
+# Restore only the server project graph from csproj files first so source
+# edits and unrelated folders do not bust the NuGet restore layer.
+COPY Core/ ./Core/
+COPY MelodyBridge.Core/MelodyBridge.Core.csproj ./MelodyBridge.Core/
+COPY MelodyBridge.Application/MelodyBridge.Application.csproj ./MelodyBridge.Application/
+COPY MelodyBridge.Infrastructure/MelodyBridge.Infrastructure.csproj ./MelodyBridge.Infrastructure/
+COPY MelodyBridge.UI.Components/MelodyBridge.UI.Components.csproj ./MelodyBridge.UI.Components/
+COPY MelodyBridge.Server/MelodyBridge.Server.csproj ./MelodyBridge.Server/
+RUN --mount=type=cache,target=/root/.nuget/packages \
+    dotnet restore MelodyBridge.Server/MelodyBridge.Server.csproj
+
+# Copy the application source projects after restore.
+COPY MelodyBridge.Core/ ./MelodyBridge.Core/
+COPY MelodyBridge.Application/ ./MelodyBridge.Application/
+COPY MelodyBridge.Infrastructure/ ./MelodyBridge.Infrastructure/
+COPY MelodyBridge.UI.Components/ ./MelodyBridge.UI.Components/
+COPY MelodyBridge.Server/ ./MelodyBridge.Server/
 
 # The release workflow passes the release tag (without the "v") so the
 # published image reports the version it actually is. Source builds leave
 # it empty and publish the SDK default.
 ARG VERSION=
-
-# copy entire repository and restore/build
-COPY . ./
-RUN dotnet restore
-
-# publish server, stamped with the release version when one was passed
 WORKDIR /src/MelodyBridge.Server
-RUN dotnet publish -c Release -o /app/publish ${VERSION:+-p:Version=$VERSION}
+RUN --mount=type=cache,target=/root/.nuget/packages \
+    dotnet publish MelodyBridge.Server.csproj -c Release --no-restore -o /app/publish ${VERSION:+-p:Version=$VERSION}
 
 # The deemix CLI for the Deezer plugin, built from a pinned commit. Their
 # build bundles every runtime dependency, so the result runs on plain Node

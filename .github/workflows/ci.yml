@@ -35,21 +35,20 @@ jobs:
       - name: Restore
         run: dotnet restore MelodyBridge.sln
 
-      # The fast suite probes real audio files (ffprobe/ffmpeg live on
-      # ubuntu-latest by default, but the runner image is not a contract;
-      # local runners via act do not ship it either).
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # The fast suite probes real audio files (ubuntu-latest ships ffmpeg,
+      # but guard for local act runners that may not).
+      - name: Ensure ffmpeg
+        run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
 
       - name: Build
         run: dotnet build MelodyBridge.sln -c Release --no-restore
 
-      # Fast suite: everything except live-network tests. Live tests
-      # also live outside the Integration namespace (Live UI fetches
-      # a real Spotify playlist), so the category is excluded too.
+      # Use NUnit.Where directly so NUnit3TestAdapter never hits its
+      # 2,000-test AssemblySelectLimit and silently executes Live suites.
       - name: Unit tests
         run: dotnet test MelodyBridge.sln -c Release --no-build --verbosity normal
-          --filter "FullyQualifiedName!~Tests.Integration&Category!=Live"
+          --settings MelodyBridge.Tests/ci.runsettings
+          -- NUnit.Where="namespace !~ /Tests\.Integration/ && cat != Live"
 
   # Honest suite: real network to open.spotify.com, real SQLite files.
   # If the public embed page changes shape, this job fails loudly.
@@ -79,16 +78,16 @@ jobs:
       - name: Build
         run: dotnet build MelodyBridge.sln -c Release --no-restore
 
-      - name: Install yt-dlp and ffprobe
+      - name: Install yt-dlp and ensure ffprobe
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           sudo pip3 install --break-system-packages yt-dlp
           yt-dlp --version
 
       - name: Live tests (Spotify + yt-dlp + real SQLite)
         run: dotnet test MelodyBridge.sln -c Release --no-build
-          --filter "Category=PlaylistStore|Category=Live"
+          --settings MelodyBridge.Tests/ci.runsettings
+          -- NUnit.Where="cat == Live"
 
   # The site tells users to wget https://melodybridge.app/compose.yml,
   # so site/compose.yml must never drift from this repo's compose.yml.

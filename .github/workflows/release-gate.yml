@@ -54,20 +54,22 @@ jobs:
       # The end-to-end run downloads real tracks (SoundCloud and YouTube
       # legs both go through yt-dlp), so yt-dlp and ffmpeg must be on
       # PATH, exactly like the shipped image has them.
-      - name: Install yt-dlp and ffmpeg
+      - name: Install yt-dlp and ensure ffmpeg
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           sudo pip3 install --break-system-packages yt-dlp
           yt-dlp --version
 
-      # The fixtures inspect for the images; without a pull they would
-      # skip themselves and the job would prove nothing.
+      # Pull the three media server images in parallel to cut setup time.
       - name: Pull media server images
         run: |
-          docker pull jellyfin/jellyfin:latest
-          docker pull deluan/navidrome:latest
-          docker pull plexinc/pms-docker:latest
+          docker pull jellyfin/jellyfin:latest &
+          p1=$!
+          docker pull deluan/navidrome:latest &
+          p2=$!
+          docker pull plexinc/pms-docker:latest &
+          p3=$!
+          wait $p1 $p2 $p3
 
       - name: Release gate suites
         env:

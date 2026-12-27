@@ -3,7 +3,15 @@ data/
 **/bin/
 **/obj/
 .git
+.github/
 .vs
 .vscode
 **/*.user
 **/*.suo
+site/
+docs/
+e2e/
+benchmarks/
+MelodyBridge.Tests/
+scripts/
+*.md

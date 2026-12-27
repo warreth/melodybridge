@@ -94,8 +94,12 @@ public class DownloaderRegistryConcurrencyTests
                 {
                     _ = registry.GetEnabled();
                     _ = registry.IsEnabled("two");
-                    _ = registry.GetPriorityAsync("one").Result;
+                    _ = registry.GetPriorityAsync("one", stop.Token).GetAwaiter().GetResult();
                 }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                // Clean exit when the 2s concurrency window ends.
             }
             catch (Exception ex)
             {

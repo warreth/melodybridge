@@ -10,15 +10,30 @@ namespace MelodyBridge.Tests;
 /// </summary>
 public sealed class TestSqliteFactory(string dbPath) : IDbContextFactory<MelodyBridgeDbContext>
 {
+    private int _pragmaInitialized;
+
     public MelodyBridgeDbContext CreateDbContext()
     {
         var options = new DbContextOptionsBuilder<MelodyBridgeDbContext>()
             // Pooling off: pooled connections keep the file handle alive
             // after context disposal, and Windows then refuses to delete
             // the database file in test teardown.
-            .UseSqlite($"Data Source={dbPath};Pooling=False")
+            .UseSqlite($"Data Source={dbPath};Pooling=False;Default Timeout=5")
             .Options;
-        return new MelodyBridgeDbContext(options);
+        var db = new MelodyBridgeDbContext(options);
+        if (Interlocked.Exchange(ref _pragmaInitialized, 1) == 0)
+        {
+            try
+            {
+                db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;");
+            }
+            catch
+            {
+                // Non-fatal if the file does not exist yet or is read-only.
+                Interlocked.Exchange(ref _pragmaInitialized, 0);
+            }
+        }
+        return db;
     }
 
     public Task<MelodyBridgeDbContext> CreateDbContextAsync(CancellationToken ct = default)

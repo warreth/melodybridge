@@ -18,8 +18,8 @@ public class ApiRoutingTests
     private HttpClient _client = null!;
     private string? _previousDb;
 
-    [SetUp]
-    public void SetUp()
+    [OneTimeSetUp]
+    public void OneTimeSetUp()
     {
         _previousDb = Environment.GetEnvironmentVariable("MELODYBRIDGE_DB");
         _dbPath = Path.Combine(Path.GetTempPath(), $"mb-routing-{Guid.NewGuid():N}.db");
@@ -32,8 +32,8 @@ public class ApiRoutingTests
         });
     }
 
-    [TearDown]
-    public async Task TearDown()
+    [OneTimeTearDown]
+    public async Task OneTimeTearDown()
     {
         _client.Dispose();
         await _factory.DisposeAsync();

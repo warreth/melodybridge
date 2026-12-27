@@ -138,16 +138,18 @@ public class ReleasePipelineLiveTests
     [Test, Order(2)]
     public async Task Download_Tracks_ThroughTheRealWaterfall()
     {
-        // Six candidates, two required: which rows of a live chart playlist
-        // are actually indexed by any source changes daily, while a source
-        // outage fails every attempt and fails the gate either way.
-        var (downloaded, failed) = await _store.DownloadMissingAsync(_playlistId, null, limit: 6);
-        if (downloaded < 2)
+        // Six candidates max, stopping as soon as two real tracks land so we
+        // do not waste minutes downloading extra tracks through slow mirrors.
+        var downloaded = 0;
+        var failed = 0;
+        var attempts = 0;
+        while (downloaded < 2 && attempts < 6)
         {
-            // The app retries failed tracks on its next run; one more pass
-            // is the same retry a user would trigger by hand.
-            var (second, _) = await _store.DownloadMissingAsync(_playlistId, null, limit: 6);
-            downloaded += second;
+            attempts++;
+            var (got, miss) = await _store.DownloadMissingAsync(_playlistId, null, limit: 1);
+            downloaded += got;
+            failed += miss;
+            if (got == 0 && miss == 0) break;
         }
 
         Assert.That(downloaded, Is.GreaterThanOrEqualTo(2),
