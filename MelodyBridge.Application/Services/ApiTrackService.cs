@@ -21,21 +21,51 @@ public sealed class ApiJobQueue
 {
     public const int Capacity = 100;
 
-    private readonly Channel<string> _channel = Channel.CreateBounded<string>(
-        new BoundedChannelOptions(Capacity)
-        {
-            FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = true,
-            SingleWriter = false,
-        });
+    private readonly object _lock = new();
+    private readonly Queue<string>[] _queues =
+    {
+        new(), // High
+        new(), // Normal
+        new(), // Low
+    };
+    private int _count;
+    private readonly SemaphoreSlim _signal = new(0);
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ApiJobLiveStage> _liveStages =
         new(StringComparer.Ordinal);
 
-    public bool TryEnqueue(string jobId) => _channel.Writer.TryWrite(jobId);
+    public bool TryEnqueue(string jobId) => TryEnqueue(jobId, DownloadPriority.Normal);
 
-    public ValueTask<string> DequeueAsync(CancellationToken ct)
-        => _channel.Reader.ReadAsync(ct);
+    public bool TryEnqueue(string jobId, DownloadPriority priority)
+    {
+        lock (_lock)
+        {
+            if (_count >= Capacity) return false;
+            _queues[(int)priority].Enqueue(jobId);
+            _count++;
+        }
+        _signal.Release();
+        return true;
+    }
+
+    public async ValueTask<string> DequeueAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            await _signal.WaitAsync(ct).ConfigureAwait(false);
+            lock (_lock)
+            {
+                for (var i = 0; i < _queues.Length; i++)
+                {
+                    if (_queues[i].Count > 0)
+                    {
+                        _count--;
+                        return _queues[i].Dequeue();
+                    }
+                }
+            }
+        }
+    }
 
     public void SetStage(string jobId, string stage, string? melodyId = null, string? plugin = null, string? warning = null)
         => _liveStages[jobId] = new ApiJobLiveStage(stage, melodyId, plugin, warning);
@@ -194,7 +224,8 @@ public sealed class ApiTrackService
         {
             return new ApiTrackOutcome(202, false, job.Id, job.Status, null, null);
         }
-        if (!_queue.TryEnqueue(job.Id))
+        var priority = DownloadPriorities.Parse(request.Priority);
+        if (!_queue.TryEnqueue(job.Id, priority))
         {
             await MarkQueueFullAsync(job.Id, ct);
             return new ApiTrackOutcome(
@@ -232,6 +263,7 @@ public sealed class ApiTrackService
                 RecordingKey = key,
                 DurationSeconds = request.DurationSeconds,
                 Format = NormalizeFormat(request.Format),
+                Priority = DownloadPriorities.Normalize(request.Priority),
                 TargetPlaylistId = playlist.Id,
                 RequestJson = JsonSerializer.Serialize(request),
             };
@@ -368,8 +400,9 @@ public sealed class ApiTrackService
                 && !string.Equals(job.Format, "default", StringComparison.OrdinalIgnoreCase);
             bool? strictOverride = explicitFormat ? true : null;
             _queue.SetStage(job.Id, "downloading", melodyId);
+            var priority = DownloadPriorities.Parse(job.Priority);
             var result = await _store.DownloadTrackAsync(
-                row.Id, requested, strictOverride, ct);
+                row.Id, requested, strictOverride, ct, priority);
             if (result != "downloaded")
             {
                 await using var failedDb = await _dbFactory.CreateDbContextAsync(ct);

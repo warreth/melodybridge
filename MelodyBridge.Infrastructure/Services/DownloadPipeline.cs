@@ -171,9 +171,10 @@ internal sealed class DownloadPipeline
     /// </summary>
     public async Task<string> DownloadTrackAsync(
         int trackId, CancellationToken ct = default, bool avoidLastProvider = false,
-        DownloadQuality? qualityOverride = null, bool? strictOverride = null)
+        DownloadQuality? qualityOverride = null, bool? strictOverride = null,
+        DownloadPriority priority = DownloadPriority.Normal)
     {
-        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
+        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(priority, ct);
         int id;
         string? avoidPluginId = null;
         string dir;
@@ -832,7 +833,7 @@ internal sealed class DownloadPipeline
         int trackId, DownloadCandidate candidate,
         IProgress<SourcePickPhase>? phases = null, CancellationToken ct = default)
     {
-        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
+        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(DownloadPriority.High, ct);
         int id;
         string dir, preferredFormat;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))

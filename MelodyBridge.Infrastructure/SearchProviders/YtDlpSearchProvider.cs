@@ -6,14 +6,18 @@ using Microsoft.Extensions.Logging;
 namespace MelodyBridge.Infrastructure.SearchProviders;
 
 /// <summary>
-/// Searches YouTube through yt-dlp's ytsearch5 extractor and ranks the
-/// flat hits. YouTube does not index ISRCs, so this is the self-search
-/// tier: it stays behind every official and community catalogue.
+/// Searches YouTube through yt-dlp's ytsearch8 extractor and ranks the
+/// flat hits with a strict duration tolerance. YouTube does not index
+/// ISRCs, so this is the self-search tier: it stays behind every official
+/// and community catalogue.
 /// </summary>
 public sealed class YtDlpSearchProvider : ISearchProvider
 {
     public const string ProviderId = "youtube-search";
     public const string DownloaderId = "ytdlp";
+
+    /// <summary>Maximum allowed delta between expected and YouTube hit length.</summary>
+    public static readonly TimeSpan StrictDurationTolerance = TimeSpan.FromSeconds(20);
 
     private readonly ILogger<YtDlpSearchProvider> _logger;
     private readonly Func<bool> _binaryAvailable;
@@ -33,7 +37,7 @@ public sealed class YtDlpSearchProvider : ISearchProvider
 
     public string Id => ProviderId;
     public string Name => "YouTube search";
-    public string Description => "Searches YouTube through yt-dlp and ranks the top five results.";
+    public string Description => "Searches YouTube through yt-dlp and ranks the top eight results.";
     public SearchData Data => SearchData.Text;
     public SearchTier Tier => SearchTier.SelfSearch;
     public IReadOnlyList<SearchProviderTarget> Targets =>
@@ -46,7 +50,12 @@ public sealed class YtDlpSearchProvider : ISearchProvider
         if (!string.Equals(downloaderId, DownloaderId, StringComparison.OrdinalIgnoreCase))
             return null;
         var hits = await SearchAllAsync(downloaderId, query, ct);
-        return SearchRanker.Rank(query.Artist, query.Title, query.ExpectedDuration, hits);
+        return SearchRanker.Rank(
+            query.Artist,
+            query.Title,
+            query.ExpectedDuration,
+            hits,
+            strictDurationTolerance: StrictDurationTolerance);
     }
 
     public async Task<IReadOnlyList<DownloaderSearchHit>> SearchAllAsync(
@@ -61,7 +70,7 @@ public sealed class YtDlpSearchProvider : ISearchProvider
         var searchText = query.SearchText;
         if (searchText.Length == 0) return Array.Empty<DownloaderSearchHit>();
         return await SearchExtractorAsync(
-            "ytsearch5", query.Artist, query.Title, searchText, ct);
+            "ytsearch8", query.Artist, query.Title, searchText, ct);
     }
 
     private async Task<List<DownloaderSearchHit>> SearchExtractorAsync(

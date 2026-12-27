@@ -77,11 +77,83 @@ public class FuzzyMatcherTests
     // Promo content is not the song.
     [TestCase("The Last Airbender", "The Last Airbender Review", true)]
     [TestCase("Song", "Song (Reaction)", true)]
+    // YouTube noise variants, plurals, and multi-word phrases.
+    [TestCase("Song", "Song (Sped Up)", true)]
+    [TestCase("Song", "Song (Speed Up)", true)]
+    [TestCase("Song", "Song (Slowed + Reverb)", true)]
+    [TestCase("Song", "Song (Reverb)", true)]
+    [TestCase("Song", "Song (Nightcore)", true)]
+    [TestCase("Song", "Song (8D Audio)", true)]
+    [TestCase("Song", "Song (Instrumental)", true)]
+    [TestCase("Song", "Song (Covers)", true)]
+    [TestCase("Song", "Song (Tribute)", true)]
+    [TestCase("Song", "Song (Tributes)", true)]
+    [TestCase("Song", "Song (Unplugged)", true)]
+    [TestCase("Song", "Song (Bass Boosted)", true)]
+    [TestCase("Song", "Song (Remixes)", true)]
+    // Requested exceptions remain valid, and "bass" alone is not rejected.
+    [TestCase("Creep (Acoustic)", "Creep (Acoustic)", false)]
+    [TestCase("Track (Instrumental)", "Track (Instrumental)", false)]
+    [TestCase("Track (Remix)", "Track (Remix)", false)]
+    [TestCase("All About That Bass", "All About That Bass", false)]
     public void AddsUnrequestedModifier_FlagsOnlyNewModifiers(
         string requested, string hit, bool expected)
     {
         Assert.That(FuzzyMatcher.AddsUnrequestedModifier(requested, hit), Is.EqualTo(expected),
             $"{requested} vs {hit}");
+    }
+
+    [TestCase(210, 195, 20, true)]
+    [TestCase(210, 228, 20, true)]
+    [TestCase(210, 230, 20, true)]
+    [TestCase(210, 170, 20, false)]
+    [TestCase(210, 240, 20, false)]
+    [TestCase(210, 540, 20, false)]
+    public void DurationPlausibleStrict_EnforcesTightWindow(
+        int expectedSeconds, int hitSeconds, int maxDeltaSeconds, bool expected)
+    {
+        Assert.That(
+            FuzzyMatcher.DurationPlausibleStrict(
+                TimeSpan.FromSeconds(expectedSeconds),
+                TimeSpan.FromSeconds(hitSeconds),
+                TimeSpan.FromSeconds(maxDeltaSeconds)),
+            Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void SearchRanker_StrictDurationTolerance_RejectsLongLiveAndPicksStudioTrack()
+    {
+        var candidates = new[]
+        {
+            new MelodyBridge.Core.DownloaderSearchHit(
+                "My Track",
+                "Studio Artist",
+                "https://youtube.com/watch?v=long",
+                TimeSpan.FromSeconds(540),
+                MatchConfidence: MelodyBridge.Core.MatchConfidence.High),
+            new MelodyBridge.Core.DownloaderSearchHit(
+                "My Track",
+                "Studio Artist",
+                "https://youtube.com/watch?v=studio",
+                TimeSpan.FromSeconds(215),
+                MatchConfidence: MelodyBridge.Core.MatchConfidence.High),
+            new MelodyBridge.Core.DownloaderSearchHit(
+                "My Track (Sped Up)",
+                "Studio Artist",
+                "https://youtube.com/watch?v=sped",
+                TimeSpan.FromSeconds(210),
+                MatchConfidence: MelodyBridge.Core.MatchConfidence.High),
+        };
+
+        var picked = SearchRanker.Rank(
+            "Studio Artist",
+            "My Track",
+            TimeSpan.FromSeconds(210),
+            candidates,
+            strictDurationTolerance: TimeSpan.FromSeconds(20));
+
+        Assert.That(picked, Is.Not.Null);
+        Assert.That(picked!.SourceUrl, Is.EqualTo("https://youtube.com/watch?v=studio"));
     }
 
     [TestCase("The Last Airbender (VIP)", "The Last Airbender", true)]

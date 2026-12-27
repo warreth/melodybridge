@@ -29,7 +29,8 @@ public static class SearchRanker
     public static DownloaderSearchHit? Rank(
         string artist, string title, TimeSpan? expectedDuration,
         IEnumerable<DownloaderSearchHit> candidates, int maxAlternatives = 2,
-        Func<DownloaderSearchHit, int>? tieBreaker = null)
+        Func<DownloaderSearchHit, int>? tieBreaker = null,
+        TimeSpan? strictDurationTolerance = null)
     {
         var scored = candidates
             .Where(c => !string.IsNullOrEmpty(c.SourceUrl))
@@ -53,7 +54,9 @@ public static class SearchRanker
         if (scored.Count == 0) return null;
 
         var ranked = scored
-            .Where(x => FuzzyMatcher.DurationPlausible(expectedDuration, x.candidate.Duration))
+            .Where(x => strictDurationTolerance is { } maxDelta
+                ? FuzzyMatcher.DurationPlausibleStrict(expectedDuration, x.candidate.Duration, maxDelta)
+                : FuzzyMatcher.DurationPlausible(expectedDuration, x.candidate.Duration))
             .ToList();
         if (ranked.Count == 0)
             return scored[0].candidate; // wrong length: the caller's gate decides

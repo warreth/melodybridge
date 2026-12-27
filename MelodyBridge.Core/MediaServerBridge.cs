@@ -1,6 +1,41 @@
 namespace MelodyBridge.Core;
 
 /// <summary>
+/// Scheduling priority for the shared download throttle and API queue.
+/// Manual downloads and regular playlist syncs always run ahead of
+/// background discovery prefetches.
+/// </summary>
+public enum DownloadPriority
+{
+    High = 0,
+    Normal = 1,
+    Low = 2,
+}
+
+public static class DownloadPriorities
+{
+    public const string High = "high";
+    public const string Normal = "normal";
+    public const string Low = "low";
+
+    public static string Normalize(string? value) =>
+        (value ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "high" or "manual" or "user" => High,
+            "low" or "background" or "prefetch" or "autoplay" => Low,
+            _ => Normal,
+        };
+
+    public static DownloadPriority Parse(string? value) =>
+        Normalize(value) switch
+        {
+            High => DownloadPriority.High,
+            Low => DownloadPriority.Low,
+            _ => DownloadPriority.Normal,
+        };
+}
+
+/// <summary>
 /// The built-in playlists MelodyBridge owns. Downloads is one row in the
 /// normal playlist table, so every existing query, sync mode and publish
 /// rule keeps working on it; the flag only protects it from deletion and

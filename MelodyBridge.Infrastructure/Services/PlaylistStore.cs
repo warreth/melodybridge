@@ -210,10 +210,11 @@ public partial class PlaylistStore
     /// API uses it when the caller names a format, so the format is a
     /// promise rather than a suggestion the playlist can soften.</summary>
     public Task<string> DownloadTrackAsync(
-        int trackId, DownloadQuality quality, bool? strict, CancellationToken ct = default)
+        int trackId, DownloadQuality quality, bool? strict, CancellationToken ct = default,
+        DownloadPriority priority = DownloadPriority.Normal)
         => _pipeline.DownloadTrackAsync(
             trackId, ct, avoidLastProvider: false, qualityOverride: quality,
-            strictOverride: strict);
+            strictOverride: strict, priority: priority);
 
     /// <summary>
     /// Adds a finished manual download to a playlist as a pinned local

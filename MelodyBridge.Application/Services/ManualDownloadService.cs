@@ -77,7 +77,7 @@ public sealed class ManualDownloadService
         string rawQuery, string? targetDirectory, DownloadQuality quality,
         string? playlistId = null, CancellationToken ct = default)
     {
-        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
+        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(DownloadPriority.High, ct);
         var (artist, title) = ParseQuery(rawQuery);
         if (title.Length == 0)
             return ManualDownloadResult.Failed("Type a title first.");
@@ -131,7 +131,7 @@ public sealed class ManualDownloadService
         DownloadQuality quality, string? playlistId = null,
         IProgress<SourcePickPhase>? phases = null, CancellationToken ct = default)
     {
-        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
+        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(DownloadPriority.High, ct);
         var (artist, title) = ParseQuery(rawQuery);
         if (title.Length == 0)
             return ManualDownloadResult.Failed("Type a title first.");
@@ -149,7 +149,7 @@ public sealed class ManualDownloadService
         string url, string? artist, string? title, string? targetDirectory,
         string? playlistId = null, DownloadQuality? quality = null, CancellationToken ct = default)
     {
-        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(ct);
+        using var slot = _throttle is null ? null : await _throttle.AcquireAsync(DownloadPriority.High, ct);
         if (!TryParseLink(url, out var uri))
             return ManualDownloadResult.Failed("Paste a full http or https link.");
 

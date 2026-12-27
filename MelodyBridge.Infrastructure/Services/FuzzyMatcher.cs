@@ -122,15 +122,33 @@ public static class FuzzyMatcher
     }
 
     /// <summary>
+    /// Strict duration check used for noisy self-search sources (YouTube):
+    /// accepts hits within <paramref name="maxDelta"/> seconds of the
+    /// expected length when both durations are known and the expected track
+    /// is at least 30 seconds long. Rejects 9-minute live recordings and
+    /// short clips cleanly.
+    /// </summary>
+    public static bool DurationPlausibleStrict(TimeSpan? expected, TimeSpan? hit, TimeSpan maxDelta)
+    {
+        if (expected is not { } e || hit is not { } h) return true;
+        if (e.TotalSeconds < 30) return true;
+        return Math.Abs((h - e).TotalSeconds) <= maxDelta.TotalSeconds;
+    }
+
+    /// <summary>
     /// Titles that identify a different recording than the requested one
     /// when the request itself does not mention them: karaoke, covers,
-    /// remixes, live cuts and the rest of the "wrong track" family.
+    /// remixes, live cuts, sped up / slowed + reverb edits, and the rest
+    /// of the "wrong track" family.
     /// </summary>
     private static readonly string[] UnrequestedModifiers =
     {
         "karaoke", "cover", "tribute", "instrumental", "remix", "live",
         "acoustic", "reprise", "demo", "orchestral", "piano", "8d",
-        "sped", "slowed", "nightcore", "mashup", "review", "reaction",
+        "sped", "slowed", "reverb", "nightcore", "mashup", "review",
+        "reaction", "bootleg", "lofi", "bassboosted", "chopped", "screwed",
+        "pitched", "acapella", "tutorial", "snippet", "teaser", "loop",
+        "tiktok", "shorts", "megamix",
     };
 
     /// <summary>
@@ -145,22 +163,31 @@ public static class FuzzyMatcher
     private static readonly HashSet<string> RecordingMarkers = new(StringComparer.Ordinal)
     {
         "vip", "acoustic", "live", "remix", "remaster", "instrumental", "demo",
-        "extended", "slowed", "sped", "nightcore", "cover", "karaoke", "piano",
-        "orchestral", "8d", "mashup", "reprise",
+        "extended", "slowed", "sped", "reverb", "nightcore", "cover", "tribute",
+        "karaoke", "piano", "orchestral", "8d", "mashup", "reprise",
     };
 
     /// <summary>
     /// One spelling per marker: platforms write "Remaster" and
-    /// "Remastered", "Remixes" and "Remix" for the same thing.
+    /// "Remastered", "Remixes" and "Remix", "Speed up" and "Sped up",
+    /// "Unplugged" and "Acoustic" for the same kind of recording.
     /// </summary>
     private static string CanonicalMarker(string token) => token switch
     {
         "remastered" or "remastering" or "remasters" or "remasterted" => "remaster",
         "remixes" => "remix",
         "covers" => "cover",
+        "tributes" => "tribute",
         "instrumentals" => "instrumental",
         "mashups" => "mashup",
         "demos" => "demo",
+        "reactions" => "reaction",
+        "reviews" => "review",
+        "speedup" or "speed" => "sped",
+        "reverbs" or "reverbed" => "reverb",
+        "acoustics" or "unplugged" => "acoustic",
+        "lives" => "live",
+        "nightcored" => "nightcore",
         _ => token,
     };
 
@@ -199,19 +226,30 @@ public static class FuzzyMatcher
 
     /// <summary>
     /// True when the hit title carries a modifier the requested title
-    /// does not ("… (Karaoke Version)" for a plain request). Token-based,
-    /// so "Alive" never matches "live" and "Cover Me" stays itself when
-    /// that is the requested title.
+    /// does not ("... (Karaoke Version)" for a plain request). Token-based
+    /// with canonical normalization, so "Alive" never matches "live",
+    /// "All About That Bass" stays itself, and plurals like "Covers" or
+    /// phrases like "Bass Boosted" / "Speed Up" are rejected cleanly.
     /// </summary>
     public static bool AddsUnrequestedModifier(string requestedTitle, string? hitTitle)
     {
         if (string.IsNullOrWhiteSpace(hitTitle)) return false;
-        var requested = WordSet(requestedTitle);
-        foreach (var token in WordSet(hitTitle))
+        var requested = WordSet(requestedTitle).Select(CanonicalMarker).ToHashSet(StringComparer.Ordinal);
+        var hit = WordSet(hitTitle).Select(CanonicalMarker).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var token in hit)
         {
             if (UnrequestedModifiers.Contains(token) && !requested.Contains(token))
                 return true;
         }
+
+        // Multi-word "bass boosted" check so songs with "bass" alone stay valid.
+        if (hit.Contains("bass") && hit.Contains("boosted")
+            && !(requested.Contains("bass") && requested.Contains("boosted")))
+        {
+            return true;
+        }
+
         return false;
     }
 

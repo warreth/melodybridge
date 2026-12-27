@@ -22,6 +22,9 @@ public sealed class ApiTrackRequest
     /// <summary>"downloads", a playlist id or a playlist name.</summary>
     [JsonPropertyName("target_playlist")]
     public string? TargetPlaylist { get; set; }
+    /// <summary>high, normal or low (background alias). Manual downloads preempt background prefetches.</summary>
+    [JsonPropertyName("priority")]
+    public string? Priority { get; set; }
 }
 
 /// <summary>What a request did: an immediate completed answer or a queued job.</summary>

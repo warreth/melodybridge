@@ -806,6 +806,8 @@ public class ApiJobEntity
     /// <summary>Stable key for open-job deduplication.</summary>
     public string? RecordingKey { get; set; }
     public int? DurationSeconds { get; set; }
+    /// <summary>high, normal or low. Manual downloads run ahead of background prefetches.</summary>
+    public string Priority { get; set; } = DownloadPriorities.Normal;
     /// <summary>The original request body, for support and repeats.</summary>
     public string? RequestJson { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

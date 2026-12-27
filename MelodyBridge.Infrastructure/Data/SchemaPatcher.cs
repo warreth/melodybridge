@@ -119,6 +119,8 @@ public static class SchemaPatcher
         // Which archive source a managed copy mirrors, so a source change
         // with the same extension still rebuilds.
         ("TrackArchiveCopies", "SourceProfileId", "TEXT NULL"),
+        // API job priority: manual requests preempt background prefetches.
+        ("ApiJobs", "Priority", "TEXT NOT NULL DEFAULT 'normal'"),
         // Built-in Downloads playlist and its cleanup policy.
         ("Playlists", "IsSystemDownloads", "INTEGER NOT NULL DEFAULT 0"),
         // Built-in Liked Songs playlist.
@@ -234,6 +236,7 @@ public static class SchemaPatcher
                 RecordingMbid TEXT NULL,
                 RecordingKey TEXT NULL,
                 DurationSeconds INTEGER NULL,
+                Priority TEXT NOT NULL DEFAULT 'normal',
                 RequestJson TEXT NULL,
                 CreatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00',
                 UpdatedAt TEXT NOT NULL DEFAULT '0001-01-01 00:00:00',
