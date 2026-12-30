@@ -98,8 +98,19 @@ public sealed class ApiJobWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _heartbeats?.Beat(LoopHeartbeatStore.Keys.ApiJobWorker);
+        using var concurrency = new SemaphoreSlim(3, 3);
+        var inFlight = new List<Task>();
         while (!stoppingToken.IsCancellationRequested)
         {
+            try
+            {
+                await concurrency.WaitAsync(stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
             string jobId;
             try
             {
@@ -107,24 +118,39 @@ public sealed class ApiJobWorker : BackgroundService
             }
             catch (OperationCanceledException)
             {
-                return;
+                concurrency.Release();
+                break;
             }
 
-            try
+            var task = Task.Run(async () =>
             {
-                using var scope = _scopes.CreateScope();
-                var service = scope.ServiceProvider.GetRequiredService<ApiTrackService>();
-                await service.ProcessJobAsync(jobId, stoppingToken);
-                _heartbeats?.Beat(LoopHeartbeatStore.Keys.ApiJobWorker);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "API job {JobId} failed", jobId);
-            }
+                try
+                {
+                    using var scope = _scopes.CreateScope();
+                    var service = scope.ServiceProvider.GetRequiredService<ApiTrackService>();
+                    await service.ProcessJobAsync(jobId, stoppingToken);
+                    _heartbeats?.Beat(LoopHeartbeatStore.Keys.ApiJobWorker);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    // Normal shutdown.
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "API job {JobId} failed", jobId);
+                }
+                finally
+                {
+                    concurrency.Release();
+                }
+            }, CancellationToken.None);
+
+            inFlight.RemoveAll(t => t.IsCompleted);
+            inFlight.Add(task);
+        }
+        if (inFlight.Count > 0)
+        {
+            await Task.WhenAll(inFlight);
         }
     }
 }
@@ -186,7 +212,7 @@ public sealed class ApiTrackService
                 playlist.Id, ToTrack(match), match.MelodyId!, match.CurrentPath!,
                 requested, TrackOrigins.Api, ct);
             if ((playlist.IsSystem || playlist.PublishToMediaServer) && HasUsablePath(row))
-                await _library.PublishTrackAsync(row.Id, ct);
+                await _library.PublishTrackAsync(row.Id, connectionId: null, fileJustChanged: true, ct);
             if (HasUsablePath(row))
             {
                 var completed = new ApiJobEntity
@@ -209,11 +235,13 @@ public sealed class ApiTrackService
                     UpdatedAt = DateTime.UtcNow,
                     CompletedAt = DateTime.UtcNow,
                 };
-                await using (var completedDb = await _dbFactory.CreateDbContextAsync(ct))
+                await SqliteDatabase.RetryBusyAsync(async () =>
                 {
+                    await using var completedDb = await _dbFactory.CreateDbContextAsync(ct);
                     completedDb.ApiJobs.Add(completed);
                     await completedDb.SaveChangesAsync(ct);
-                }
+                    return true;
+                }, ct: ct);
                 return new ApiTrackOutcome(200, true, completed.Id, "completed",
                     row.CurrentPath, row.MelodyId);
             }
@@ -384,7 +412,7 @@ public sealed class ApiTrackService
                 if (HasUsablePath(linked))
                 {
                     if (playlist.IsSystem || playlist.PublishToMediaServer)
-                        await _library.PublishTrackAsync(linked.Id, ct);
+                        await _library.PublishTrackAsync(linked.Id, connectionId: null, fileJustChanged: true, ct);
                     await CompleteAsync(job.Id, linked, alreadyExists: true, plugin: match.SourcePluginId, ct);
                     return;
                 }
@@ -677,9 +705,10 @@ public sealed class ApiTrackService
                     && track.Artist.ToLower() == artist))
             .ToListAsync(ct);
         var archiveRoots = await TrackLinker.ArchiveRootsAsync(db, ct);
+        var primaryFolders = await TrackLinker.ResolvePlaylistFoldersByIdAsync(db, ct);
         return rows
             .Where(track => track.CurrentPath is { Length: > 0 } && File.Exists(track.CurrentPath))
-            .Where(track => !TrackLinker.IsArchivePath(track.CurrentPath, archiveRoots))
+            .Where(track => !TrackLinker.IsSecondaryArchivePath(track, archiveRoots, primaryFolders))
             .Where(track =>
                 string.Equals(track.MelodyId, melodyId, StringComparison.Ordinal)
                 || (isrc.Length > 0 && MelodyIds.NormalizeIsrc(track.Isrc) == isrc)

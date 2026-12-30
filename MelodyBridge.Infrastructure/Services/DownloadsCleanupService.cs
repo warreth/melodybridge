@@ -107,24 +107,28 @@ public sealed class DownloadsCleanupService
             playlist, musicPath, downloadsFolder, managedProfile, ct);
 
         List<TrackEntity> rows;
-        List<TrackEntity> otherTracks;
-        List<TrackArchiveCopyEntity> otherCopies;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
         {
             rows = await db.Tracks.AsNoTracking()
                 .Where(track => track.PlaylistEntityId == playlist.Id)
                 .OrderBy(track => track.AddedAt ?? DateTime.MaxValue)
                 .ThenBy(track => track.Id)
+                .Select(track => new TrackEntity
+                {
+                    Id = track.Id,
+                    MelodyId = track.MelodyId,
+                    Isrc = track.Isrc,
+                    RecordingMbid = track.RecordingMbid,
+                    PlaylistEntityId = track.PlaylistEntityId,
+                    DownloadStatus = track.DownloadStatus,
+                    AddedAt = track.AddedAt,
+                    CurrentPath = track.CurrentPath,
+                    ArchivePath = track.ArchivePath,
+                    FileSizeBytes = track.FileSizeBytes,
+                })
                 .ToListAsync(ct);
             if (rows.Count == 0) return new DownloadsCleanupResult(0, 0, 0, false);
-
-            otherTracks = await db.Tracks.AsNoTracking()
-                .Where(track => track.PlaylistEntityId != playlist.Id)
-                .ToListAsync(ct);
-            otherCopies = await db.TrackArchiveCopies.AsNoTracking().ToListAsync(ct);
         }
-
-        var ownerIndex = OwnerIndex.Build(otherTracks, otherCopies);
 
         var now = DateTime.UtcNow;
         var candidates = new HashSet<int>();
@@ -165,6 +169,34 @@ public sealed class DownloadsCleanupService
             }
         }
         if (candidates.Count == 0) return new DownloadsCleanupResult(0, 0, 0, false);
+
+        List<TrackEntity> otherTracks;
+        List<TrackArchiveCopyEntity> otherCopies;
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            otherTracks = await db.Tracks.AsNoTracking()
+                .Where(track => track.PlaylistEntityId != playlist.Id)
+                .Select(track => new TrackEntity
+                {
+                    Id = track.Id,
+                    MelodyId = track.MelodyId,
+                    Isrc = track.Isrc,
+                    RecordingMbid = track.RecordingMbid,
+                    PlaylistEntityId = track.PlaylistEntityId,
+                    DownloadStatus = track.DownloadStatus,
+                    CurrentPath = track.CurrentPath,
+                    ArchivePath = track.ArchivePath,
+                })
+                .ToListAsync(ct);
+            otherCopies = await db.TrackArchiveCopies.AsNoTracking()
+                .Select(copy => new TrackArchiveCopyEntity
+                {
+                    TrackId = copy.TrackId,
+                    Path = copy.Path,
+                })
+                .ToListAsync(ct);
+        }
+        var ownerIndex = OwnerIndex.Build(otherTracks, otherCopies);
 
         var scanNeeded = false;
         var removedTracks = 0;

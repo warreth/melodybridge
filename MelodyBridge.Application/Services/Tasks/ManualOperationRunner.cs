@@ -106,7 +106,10 @@ public sealed class ManualOperationRunner : IManualOperationRunner
             if (_entries.TryGetValue(key, out var existing))
             {
                 if (existing.State == ManualOperationState.Running)
+                {
+                    entry.Cts.Dispose();
                     return false;
+                }
                 if (_entries.TryUpdate(key, entry, existing))
                     break;
             }

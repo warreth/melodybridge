@@ -70,10 +70,22 @@ public static class FuzzyMatcher
 
         var plainTitleScore = Similarity(requested, hit);
         // Titles are often "Artist - Song" or carry featured credits on
-        // upload platforms: compare the hit against the artist-prefixed
-        // request too and keep the better one.
+        // upload platforms: strip the leading artist prefix before scoring
+        // so a long shared band name alone cannot match a different song.
+        var hitWithoutArtist = hit;
+        var sepIdx = (hitTitle ?? string.Empty).IndexOf(" - ", StringComparison.Ordinal);
+        if (sepIdx > 0)
+        {
+            var stripped = SearchTerms.CleanTitle((hitTitle ?? string.Empty)[(sepIdx + 3)..]);
+            if (stripped.Length > 0)
+            {
+                hitWithoutArtist = stripped;
+            }
+        }
+        var strippedTitleScore = Similarity(requested, hitWithoutArtist);
         var prefixedTitleScore = Similarity($"{requestedArtist} {requested}", hit);
-        if (prefixedTitleScore >= 0.60) return true;
+        if (prefixedTitleScore >= 0.60 && (plainTitleScore >= 0.50 || strippedTitleScore >= 0.50))
+            return true;
 
         // A matching artist with a recognisable part of the title is a
         // different spelling of the same track, not a miss.

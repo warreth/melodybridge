@@ -22,6 +22,7 @@ public sealed class DownloadsLibraryService
     private readonly IMediaServerLibraryReaderFactory _readers;
     private readonly ILogger<DownloadsLibraryService> _logger;
     private readonly LikedFavoritesService? _favorites;
+    private readonly JellyfinSync? _jellyfinSync;
     private readonly object _scanGate = new();
     private readonly Dictionary<string, DateTime> _lastScan = new(StringComparer.Ordinal);
     private readonly HashSet<string> _pendingScans = new(StringComparer.Ordinal);
@@ -49,7 +50,8 @@ public sealed class DownloadsLibraryService
         ArchiveCopyService archiveCopies,
         IMediaServerLibraryReaderFactory readers,
         ILogger<DownloadsLibraryService> logger,
-        LikedFavoritesService? favorites = null)
+        LikedFavoritesService? favorites = null,
+        JellyfinSync? jellyfinSync = null)
     {
         _dbFactory = dbFactory;
         _downloads = downloads;
@@ -59,6 +61,7 @@ public sealed class DownloadsLibraryService
         _readers = readers;
         _logger = logger;
         _favorites = favorites;
+        _jellyfinSync = jellyfinSync;
     }
 
     /// <summary>
@@ -157,6 +160,8 @@ public sealed class DownloadsLibraryService
             return (false, null);
 
         var isRegularPublished = !playlist.IsSystem && playlist.PublishToMediaServer;
+        if (playlist.IsSystemDownloads && !playlist.PublishToMediaServer)
+            return (false, null);
         if (!playlist.IsSystemDownloads && !playlist.IsSystemLiked && !isRegularPublished)
             return (false, null);
 
@@ -278,8 +283,15 @@ public sealed class DownloadsLibraryService
             var now = DateTime.UtcNow;
             var debounce = EffectiveScanDebounce;
             var coalesce = EffectiveBatchCoalesceDelay;
-            var earliest = debounce > TimeSpan.Zero && _lastScan.TryGetValue(connectionId, out var last)
-                ? last + debounce
+            var isTargeted = !string.IsNullOrWhiteSpace(managedPath)
+                             || (_pendingPaths.TryGetValue(connectionId, out var existingPaths) && existingPaths.Count > 0);
+            // Full scans keep the 90s debounce; targeted path refreshes cap debounce at 10s
+            // so back-to-back downloads still coalesce into one refresh without long delays.
+            var effectiveDebounce = isTargeted && debounce > TimeSpan.FromSeconds(10)
+                ? TimeSpan.FromSeconds(10)
+                : debounce;
+            var earliest = effectiveDebounce > TimeSpan.Zero && _lastScan.TryGetValue(connectionId, out var last)
+                ? last + effectiveDebounce
                 : now;
             var target = now + (coalesce > TimeSpan.Zero ? coalesce : TimeSpan.Zero);
             if (earliest > target) target = earliest;
@@ -334,13 +346,28 @@ public sealed class DownloadsLibraryService
         bool ok;
         if (reader is JellyfinLibraryReader jellyfinReader && managedPaths is { Count: > 0 })
         {
-            ok = await jellyfinReader.TriggerPathRefreshAsync(connection, managedPaths, ct);
+            var remap = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (!string.IsNullOrWhiteSpace(profile.JellyfinLibraryPath)
+                && !string.IsNullOrWhiteSpace(profile.JellyfinLibraryPathInServer))
+            {
+                remap[profile.JellyfinLibraryPath!] = profile.JellyfinLibraryPathInServer!;
+            }
+            var options = new PlaylistOutputOptions("", false, remap, connection);
+            var serverPaths = managedPaths
+                .Select(p => JellyfinSync.RemapPath(p, options) ?? p)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            ok = await jellyfinReader.TriggerPathRefreshAsync(connection, serverPaths, ct);
         }
         else
         {
             ok = await reader.TriggerScanAsync(connection, ct);
         }
-        if (!ok)
+        if (ok)
+        {
+            _jellyfinSync?.InvalidateLibraryCache();
+        }
+        else
         {
             _logger.LogWarning(
                 "Library scan for {Name} was not accepted; the next scheduled scan picks the file up",
@@ -350,5 +377,5 @@ public sealed class DownloadsLibraryService
 
     /// <summary>Jellyfin needs a user id for favorites; Subsonic uses its username.</summary>
     public static string? UserIdFor(MediaServerProfile profile)
-        => MediaServerKinds.IsSubsonic(profile.Kind) ? profile.Username : null;
+        => MediaServerKinds.IsSubsonic(profile.Kind) ? profile.Username : profile.UserId;
 }

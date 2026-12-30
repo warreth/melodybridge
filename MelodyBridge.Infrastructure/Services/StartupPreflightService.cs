@@ -75,6 +75,7 @@ public sealed class StartupPreflightService
         {
             var defaultMusic = OperatingSystem.IsWindows() ? string.Empty : "/music";
             var musicPath = (await _settings.GetAsync("music_path", defaultMusic, ct))?.Trim() ?? string.Empty;
+            var archivePath = (await _settings.GetAsync("archive_path", string.Empty, ct))?.Trim() ?? string.Empty;
             var playlistPath = (await _settings.GetAsync("playlist_path", string.Empty, ct))?.Trim() ?? string.Empty;
 
             await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -86,6 +87,10 @@ public sealed class StartupPreflightService
             if (!string.IsNullOrWhiteSpace(musicPath))
             {
                 pathsToCheck.Add(("Music folder", musicPath));
+            }
+            if (!string.IsNullOrWhiteSpace(archivePath))
+            {
+                pathsToCheck.Add(("Default archive folder", archivePath));
             }
             if (!string.IsNullOrWhiteSpace(playlistPath))
             {
@@ -144,6 +149,12 @@ public sealed class StartupPreflightService
                 .ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
             var pairs = new List<(string Left, string Right, string Label)>();
             var fullMusic = string.IsNullOrWhiteSpace(musicPath) ? null : SafeFullPath(musicPath);
+            var fullDefaultArchive = string.IsNullOrWhiteSpace(archivePath) ? null : SafeFullPath(archivePath);
+
+            if (fullMusic is not null && fullDefaultArchive is not null && !PathsEqual(fullMusic, fullDefaultArchive))
+            {
+                pairs.Add((fullMusic, fullDefaultArchive, "music and default archive folders"));
+            }
 
             if (fullMusic is not null && !string.IsNullOrWhiteSpace(downloadsDir))
             {
@@ -164,10 +175,15 @@ public sealed class StartupPreflightService
                 if (fullTarget is null) continue;
 
                 string? sourceRoot = fullMusic;
-                if (!string.IsNullOrWhiteSpace(archive.SourceProfileId)
-                    && !string.Equals(archive.SourceProfileId, "default", StringComparison.OrdinalIgnoreCase)
-                    && profilesById.TryGetValue(archive.SourceProfileId, out var sourceProfile)
-                    && !string.IsNullOrWhiteSpace(sourceProfile.RootPath))
+                if (string.Equals(archive.SourceProfileId, "default", StringComparison.OrdinalIgnoreCase)
+                    && fullDefaultArchive is not null)
+                {
+                    sourceRoot = fullDefaultArchive;
+                }
+                else if (!string.IsNullOrWhiteSpace(archive.SourceProfileId)
+                         && !string.Equals(archive.SourceProfileId, "default", StringComparison.OrdinalIgnoreCase)
+                         && profilesById.TryGetValue(archive.SourceProfileId, out var sourceProfile)
+                         && !string.IsNullOrWhiteSpace(sourceProfile.RootPath))
                 {
                     sourceRoot = SafeFullPath(sourceProfile.RootPath);
                 }
@@ -260,10 +276,14 @@ public sealed class StartupPreflightService
 
     private (bool Ok, string? Reason) DefaultHardLinkProbe(string dirA, string dirB)
     {
-        if (!Directory.Exists(dirA) || !Directory.Exists(dirB))
+        var probeA = Directory.Exists(dirA) ? dirA : FindNearestExistingDirectory(dirA);
+        var probeB = Directory.Exists(dirB) ? dirB : FindNearestExistingDirectory(dirB);
+        if (probeA is null || probeB is null)
         {
             return (true, null);
         }
+        dirA = probeA;
+        dirB = probeB;
 
         if (!_hardLinks.SameFileSystem(dirA, dirB))
         {

@@ -130,7 +130,12 @@ public sealed class DownloadThrottle
         var maxIndex = (int)priority;
         for (var i = 0; i <= maxIndex; i++)
         {
-            if (_queues[i].Count > 0) return true;
+            var q = _queues[i];
+            while (q.Count > 0 && q.Peek().IsCancelled)
+            {
+                q.Dequeue();
+            }
+            if (q.Count > 0) return true;
         }
         return false;
     }
@@ -198,6 +203,10 @@ public sealed class DownloadThrottle
                     var raw = await _settings.GetAsync(
                         "download_max_concurrent", DefaultLimit.ToString(), ct);
                     if (int.TryParse(raw, out var parsed)) limit = parsed;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch
                 {

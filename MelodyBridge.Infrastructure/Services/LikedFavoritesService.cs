@@ -112,10 +112,34 @@ public sealed class LikedFavoritesService
         }
         var user = MediaServerKinds.IsSubsonic(profile.Kind) ? profile.Username : profile.UserId;
         var connection = new MediaServerConnection(profile.BaseUrl, profile.ApiKey, user);
+        var managedPaths = new Dictionary<int, string>();
+        await using (var db = await _dbFactory.CreateDbContextAsync(ct))
+        {
+            var managedProfileId = await db.ArchiveProfiles.AsNoTracking()
+                .Where(p => p.ManagedBy == profile.Id && p.Enabled)
+                .Select(p => p.Id)
+                .FirstOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(managedProfileId))
+            {
+                var trackIds = tracks.Select(t => t.Id).ToList();
+                var copies = await db.TrackArchiveCopies.AsNoTracking()
+                    .Where(c => c.ProfileId == managedProfileId && trackIds.Contains(c.TrackId) && c.Path != null)
+                    .Select(c => new { c.TrackId, c.Path })
+                    .ToListAsync(ct);
+                foreach (var c in copies)
+                {
+                    if (!string.IsNullOrWhiteSpace(c.Path) && File.Exists(c.Path))
+                        managedPaths[c.TrackId] = c.Path;
+                }
+            }
+        }
         var pushed = 0;
         foreach (var row in tracks)
         {
-            if (row.CurrentPath is not { Length: > 0 } path || !File.Exists(path)) continue;
+            var path = managedPaths.TryGetValue(row.Id, out var managed)
+                ? managed
+                : row.CurrentPath;
+            if (path is not { Length: > 0 } || !File.Exists(path)) continue;
             var track = new Track
             {
                 Title = row.Title,
