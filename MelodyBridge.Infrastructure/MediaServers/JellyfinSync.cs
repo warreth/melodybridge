@@ -18,6 +18,8 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
     private readonly ILogger<JellyfinSync> _logger;
     private readonly IJellyfinSettings _settings;
     private readonly PlaylistCoverStatusStore? _coverStatus;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _playlistLocks =
+        new(StringComparer.OrdinalIgnoreCase);
     public string Name => "Jellyfin";
     public string Kind => MediaServerKinds.Jellyfin;
 
@@ -124,7 +126,9 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
         var library = await LoadLibraryIndexAsync(baseUrl, apiKey, ct);
 
         var itemIds = new List<string>();
+        var seenItemIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var likedItemIds = new List<string>();
+        var seenLikedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var unresolved = new List<string>();
         var byPath = 0;
         var byMetadata = 0;
@@ -169,8 +173,14 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
                     unresolved.Add(lookupPath);
                     continue;
                 }
-                itemIds.Add(itemId);
-                if (track.IsLiked) likedItemIds.Add(itemId);
+                if (seenItemIds.Add(itemId))
+                {
+                    itemIds.Add(itemId);
+                }
+                if (track.IsLiked && seenLikedIds.Add(itemId))
+                {
+                    likedItemIds.Add(itemId);
+                }
             }
         }
 
@@ -504,6 +514,22 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
     private async Task<string?> UpsertPlaylistAsync(string baseUrl, string apiKey, string name,
         List<string> itemIds, List<string> unresolved, CancellationToken ct)
     {
+        var lockKey = $"{NormalizeBaseUrl(baseUrl).TrimEnd('/')}|{name.Trim()}";
+        var gate = _playlistLocks.GetOrAdd(lockKey, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await UpsertPlaylistCoreAsync(baseUrl, apiKey, name, itemIds, unresolved, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<string?> UpsertPlaylistCoreAsync(string baseUrl, string apiKey, string name,
+        List<string> itemIds, List<string> unresolved, CancellationToken ct)
+    {
         // Jellyfin binds the member item ids from "Ids" in both its
         // CreatePlaylistDto and UpdatePlaylistDto. The old "PlaylistItems"
         // shape was an unknown property the server ignored, so every
@@ -512,16 +538,21 @@ public class JellyfinSync : IMediaServerSync, IMediaServerFavoriteWriter
         try
         {
             string? existingId = null;
-            using (var existingResp = await SendAsync(baseUrl, apiKey,
-                "/Items?Recursive=true&IncludeItemTypes=Playlist", ct: ct))
+            var startIndex = 0;
+            const int pageSize = 200;
+            while (existingId is null)
             {
-                if (existingResp.IsSuccessStatusCode)
-                {
-                    var existing = await existingResp.Content
-                        .ReadFromJsonAsync<JellyfinItemsResult>(cancellationToken: ct);
-                    existingId = existing?.Items?
-                        .FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))?.Id;
-                }
+                using var existingResp = await SendAsync(baseUrl, apiKey,
+                    $"/Items?Recursive=true&IncludeItemTypes=Playlist&StartIndex={startIndex}&Limit={pageSize}", ct: ct);
+                if (!existingResp.IsSuccessStatusCode) break;
+                var existing = await existingResp.Content
+                    .ReadFromJsonAsync<JellyfinItemsResult>(cancellationToken: ct);
+                var pageItems = existing?.Items;
+                if (pageItems is null || pageItems.Length == 0) break;
+                existingId = pageItems
+                    .FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))?.Id;
+                if (pageItems.Length < pageSize) break;
+                startIndex += pageItems.Length;
             }
 
             if (existingId is not null)

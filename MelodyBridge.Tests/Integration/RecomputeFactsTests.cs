@@ -378,7 +378,7 @@ public class RecomputeFactsTests
     }
 
     [Test]
-    public void AdvancedPage_RecomputeButton_RunsStoreAndToasts()
+    public async Task AdvancedPage_RecomputeButton_RunsStoreAndToasts()
     {
         if (!FfmpegAvailable()) Assert.Ignore("ffmpeg not installed");
 
@@ -413,6 +413,7 @@ public class RecomputeFactsTests
         // the real registry over the real renamer, not a stub.
         ctx.Services.AddSingleton(new LoopHeartbeatStore());
         ctx.Services.AddSingleton(new TaskHistoryStore(_factory));
+        ctx.Services.AddSingleton<IManualOperationRunner, ManualOperationRunner>();
         ctx.Services.AddSingleton<ITaskRegistry>(sp => new TaskRegistry(
             new IBackgroundTask[]
             {
@@ -430,7 +431,14 @@ public class RecomputeFactsTests
 
         cut.FindAll("button").Single(b => b.TextContent.Contains("Recompute audio facts")).Click();
 
-        var notifications = ctx.Services.GetRequiredService<MelodyBridge.Server.Services.NotificationService>().Snapshot();
+        var ops = ctx.Services.GetRequiredService<IManualOperationRunner>();
+        await ops.WaitForAsync("advanced:recompute");
+        var op = ops.Get("advanced:recompute");
+        Assert.That(op, Is.Not.Null, "recompute operation should be recorded");
+        Assert.That(op!.State, Is.EqualTo(ManualOperationState.Succeeded), $"recompute failed: {op.Error}");
+
+        var notifier = ctx.Services.GetRequiredService<MelodyBridge.Server.Services.NotificationService>();
+        var notifications = notifier.Snapshot();
         Assert.That(notifications, Is.Not.Empty, "clicking must fire a toast");
         Assert.That(notifications[0].Message, Does.Contain("Recomputed facts for 0 track(s)"),
             $"unexpected toast: {notifications[0].Message}");

@@ -694,10 +694,17 @@ public sealed class LikedSongsService
         var mbid = NormalizeMbid(mapped.RecordingMbid);
         if (mbid.Length > 0 && byMbid.TryGetValue(mbid, out var byRecording))
             return byRecording;
-        var key = TitleArtistKey(mapped.Artist, mapped.Title);
-        if (byTitleArtist.TryGetValue(key, out var rows))
+        var normTitle = CleanMatchTitle(mapped.Title);
+        if (normTitle.Length == 0) return null;
+        foreach (var artistKey in MatchArtistKeys(mapped.Artist))
         {
-            return rows.FirstOrDefault(row => DurationsClose(row.DurationMs, mapped.DurationMs));
+            var key = artistKey + "\u0000" + normTitle;
+            if (!byTitleArtist.TryGetValue(key, out var rows)) continue;
+            var hit = rows.FirstOrDefault(row =>
+                DurationsClose(row.DurationMs, mapped.DurationMs)
+                && !FuzzyMatcher.AddsUnrequestedModifier(row.Title ?? string.Empty, mapped.Title)
+                && !FuzzyMatcher.DropsRequestedMarker(row.Title ?? string.Empty, mapped.Title));
+            if (hit is not null) return hit;
         }
         return null;
     }
@@ -714,26 +721,99 @@ public sealed class LikedSongsService
         if (isrc.Length > 0) byIsrc.TryAdd(isrc, row);
         var mbid = NormalizeMbid(row.RecordingMbid);
         if (mbid.Length > 0) byMbid.TryAdd(mbid, row);
-        var key = TitleArtistKey(row.Artist, row.Title);
-        if (!byTitleArtist.TryGetValue(key, out var rows))
+        var normTitle = CleanMatchTitle(row.Title);
+        if (normTitle.Length == 0) return;
+        foreach (var artistKey in MatchArtistKeys(row.Artist))
         {
-            rows = new List<TrackEntity>();
-            byTitleArtist[key] = rows;
+            var key = artistKey + "\u0000" + normTitle;
+            if (!byTitleArtist.TryGetValue(key, out var rows))
+            {
+                rows = new List<TrackEntity>();
+                byTitleArtist[key] = rows;
+            }
+            if (!rows.Contains(row)) rows.Add(row);
         }
-        rows.Add(row);
     }
 
     internal static bool DurationsClose(long? first, long? second)
     {
         if (first is not > 0 || second is not > 0) return true;
-        return Math.Abs(first.Value - second.Value) <= 5000;
+        return Math.Abs(first.Value - second.Value) <= 15000;
     }
 
     internal static string TitleArtistKey(string? artist, string? title)
-        => Normalize(artist) + "\u0000" + Normalize(title);
+        => Normalize(artist) + "\u0000" + CleanMatchTitle(title);
+
+    private static string CleanMatchTitle(string? title)
+    {
+        var raw = (title ?? string.Empty).Trim();
+        if (raw.Length == 0) return string.Empty;
+        // Strip leading "Artist - " prefix common on YouTube uploads.
+        var sep = raw.IndexOf(" - ", StringComparison.Ordinal);
+        if (sep > 0 && sep + 3 < raw.Length)
+        {
+            var after = raw[(sep + 3)..].Trim();
+            if (after.Length > 0) raw = after;
+        }
+        var cleaned = SearchTerms.CleanTitle(raw);
+        return Normalize(cleaned.Length > 0 ? cleaned : raw);
+    }
+
+    private static IReadOnlyList<string> MatchArtistKeys(string? artist)
+    {
+        var raw = (artist ?? string.Empty).Trim();
+        if (raw.Length == 0) return new[] { string.Empty };
+        var keys = new List<string>();
+        void AddKey(string? value)
+        {
+            var norm = Normalize(value);
+            if (norm.Length > 0 && !keys.Contains(norm, StringComparer.Ordinal))
+                keys.Add(norm);
+        }
+        AddKey(raw);
+        AddKey(SearchTerms.CleanArtist(raw));
+        // Split on raw artist separators before Normalize() converts punctuation like '&' to spaces.
+        var replaced = System.Text.RegularExpressions.Regex.Replace(
+            raw,
+            @"\s+(?:feat\.?|ft\.?|featuring|with|x)\s+|\s*&\s*",
+            ",",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        foreach (var part in replaced.Split(new[] { ';', '/', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            AddKey(part);
+        }
+        return keys.Count > 0 ? keys : new[] { string.Empty };
+    }
 
     private static string Normalize(string? value)
-        => (value ?? string.Empty).Trim().ToLowerInvariant();
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var decomposed = value.Trim().Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new System.Text.StringBuilder(decomposed.Length);
+        var lastSpace = false;
+        foreach (var ch in decomposed)
+        {
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch)
+                == System.Globalization.UnicodeCategory.NonSpacingMark)
+                continue;
+            var mapped = char.IsPunctuation(ch) && ch != '\'' ? ' ' : char.ToLowerInvariant(ch);
+            if (mapped == '\'') continue;
+            if (char.IsWhiteSpace(mapped))
+            {
+                if (!lastSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    lastSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(mapped);
+                lastSpace = false;
+            }
+        }
+        return sb.ToString().TrimEnd();
+    }
 
     internal static string NormalizeMbid(string? value)
         => string.IsNullOrWhiteSpace(value) ? "" : value.Trim().ToLowerInvariant();

@@ -799,11 +799,14 @@
             "Recompute audio facts",
             async (sp, _, ct) =>
             {
+                var notifications = sp.GetService<NotificationService>();
                 var store = sp.GetRequiredService<PlaylistStore>();
                 var (recomputed, missing, flagged) = await store.RecomputeMissingFactsAsync(ct);
                 var summary = $"Recomputed facts for {recomputed} track(s), {missing} file(s) missing";
                 if (flagged > 0) summary += $", {flagged} flagged for review";
-                return summary + ".";
+                summary += ".";
+                notifications?.Success(summary);
+                return summary;
             },
             summary => summary);
         RestoreOperationStates();

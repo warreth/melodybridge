@@ -241,7 +241,7 @@ public sealed class TwoWaySyncService
                     var toRemove = new List<string>();
                     if (read.Complete && liked.IsSystemLiked)
                     {
-                        var serverSourceUrl = $"media:{connection.Kind.ToLowerInvariant()}:{connection.Id}:favorites";
+                        var serverSourceUrl = $"media:{connection.Id}";
                         await using var db = await _dbFactory.CreateDbContextAsync(ct);
                         var sourceId = await db.PlaylistSources.AsNoTracking()
                             .Where(s => s.PlaylistEntityId == liked.Id && s.SourceUrl == serverSourceUrl)
@@ -669,6 +669,11 @@ public sealed class TwoWaySyncService
             ?? found.Row?.MelodyId
             ?? (found.Path is not null ? TaglibHelper.ReadMelodyId(found.Path) : null)
             ?? externalMelodyId;
+
+        if (existing is null && !string.IsNullOrWhiteSpace(melodyId))
+        {
+            existing = state.Find(external, melodyId, found.Path ?? mappedExternalPath);
+        }
 
         TrackEntity row;
         await using (var db = await _dbFactory.CreateDbContextAsync(ct))
@@ -1102,6 +1107,7 @@ public sealed class TwoWaySyncService
                 CurrentPath = track.CurrentPath,
                 ArchivePath = track.ArchivePath,
                 DownloadStatus = track.DownloadStatus,
+                DownloadError = track.DownloadError,
                 MediaType = track.MediaType,
                 Bitrate = track.Bitrate,
                 ReviewKind = track.ReviewKind,
@@ -1129,7 +1135,16 @@ public sealed class TwoWaySyncService
                 .ToListAsync(ct))
                 .GroupBy(l => l.PlaylistSourceId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Select(x => x.TrackId).ToHashSet(), StringComparer.Ordinal);
-        var state = new PlaylistPollState(row, tracks, tombstones, sourceClaims);
+        var trackIds = tracks.Select(t => t.Id).ToList();
+        var managedPathsByTrack = trackIds.Count == 0
+            ? new Dictionary<int, List<string>>()
+            : (await db.TrackArchiveCopies.AsNoTracking()
+                .Where(c => trackIds.Contains(c.TrackId) && c.Path != null)
+                .Select(c => new { c.TrackId, c.Path })
+                .ToListAsync(ct))
+                .GroupBy(c => c.TrackId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.Path!).ToList());
+        var state = new PlaylistPollState(row, tracks, tombstones, sourceClaims, managedPathsByTrack);
         states[playlist.Id] = state;
         return state;
     }
@@ -2033,8 +2048,8 @@ public sealed class TwoWaySyncService
 
     private static bool DurationsClose(long? localMs, TimeSpan? external)
     {
-        if (localMs is not > 0 || external is not { TotalMilliseconds: > 0 }) return false;
-        return Math.Abs(localMs.Value - external.Value.TotalMilliseconds) <= 5000;
+        if (localMs is not > 0 || external is not { TotalMilliseconds: > 0 }) return true;
+        return Math.Abs(localMs.Value - external.Value.TotalMilliseconds) <= 20000;
     }
 
     private static string Normalize(string? value)
@@ -2084,7 +2099,12 @@ public sealed class TwoWaySyncService
         }
 
         TryAdd(SearchTerms.CleanArtist(artist ?? string.Empty));
-        foreach (var part in full.Split(
+        var normalizedSeparators = System.Text.RegularExpressions.Regex.Replace(
+            full,
+            @"\s+(?:feat\.?|ft\.?|featuring|with|x)\s+|&",
+            ",",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        foreach (var part in normalizedSeparators.Split(
                      new[] { ';', '/', ',' },
                      StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -2161,13 +2181,26 @@ public sealed class TwoWaySyncService
         public PlaylistPollState(
             PlaylistEntity playlist, List<TrackEntity> rows,
             IReadOnlyList<SyncTombstoneEntity> tombstones,
-            Dictionary<string, HashSet<int>>? sourceClaims = null)
+            Dictionary<string, HashSet<int>>? sourceClaims = null,
+            Dictionary<int, List<string>>? managedPathsByTrack = null)
         {
             Playlist = playlist;
             Rows = rows;
             _sourceClaims = sourceClaims ?? new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
             _byPath = new Dictionary<string, TrackEntity>(PathComparer);
-            foreach (var row in rows) Index(row);
+            foreach (var row in rows)
+            {
+                Index(row);
+                if (managedPathsByTrack is not null
+                    && managedPathsByTrack.TryGetValue(row.Id, out var extraPaths))
+                {
+                    foreach (var p in extraPaths)
+                    {
+                        if (!string.IsNullOrWhiteSpace(p))
+                            _byPath.TryAdd(PathKey(p), row);
+                    }
+                }
+            }
             foreach (var tombstone in tombstones)
             {
                 _tombstoneKeys.Add(tombstone.RecordingKey);
@@ -2337,6 +2370,8 @@ public sealed class TwoWaySyncService
             }
             if (row.CurrentPath is { Length: > 0 } path)
                 _byPath.TryAdd(PathKey(path), row);
+            if (row.ArchivePath is { Length: > 0 } archivePath)
+                _byPath.TryAdd(PathKey(archivePath), row);
         }
 
         private void Unindex(TrackEntity row)
@@ -2380,6 +2415,12 @@ public sealed class TwoWaySyncService
                 && ReferenceEquals(byPath, row))
             {
                 _byPath.Remove(PathKey(path));
+            }
+            if (row.ArchivePath is { Length: > 0 } archivePath
+                && _byPath.TryGetValue(PathKey(archivePath), out var byArchive)
+                && ReferenceEquals(byArchive, row))
+            {
+                _byPath.Remove(PathKey(archivePath));
             }
         }
     }

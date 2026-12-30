@@ -348,6 +348,20 @@
             if (await account.IsConnectedAsync()) connected++;
         }
         hasConnectedAccounts = connected > 0;
+        var activeOp = Operations.GetByPrefix($"playlist-source-sync:{PlaylistId}:")
+            .FirstOrDefault(op => op.State == ManualOperationState.Running);
+        if (activeOp is not null)
+        {
+            syncing = true;
+            busy = true;
+            syncComplete = false;
+            progressTitle = activeOp.Title;
+            progressSubtitle = activeOp.Progress?.Current;
+            progressDone = activeOp.Progress?.Done ?? 0;
+            progressTotal = activeOp.Progress?.Total ?? 0;
+            progressCurrent = activeOp.Progress?.Current;
+            progressPhase = activeOp.Progress?.Phase;
+        }
     }
 
     private ProgressReporterState ProgressState

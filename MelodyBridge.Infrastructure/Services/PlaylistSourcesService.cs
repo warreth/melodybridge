@@ -392,8 +392,8 @@ public sealed class PlaylistSourcesService
             }
             catch (Exception ex)
             {
-                await MarkSourceAsync(source.Id, ex.Message, ct);
-                await MarkPlaylistWarningAsync(playlistId, SyncStatus.Failed, ex.Message, ct);
+                await MarkSourceAsync(source.Id, ex.Message, CancellationToken.None);
+                await MarkPlaylistWarningAsync(playlistId, SyncStatus.Failed, ex.Message, CancellationToken.None);
                 throw;
             }
         }
@@ -751,6 +751,7 @@ public sealed class PlaylistSourcesService
                     }
                     match.DurationMs ??= mapped.DurationMs;
                     match.AddedAt ??= incoming[index].AddedAt;
+                    LikedSongsService.AddIndex(match, byMelody, byIsrc, byMbid, byTitleArtist);
                     merged++;
                 }
 
@@ -818,21 +819,27 @@ public sealed class PlaylistSourcesService
                         .ToListAsync(ct))
                         .ToHashSet();
 
-                    foreach (var trackId in staleTrackIds)
+                    var candidateIds = staleTrackIds.Where(id => !remainingClaimed.Contains(id)).ToList();
+                    if (candidateIds.Count > 0)
                     {
-                        if (remainingClaimed.Contains(trackId)) continue;
-                        var candidate = await db.Tracks.FirstOrDefaultAsync(
-                            t => t.Id == trackId && t.PlaylistEntityId == playlistId, ct);
-                        if (candidate is null || candidate.PinnedLocal) continue;
-
-                        var copies = await db.TrackArchiveCopies
-                            .Where(c => c.TrackId == candidate.Id)
+                        var candidates = await db.Tracks
+                            .Where(t => candidateIds.Contains(t.Id) && t.PlaylistEntityId == playlistId && !t.PinnedLocal)
                             .ToListAsync(ct);
-                        db.TrackArchiveCopies.RemoveRange(copies);
-                        if (!string.IsNullOrWhiteSpace(candidate.MelodyId))
-                            removedMelodyIds.Add(candidate.MelodyId);
-                        db.Tracks.Remove(candidate);
-                        removed++;
+                        var removeIds = candidates.Select(c => c.Id).ToList();
+                        if (removeIds.Count > 0)
+                        {
+                            var copies = await db.TrackArchiveCopies
+                                .Where(c => removeIds.Contains(c.TrackId))
+                                .ToListAsync(ct);
+                            db.TrackArchiveCopies.RemoveRange(copies);
+                            foreach (var candidate in candidates)
+                            {
+                                if (!string.IsNullOrWhiteSpace(candidate.MelodyId))
+                                    removedMelodyIds.Add(candidate.MelodyId);
+                                db.Tracks.Remove(candidate);
+                                removed++;
+                            }
+                        }
                     }
                 }
             }
@@ -1060,16 +1067,51 @@ public sealed class PlaylistSourcesService
     {
         var trimmed = (url ?? string.Empty).Trim();
         if (trimmed.Length == 0) return string.Empty;
+
+        // Normalize spotify:playlist:ID / spotify:album:ID URIs to canonical open.spotify.com URLs.
+        if (trimmed.StartsWith("spotify:", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = trimmed.Split(':', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 3)
+            {
+                return $"https://open.spotify.com/{parts[1].ToLowerInvariant()}/{parts[2]}";
+            }
+        }
+
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
             return trimmed.TrimEnd('/').ToLowerInvariant();
         }
 
+        var host = uri.Host.ToLowerInvariant();
+        var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+
+        if (host.Contains("open.spotify.com", StringComparison.Ordinal))
+        {
+            var segs = uri.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length >= 2)
+            {
+                var kind = segs[0].ToLowerInvariant();
+                if (kind is "playlist" or "album" or "track")
+                {
+                    return $"https://open.spotify.com/{kind}/{segs[1]}";
+                }
+            }
+        }
+        if (host is "www.youtube.com" or "youtube.com" or "music.youtube.com" or "m.youtube.com")
+        {
+            var listId = query["list"];
+            if (!string.IsNullOrWhiteSpace(listId))
+            {
+                return $"https://music.youtube.com/playlist?list={Uri.EscapeDataString(listId.Trim())}";
+            }
+        }
+
         var builder = new UriBuilder(uri)
         {
             Scheme = uri.Scheme.ToLowerInvariant(),
-            Host = uri.Host.ToLowerInvariant(),
+            Host = host,
             Fragment = string.Empty,
         };
         if ((builder.Scheme == "https" && builder.Port == 443)
@@ -1078,7 +1120,6 @@ public sealed class PlaylistSourcesService
             builder.Port = -1;
         }
 
-        var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
         var kept = new List<string>();
         foreach (string? key in query.AllKeys)
         {

@@ -117,6 +117,7 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
 
         var songIds = new List<string>();
         var likedIds = new List<string>();
+        var seenLikedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var unresolved = new List<string>();
 
         if (playlist.Tracks != null)
@@ -140,7 +141,10 @@ public class SubsonicSync : IMediaServerSync, IMediaServerFavoriteWriter
                     continue;
                 }
                 songIds.Add(id);
-                if (track.IsLiked) likedIds.Add(id);
+                if (track.IsLiked && seenLikedIds.Add(id))
+                {
+                    likedIds.Add(id);
+                }
             }
         }
 

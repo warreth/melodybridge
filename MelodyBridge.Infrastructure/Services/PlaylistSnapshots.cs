@@ -432,7 +432,7 @@ internal sealed class PlaylistSnapshots
             : await db.PlaylistSources.AsNoTracking()
                 .Where(s => s.PlaylistEntityId == entity.Id)
                 .ToListAsync(ct);
-        var hasMultiSources = multiSources.Count > 1;
+        var hasMultiSources = multiSources.Count >= 1;
         PlaylistSourceEntity? matchingMultiSource = null;
         var siblingClaimedTrackIds = new HashSet<int>();
         if (hasMultiSources)
@@ -517,6 +517,20 @@ internal sealed class PlaylistSnapshots
 
         if (mode == PlaylistSyncMode.Mirror)
         {
+            var removedTrackIds = removed.Select(t => t.Id).Where(id => id > 0).ToList();
+            if (removedTrackIds.Count > 0)
+            {
+                var orphanCopies = await db.TrackArchiveCopies
+                    .Where(c => removedTrackIds.Contains(c.TrackId))
+                    .ToListAsync(ct);
+                if (orphanCopies.Count > 0)
+                    db.TrackArchiveCopies.RemoveRange(orphanCopies);
+                var orphanClaims = await db.PlaylistTrackSources
+                    .Where(l => removedTrackIds.Contains(l.TrackId))
+                    .ToListAsync(ct);
+                if (orphanClaims.Count > 0)
+                    db.PlaylistTrackSources.RemoveRange(orphanClaims);
+            }
             db.Tracks.RemoveRange(removed);
         }
         else
@@ -624,7 +638,7 @@ internal sealed class PlaylistSnapshots
                 .ToHashSet();
             foreach (var track in rebuilt)
             {
-                if (track.Id == 0 || siblingClaimedTrackIds.Contains(track.Id)) continue;
+                if (track.Id == 0) continue;
                 if (existingClaims.Contains(track.Id)) continue;
                 if (track.ExternalId is null || !incomingIds.Contains(track.ExternalId)) continue;
                 db.PlaylistTrackSources.Add(new PlaylistTrackSourceEntity
